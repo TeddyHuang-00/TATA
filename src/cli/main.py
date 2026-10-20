@@ -16,6 +16,7 @@ from src.shared.cli_options import (
     AnalyzeCliOptions,
     ConfigCliOptions,
     ConfigSetCliOptions,
+    ExamCliOptions,
     FetchCliOptions,
     GradeCliOptions,
     PlagiarismCliOptions,
@@ -30,6 +31,7 @@ from src.shared.cli_options import (
     usage_error,
 )
 from src.shared.config_edit import edit_config, validate_config_edits
+from src.shared.exam import export_exam, grade_exam, import_exam
 from src.shared.fetch_pipeline import format_job_summary, run_fetch
 from src.shared.grading import grade_assignment
 from src.shared.plagiarism import detect_plagiarism
@@ -162,7 +164,7 @@ def _run_rubric_generate(args: RubricGenCliOptions) -> None:
     )
 
 
-def main() -> None:
+def main() -> None:  # ruff: ignore[too-many-branches]
     cmd = parse_cli_args(TataCli)
     sub = get_subcommand(cmd, is_required=False)
     if sub is None:
@@ -195,6 +197,18 @@ def main() -> None:
 
     if isinstance(sub, ScoreReviewCliOptions):
         run_score_viewer(sub)
+        return
+
+    if isinstance(sub, ExamCliOptions):
+        if sub.action == "import":
+            if sub.csv is None:
+                usage_error("--csv is required for exam import")
+            summary = import_exam(sub.config, sub.csv)
+        elif sub.action == "grade":
+            summary = grade_exam(sub.config, force=sub.force, students=sub.student)
+        else:
+            summary = export_exam(sub.config, sub.output)
+        print(format_job_summary(summary))
         return
 
     label, fn = _STAGES[type(sub)]

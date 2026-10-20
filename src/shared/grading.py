@@ -525,6 +525,13 @@ def grade_assignment(  # ruff: ignore[too-many-branches, too-many-statements, to
     (the honest ceiling; synchronous calls cannot be killed)."""
     cfg = load_assignment_config(config_path)
     cfg_model = load_assignment_file(config_path)
+    if cfg_model.exam is not None:
+        msg = (
+            f"{config_path} defines an exam ([exam]).\n"
+            "Use `exam grade` (one call per question against the variant key); "
+            "the regular grade stage cannot grade per-question variants."
+        )
+        raise ValueError(msg)
     hook_runtime = HookRuntime.from_config(
         cfg_model,
         assignment_config_path=config_path,
