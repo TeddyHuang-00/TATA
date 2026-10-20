@@ -213,6 +213,23 @@ class PlagiarismSection(BaseModel):
         return normalized
 
 
+class ExamSection(BaseModel):
+    """Exam mode marker: the variant-key TOML that ``exam grade`` resolves.
+
+    Presence of this section makes the config an exam; the regular ``grade``
+    stage refuses it because exam grading is per question, not per submission.
+    """
+
+    keys: str = Field(
+        ...,
+        min_length=1,
+        validation_alias=AliasChoices(
+            "keys", "keys_file", "variant_keys", "variant_key", "variants"
+        ),
+        description="Variant-key TOML path, resolved against the data/ root.",
+    )
+
+
 class AssignmentFileConfig(BaseModel):
     assignment: AssignmentSection = Field(default_factory=AssignmentSection)
     fetch: FetchSection | None = Field(default=None)
@@ -221,6 +238,7 @@ class AssignmentFileConfig(BaseModel):
     grading: GradingSection
     scoring: ScoringSection = Field(default_factory=ScoringSection)
     plagiarism: PlagiarismSection = Field(default_factory=PlagiarismSection)
+    exam: ExamSection | None = Field(default=None)
 
 
 @dataclass(frozen=True)

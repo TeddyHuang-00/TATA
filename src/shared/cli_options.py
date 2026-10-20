@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, Literal, NoReturn
 
 from pydantic import (
     AliasChoices,
@@ -119,6 +119,38 @@ class GradeCliOptions(ConfigFileOptions):
         validation_alias=AliasChoices("force", "f"),
         description="Ignore the grading hash cache and regrade all submissions.",
     )
+
+
+class ExamCliOptions(ConfigFileOptions):
+    """Exam mode: import a quiz-analysis CSV, grade per question, export scores."""
+
+    action: CliPositionalArg[Literal["import", "grade", "export"]]
+    csv: Path | None = Field(
+        default=None,
+        description="Canvas quiz Student Analysis CSV (required for import).",
+    )
+    force: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("force", "f"),
+        description="Ignore the per-student exam cache and regrade everyone.",
+    )
+    student: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("student", "s"),
+        description="Grade only these student uids (repeatable --student/-s).",
+    )
+    output: Path | None = Field(
+        default=None,
+        validation_alias=AliasChoices("output", "o"),
+        description="Export CSV path (default: scored/exam_grades.csv).",
+    )
+
+    @model_validator(mode="after")
+    def _validate_action(self) -> ExamCliOptions:
+        if self.action == "import" and self.csv is None:
+            msg = "--csv is required for exam import."
+            raise ValueError(msg)
+        return self
 
 
 class ScoreCliOptions(ConfigFileOptions):
@@ -249,6 +281,7 @@ class TataCli(CliOptions):
     view: CliSubCommand[ScoreReviewCliOptions]
     config: CliSubCommand[ConfigCliOptions]
     rubric: CliSubCommand[RubricCliOptions]
+    exam: CliSubCommand[ExamCliOptions]
 
 
 def parse_cli_args[TModel: CliOptions](
