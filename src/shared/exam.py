@@ -798,31 +798,72 @@ def _student_name(processed_file: Path, fallback: str) -> str:
     return fallback
 
 
+def _criterion_score(
+    criterion: Criterion, graded: dict[str, Any]
+) -> tuple[float, float]:
+    """``(earned, lost)`` points for one criterion; raises on a missing rating."""
+    field = slugify_criterion_name(criterion.name)
+    entry = graded.get(field)
+    if not isinstance(entry, dict) or "rating" not in entry:
+        msg = f"missing rating for criterion {criterion.name!r} (field {field!r})"
+        raise ValueError(msg)
+    earned = calculate_criterion_score(
+        criterion.pts,
+        str(entry["rating"]),
+        criterion.grading,
+        criterion.custom_scale,
+        criterion.rating,
+    )
+    return earned, criterion.pts - earned
+
+
 def _question_score(criteria: list[Criterion], graded: dict[str, Any]) -> float:
-    score = 0.0
+    return sum(_criterion_score(criterion, graded)[0] for criterion in criteria)
+
+
+def _question_comment(
+    question: int, criteria: list[Criterion], graded: dict[str, Any]
+) -> str:
+    """One paste-ready Canvas comment for a whole question.
+
+    Criterion names never appear: the rubric must not leak to students.
+    """
+    scored: list[tuple[float, float, str]] = []  # (lost, possible, feedback)
+    earned = 0.0
     for criterion in criteria:
-        field = slugify_criterion_name(criterion.name)
-        entry = graded.get(field)
-        if not isinstance(entry, dict) or "rating" not in entry:
-            msg = f"missing rating for criterion {criterion.name!r} (field {field!r})"
-            raise ValueError(msg)
-        score += calculate_criterion_score(
-            criterion.pts,
-            str(entry["rating"]),
-            criterion.grading,
-            criterion.custom_scale,
-            criterion.rating,
-        )
-    return score
+        points, lost = _criterion_score(criterion, graded)
+        earned += points
+        entry = graded[slugify_criterion_name(criterion.name)]
+        scored.append((lost, criterion.pts, str(entry.get("feedback") or "").strip()))
+    possible = sum(criterion.pts for criterion in criteria)
+    header = f"Q{question} - {earned:g}/{possible:g}"
+    if all(feedback == NOT_ANSWERED_FEEDBACK for _lost, _pts, feedback in scored):
+        return f"{header}\nNot answered."
+    deductions = [item for item in scored if item[0] > 0]
+    if not deductions:
+        return f"{header}\nNo deductions."
+    # ponytail: stable sort on -lost keeps rubric order as the tiebreak.
+    deductions.sort(key=lambda item: -item[0])
+    bullets = [
+        f"- ({criterion_pts - lost:g}/{criterion_pts:g} pts) {feedback or 'no comment'}"
+        for lost, criterion_pts, feedback in deductions
+    ]
+    return "\n".join([header, *bullets])
 
 
-def export_exam(config_path: Path, out: Path | None = None) -> dict:  # ruff: ignore[too-many-locals]
+def export_exam(  # ruff: ignore[too-many-locals, too-many-statements]
+    config_path: Path, out: Path | None = None, *, comments: bool = False
+) -> dict:
     """Write ``uid,name,Q1..Q10,Total`` CSV from the graded JSON and rubric.
 
     Every ``processed/*.md`` student must have a graded JSON whose cache hash
     matches the current rubric/keys/prompts/provider digest; otherwise the
     export fails and lists them instead of silently shipping stale or absent
     scores.
+
+    ``comments=True`` additionally writes ``<grades stem>_comments.csv``
+    (``exam_grades.csv`` -> ``exam_comments.csv``): one paste-ready Canvas
+    comment per (student, question) built from the same graded JSON, no regrade.
     """
     cfg = load_assignment_config(config_path)
     keys_path = _exam_keys_path(config_path)
@@ -863,17 +904,27 @@ def export_exam(config_path: Path, out: Path | None = None) -> dict:  # ruff: ig
         raise ValueError(msg)
 
     rows: list[list[str]] = []
+    comment_rows: list[list[str]] = []
     for processed_file in processed_files:
         graded_file = cfg.graded_dir / f"{processed_file.stem}.json"
+        name = _student_name(processed_file, graded_file.stem)
         try:
             graded = json.loads(graded_file.read_text(encoding="utf-8"))
             scores = [
                 _question_score(criteria[question], graded) for question in questions
             ]
+            if comments:
+                comment_rows.append([
+                    graded_file.stem,
+                    name,
+                    *[
+                        _question_comment(question, criteria[question], graded)
+                        for question in questions
+                    ],
+                ])
         except (ValueError, json.JSONDecodeError) as exc:
             msg = f"{graded_file.name}: {exc}"
             raise ValueError(msg) from exc
-        name = _student_name(processed_file, graded_file.stem)
         rows.append([
             graded_file.stem,
             name,
@@ -894,10 +945,27 @@ def export_exam(config_path: Path, out: Path | None = None) -> dict:  # ruff: ig
     writer.writerows(rows)
     atomic_write_text(destination, buffer.getvalue())
     print(f"[exam] exported {len(rows)} students to {destination}")
-    return {
+    summary = {
         "stage": "exam export",
         "success": len(rows),
         "errors": 0,
         "total": len(rows),
         "success_rate": 100.0 if rows else 0.0,
     }
+    if not comments:
+        return summary
+
+    # Same row order as the grades CSV: uids are unique per student.
+    by_uid = {row[0]: row for row in comment_rows}
+    comment_rows = [by_uid[row[0]] for row in rows]
+    # exam_grades.csv -> exam_comments.csv, foo.csv -> foo_comments.csv
+    stem = destination.stem.removesuffix("_grades")
+    comment_path = destination.with_name(f"{stem}_comments.csv")
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["uid", "name", *[f"Q{question}" for question in questions]])
+    writer.writerows(comment_rows)
+    atomic_write_text(comment_path, buffer.getvalue())
+    print(f"[exam] exported {len(comment_rows)} comment rows to {comment_path}")
+    summary["comments_path"] = str(comment_path)
+    return summary

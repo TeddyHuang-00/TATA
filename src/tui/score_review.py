@@ -2,6 +2,7 @@
 # Usage: uv run cli view <score_dir> [--web]
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shlex
@@ -15,7 +16,7 @@ from rich.markup import escape
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Horizontal, VerticalScroll
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.dom import NoMatches
 from textual.screen import Screen
 from textual.widgets import (
@@ -30,6 +31,7 @@ from textual.widgets import (
 )
 
 from src.shared.aliases import student_display_name
+from src.shared.assignment_config import config_root, load_assignment_file
 from src.shared.cli_options import ScoreReviewCliOptions
 from src.shared.plagiarism_display import (
     base_uid,
@@ -37,14 +39,18 @@ from src.shared.plagiarism_display import (
     find_raw_file,
     preview_content,
 )
-from src.shared.scoring import NOT_ANSWERED_FEEDBACK
+from src.shared.rubric import Criterion, get_rubric_definition, slugify_criterion_name
+from src.shared.scoring import NOT_ANSWERED_FEEDBACK, calculate_criterion_score
 
 # Layout threshold: stack the panels below this width (Textual has no media
 # queries; same threshold as the discussion TUI viewer).
 NARROW_WIDTH = 100
 
-# Grouping key on the extracted rows: exam rubric slugs start with q<n>_.
-_QUESTION_ROW = re.compile(r"(?i)^q(\d+)_")
+# Grouping key on the extracted rows: exam slugs start with q<n>_ and the
+# rubric's human names with Q<n>. (enrichment replaces the slug before collapse).
+_QUESTION_ROW = re.compile(r"(?i)^q(\d+)[._]")
+# Rubric criterion names are Q<n>.-prefixed in exam rubrics.
+_RUBRIC_QUESTION = re.compile(r"(?i)^q(\d+)\.")
 
 
 def _extract_criterion_feedback(payload: object, prefix: str = "") -> list[dict]:
@@ -69,6 +75,97 @@ def _extract_criterion_feedback(payload: object, prefix: str = "") -> list[dict]
     return rows
 
 
+def _rubric_criteria(score_dir: Path) -> dict[str, Criterion]:
+    """Rubric slug -> criterion, read from the config beside ``graded/``.
+
+    {} when the folder has no config (fixture dirs) or it does not parse: the
+    viewer must keep working, it only loses the point breakdown.
+    """
+    try:
+        config_path = score_dir.parent / "config.toml"
+        if not config_path.is_file():
+            return {}
+        # Same resolution as the grading stage, minus load_assignment_config
+        # (that one creates the assignment directories).
+        cfg = load_assignment_file(config_path)
+        rubric = get_rubric_definition(
+            (config_root(config_path) / cfg.grading.rubric).resolve()
+        )
+        return {slugify_criterion_name(c.name): c for c in rubric.criterion}
+    except Exception:
+        return {}
+
+
+def _earned_points(criterion: Criterion, rating: str) -> float:
+    """Criterion score for a rating string; raises on a rejected rating."""
+    return calculate_criterion_score(
+        criterion.pts,
+        rating,
+        criterion.grading,
+        criterion.custom_scale,
+        criterion.rating,
+    )
+
+
+def _apply_rubric(rows: list[dict], rubric: dict[str, Criterion]) -> None:
+    """Swap matching slugs for the rubric name and add its points."""
+    for row in rows:
+        criterion = rubric.get(row["criterion"])
+        if criterion is None:
+            continue
+        row["criterion"] = criterion.name
+        row["points"] = criterion.pts
+        # unknown rating: show the weight, not a made-up score
+        with contextlib.suppress(Exception):
+            row["earned"] = _earned_points(criterion, str(row["rating"]))
+
+
+def _question_totals(
+    payload: dict, rubric: dict[str, Criterion]
+) -> list[tuple[int, float, float]]:
+    """``(question, earned, possible)`` per rubric question, from the rubric.
+
+    Built from every criterion, not from the visible rows: a full-credit
+    criterion with empty feedback has no row but still carries points. A
+    criterion with no (or an unrateable) JSON entry earns 0 of its points.
+    """
+    totals: dict[int, list[float]] = {}
+    for slug, criterion in rubric.items():
+        match = _RUBRIC_QUESTION.match(criterion.name.strip())
+        if match is None:
+            continue
+        question = int(match.group(1))
+        earned, possible = totals.get(question, [0.0, 0.0])
+        possible += criterion.pts
+        entry = payload.get(slug)
+        rating = str(entry.get("rating", "")) if isinstance(entry, dict) else ""
+        with contextlib.suppress(Exception):
+            earned += _earned_points(criterion, rating)
+        totals[question] = [earned, possible]
+    return [(q, earned, possible) for q, (earned, possible) in sorted(totals.items())]
+
+
+def _score_summary(payload: dict, rubric: dict[str, Criterion]) -> str:
+    """``Q1 3/5 · Q2 5/8 · Total 47/100``; empty string without an exam rubric."""
+    totals = _question_totals(payload, rubric)
+    if not totals:
+        return ""
+    parts = [f"Q{q} {earned:g}/{possible:g}" for q, earned, possible in totals]
+    earned_total = sum(earned for _q, earned, _p in totals)
+    possible_total = sum(possible for _q, _e, possible in totals)
+    parts.append(f"Total {earned_total:g}/{possible_total:g}")
+    return " · ".join(parts)
+
+
+def _row_label(item: dict) -> str:
+    """Escaped row label: ``<name> — <earned>/<points> pts`` when weighted."""
+    name = escape(item["criterion"])
+    earned = item.get("earned")
+    if "points" not in item or earned is None:
+        return name
+    return f"{name} — {earned:g}/{item['points']:g} pts"
+
+
 def _collapse_blank_questions(rows: list[dict]) -> list[dict]:
     """One row for a question whose every criterion is the blank-answer
     sentinel (exam mode synthesizes one blank entry per criterion)."""
@@ -81,16 +178,21 @@ def _collapse_blank_questions(rows: list[dict]) -> list[dict]:
     dropped: set[int] = set()
     for number, indexes in groups.items():
         if all(rows[i]["comment"] == NOT_ANSWERED_FEEDBACK for i in indexes):
-            collapsed[indexes[0]] = {
+            row = {
                 "criterion": f"Q{number}",
                 "rating": rows[indexes[0]]["rating"],
                 "comment": NOT_ANSWERED_FEEDBACK,
             }
+            if all("points" in rows[i] for i in indexes):
+                row["points"] = sum(rows[i]["points"] for i in indexes)
+                row["earned"] = 0.0  # blank: nothing earned, full weight shown
+            collapsed[indexes[0]] = row
             dropped.update(indexes[1:])
     return [collapsed.get(i, row) for i, row in enumerate(rows) if i not in dropped]
 
 
 def _load_students(score_dir: Path) -> list[dict]:
+    rubric = _rubric_criteria(score_dir)
     students = []
     for file in sorted(score_dir.glob("*.json"), key=lambda f: f.name.lower()):
         try:
@@ -98,11 +200,11 @@ def _load_students(score_dir: Path) -> list[dict]:
         except Exception:
             continue
         if isinstance(payload, dict):
+            rows = _extract_criterion_feedback(payload)
+            _apply_rubric(rows, rubric)
             students.append({
                 "student": file.stem,
-                "criteria": _collapse_blank_questions(
-                    _extract_criterion_feedback(payload)
-                ),
+                "criteria": _collapse_blank_questions(rows),
                 "json": payload,
                 "raw_file": find_raw_file(score_dir, file.stem),
                 "processed_file": _find_processed_file(score_dir, file.stem),
@@ -195,6 +297,7 @@ class ScoreReviewScreen(Screen):
         # default Screen — esc is a no-op there (crossing that boundary removed
         # the review screen with no way back, see design/03 §3.3).
         self.pop_on_escape = pop_on_escape
+        self.rubric = _rubric_criteria(score_dir)
         self.students = _load_students(score_dir)
         # Display names come from the alias.toml chain; the assignment root is
         # score_dir.parent, so the chain candidates are assignment root /
@@ -256,9 +359,11 @@ class ScoreReviewScreen(Screen):
                     classes=f"filter {cls}",
                 )
         with Horizontal(id="content-horizontal"):
-            with VerticalScroll(id="criteria-scroll"):
-                yield Static(id="criteria-list")
-                yield Markdown("", id="json-view")
+            with Vertical(id="criteria-column"):
+                yield Static(id="score-summary")
+                with VerticalScroll(id="criteria-scroll"):
+                    yield Static(id="criteria-list")
+                    yield Markdown("", id="json-view")
             with (
                 Container(id="preview-panel") as panel,
                 VerticalScroll(id="preview-scroll"),
@@ -303,6 +408,7 @@ class ScoreReviewScreen(Screen):
         s = self.current
         self._refresh_preview()
         listing = self.query_one("#criteria-list", Static)
+        summary = self.query_one("#score-summary", Static)
         json_view = self.query_one("#json-view", Markdown)
         prev = self.query_one("#prev-btn", Button)
         nxt = self.query_one("#next-btn", Button)
@@ -311,6 +417,7 @@ class ScoreReviewScreen(Screen):
 
         if not s:
             listing.update("No student data in this folder.")
+            summary.update("")
             prev.disabled = nxt.disabled = True
             return
 
@@ -329,7 +436,7 @@ class ScoreReviewScreen(Screen):
             cls = RATING_CLASS.get(rating.lower(), "rating-other")
             bg = RATING_BG.get(cls, RATING_BG_NEUTRAL)
             lines.append(
-                f"[b][auto on {bg}]{i}. {escape(item['criterion'])}[/][/b]  "
+                f"[b][auto on {bg}]{i}. {_row_label(item)}[/][/b]  "
                 f"{escape(item['comment'])}\n"
             )
         listing.update(
@@ -337,6 +444,9 @@ class ScoreReviewScreen(Screen):
             if lines
             else "No comments match the selected rating filter."
         )
+        # From the rubric, not from the rows: full-credit criteria with empty
+        # feedback have no row but still count toward their question.
+        summary.update(_score_summary(s["json"], self.rubric))
         json_view.update(
             f"```json\n{json.dumps(s['json'], indent=2)}\n```" if self.show_json else ""
         )
