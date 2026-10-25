@@ -7,9 +7,22 @@ ratings fell through to a fallback that returned the scale maximum.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from src.shared.rubric import Criterion, Grading, Rating
-from src.shared.scoring import calculate_criterion_score
+from src.shared.scoring import (
+    NOT_ANSWERED_FEEDBACK,
+    calculate_criterion_score,
+    score_submission,
+)
+
+BLANK_RUBRIC = (
+    '[[criterion]]\nname = "Q1.1 first"\ndesc = "d"\nrating = "ternary"\npts = 10\n\n'
+    '[[criterion]]\nname = "Q1.2 second"\ndesc = "d"\nrating = "binary"\npts = 10\n\n'
+    '[[criterion]]\nname = "Q2.1 third"\ndesc = "d"\nrating = "ternary"\npts = 15\n\n'
+    '[[criterion]]\nname = "Q2.2 fourth"\ndesc = "d"\nrating = "binary"\npts = 5\n'
+)
 
 
 class TestCustomScaleMapping:
@@ -128,3 +141,47 @@ class TestCriterionValidation:
     def test_grading_defaults_to_none(self) -> None:
         c = Criterion(name="X", desc="d", rating=Rating.BINARY, pts=1)
         assert c.grading is None
+
+
+def _response(q2_feedback: tuple[str, str]) -> dict[str, dict[str, str]]:
+    """Q1 normal (10 pts), Q2 all ``incorrect`` (0 pts) with given feedback."""
+    return {
+        "q1_1_first": {"rating": "correct", "feedback": "ok"},
+        "q1_2_second": {"rating": "incorrect", "feedback": "no"},
+        "q2_1_third": {"rating": "incorrect", "feedback": q2_feedback[0]},
+        "q2_2_fourth": {"rating": "incorrect", "feedback": q2_feedback[1]},
+    }
+
+
+class TestBlankQuestionCollapse:
+    """A fully blank question renders one row; the score arithmetic is
+    unchanged (display-only collapse)."""
+
+    def test_fully_blank_question_renders_one_row(self, tmp_path: Path) -> None:
+        rubric = tmp_path / "rubric.toml"
+        rubric.write_text(BLANK_RUBRIC, encoding="utf-8")
+        total, summary = score_submission(
+            rubric, _response((NOT_ANSWERED_FEEDBACK, NOT_ANSWERED_FEEDBACK))
+        )
+        assert total == pytest.approx(10.0)
+        assert "### Q1.1 first (10.0/10 pts)" in summary
+        assert "### Q1.2 second (0.0/10 pts)" in summary
+        assert "### Q2 (0.0/20 pts)" in summary
+        assert "Q2.1" not in summary
+        assert "Q2.2" not in summary
+        assert "### Total Score: 10.0/40.0" in summary
+
+    def test_partial_sentinel_does_not_collapse(self, tmp_path: Path) -> None:
+        rubric = tmp_path / "rubric.toml"
+        rubric.write_text(BLANK_RUBRIC, encoding="utf-8")
+        total, summary = score_submission(
+            rubric, _response((NOT_ANSWERED_FEEDBACK, "marked wrong"))
+        )
+        assert total == pytest.approx(10.0)
+        assert "### Q2.1 third (0.0/15 pts)" in summary
+        assert "### Q2.2 fourth (0.0/5 pts)" in summary
+        assert "### Q2 (" not in summary
+        # non-blank control: same total, so the collapse is display-only
+        control_total, control = score_submission(rubric, _response(("wrong", "wrong")))
+        assert control_total == pytest.approx(total)
+        assert "### Q2.1 third (0.0/15 pts)" in control
