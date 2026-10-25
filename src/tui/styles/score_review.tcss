@@ -52,7 +52,8 @@
     height: 1fr;
     margin: 0 1;
 }
-#criteria-column > #score-summary {
+#criteria-column > #score-summary,
+#criteria-column > #mode-hint {
     height: auto;
     padding: 0 2;
     color: $text-muted;

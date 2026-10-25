@@ -551,7 +551,7 @@ def test_export_refuses_missing_or_stale_grades(
 def test_export_comments_one_paste_ready_cell_per_question(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """--comments writes per-question cells with lost points, never criterion names."""
+    """--comments writes per-question cells of prose, never criterion names."""
     config, assignment = _setup_exam_env(tmp_path, rubric=COMMENTS_RUBRIC)
     import_exam(config, _fixture_csv(tmp_path / "exam.csv"), question_ranges=RANGES)
     _preprocess(assignment)
@@ -610,7 +610,8 @@ def test_export_comments_one_paste_ready_cell_per_question(
     assert cells["1001"]["Q2"] == "Q2 - 0/5\nNot answered."
     assert cells["1002"]["Q1"] == "Q1 - 8/8\nNo deductions."
     alice_q1 = cells["1001"]["Q1"]
-    assert alice_q1 == "Q1 - 5.5/8\n- (2.5/5 pts) Missed the cost argument."
+    assert alice_q1 == "Q1 - 5.5/8\n\nMissed the cost argument."
+    assert "pts)" not in alice_q1  # points live on the score-review screen
     assert "Q1.1" not in alice_q1
     assert "Q1.2" not in alice_q1
 
@@ -627,11 +628,10 @@ def test_export_comments_one_paste_ready_cell_per_question(
     export_exam(config, out, comments=True)
     assert (
         comment_cells(comments_csv)["1002"]["Q1"]
-        == "Q1 - 1.5/8\n- (0/5 pts) Needs a worked example.\n"
-        "- (1.5/3 pts) State the assumption."
+        == "Q1 - 1.5/8\n\nNeeds a worked example.\n\nState the assumption."
     )
 
-    # Silent deductions are never dropped: one bullet per deducted criterion.
+    # A silent deduction contributes nothing; the other paragraph still shows.
     write_grades(
         "1002",
         {
@@ -644,10 +644,10 @@ def test_export_comments_one_paste_ready_cell_per_question(
     export_exam(config, out, comments=True)
     assert (
         comment_cells(comments_csv)["1002"]["Q1"]
-        == "Q1 - 1.5/8\n- (0/5 pts) no comment\n- (1.5/3 pts) State the assumption."
+        == "Q1 - 1.5/8\n\nState the assumption."
     )
 
-    # Silent deductions still surface their points.
+    # All deductions silent: the header alone, no placeholder text.
     write_grades(
         "1002",
         {
@@ -658,10 +658,7 @@ def test_export_comments_one_paste_ready_cell_per_question(
         },
     )
     export_exam(config, out, comments=True)
-    assert (
-        comment_cells(comments_csv)["1002"]["Q1"]
-        == "Q1 - 1.5/8\n- (0/5 pts) no comment\n- (1.5/3 pts) no comment"
-    )
+    assert comment_cells(comments_csv)["1002"]["Q1"] == "Q1 - 1.5/8"
 
     # Flag off: no comments file, no summary key.
     default_comments = assignment / "scored" / "exam_comments.csv"

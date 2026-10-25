@@ -828,27 +828,26 @@ def _question_comment(
 
     Criterion names never appear: the rubric must not leak to students.
     """
-    scored: list[tuple[float, float, str]] = []  # (lost, possible, feedback)
+    scored: list[tuple[float, str]] = []  # (lost, feedback)
     earned = 0.0
     for criterion in criteria:
         points, lost = _criterion_score(criterion, graded)
         earned += points
         entry = graded[slugify_criterion_name(criterion.name)]
-        scored.append((lost, criterion.pts, str(entry.get("feedback") or "").strip()))
+        scored.append((lost, str(entry.get("feedback") or "").strip()))
     possible = sum(criterion.pts for criterion in criteria)
     header = f"Q{question} - {earned:g}/{possible:g}"
-    if all(feedback == NOT_ANSWERED_FEEDBACK for _lost, _pts, feedback in scored):
+    if all(feedback == NOT_ANSWERED_FEEDBACK for _lost, feedback in scored):
         return f"{header}\nNot answered."
     deductions = [item for item in scored if item[0] > 0]
     if not deductions:
         return f"{header}\nNo deductions."
     # ponytail: stable sort on -lost keeps rubric order as the tiebreak.
     deductions.sort(key=lambda item: -item[0])
-    bullets = [
-        f"- ({criterion_pts - lost:g}/{criterion_pts:g} pts) {feedback or 'no comment'}"
-        for lost, criterion_pts, feedback in deductions
-    ]
-    return "\n".join([header, *bullets])
+    paragraphs = [feedback for _lost, feedback in deductions if feedback]
+    if not paragraphs:
+        return header
+    return "\n\n".join([header, *paragraphs])
 
 
 def export_exam(  # ruff: ignore[too-many-locals, too-many-statements]
