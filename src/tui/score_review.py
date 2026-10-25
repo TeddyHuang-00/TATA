@@ -33,6 +33,7 @@ from textual.widgets import (
 from src.shared.aliases import student_display_name
 from src.shared.assignment_config import config_root, load_assignment_file
 from src.shared.cli_options import ScoreReviewCliOptions
+from src.shared.exam import _question_comment
 from src.shared.plagiarism_display import (
     base_uid,
     convert_preview,  # ruff: ignore[unused-import] - re-exported: tests/preview_check.py imports it here
@@ -191,6 +192,28 @@ def _collapse_blank_questions(rows: list[dict]) -> list[dict]:
     return [collapsed.get(i, row) for i, row in enumerate(rows) if i not in dropped]
 
 
+def _question_rows(payload: dict, rubric: dict[str, Criterion]) -> list[dict]:
+    """One paste-ready merged comment per rubric question.
+
+    SpeedGrader has a single comment box per question, so the criterion-by-
+    criterion rows are useless there: reuse the exam exporter's builder.
+    A question the builder cannot score (missing/unrateable rating) is skipped.
+    """
+    groups: dict[int, list[Criterion]] = {}
+    for criterion in rubric.values():
+        match = _RUBRIC_QUESTION.match(criterion.name.strip())
+        if match is not None:
+            groups.setdefault(int(match.group(1)), []).append(criterion)
+    rows = []
+    for number in sorted(groups):
+        try:
+            comment = _question_comment(number, groups[number], payload)
+        except (KeyError, ValueError):
+            continue
+        rows.append({"criterion": f"Q{number}", "rating": "", "comment": comment})
+    return rows
+
+
 def _load_students(score_dir: Path) -> list[dict]:
     rubric = _rubric_criteria(score_dir)
     students = []
@@ -205,6 +228,7 @@ def _load_students(score_dir: Path) -> list[dict]:
             students.append({
                 "student": file.stem,
                 "criteria": _collapse_blank_questions(rows),
+                "questions": _question_rows(payload, rubric),
                 "json": payload,
                 "raw_file": find_raw_file(score_dir, file.stem),
                 "processed_file": _find_processed_file(score_dir, file.stem),
@@ -278,6 +302,9 @@ class ScoreReviewScreen(Screen):
         ("up", "prev", "Prev"),
         ("down", "next", "Next"),
         ("j", "toggle_json", "Toggle raw JSON"),
+        # v: one merged per-question comment per row (SpeedGrader has one box
+        # per question); q is left alone for quit.
+        ("v", "toggle_question_mode", "By question"),
         ("1", "copy_criterion('1')", "Copy comment 1"),
         ("2", "copy_criterion('2')", "Copy comment 2"),
         ("3", "copy_criterion('3')", "Copy comment 3"),
@@ -287,6 +314,7 @@ class ScoreReviewScreen(Screen):
         ("7", "copy_criterion('7')", "Copy comment 7"),
         ("8", "copy_criterion('8')", "Copy comment 8"),
         ("9", "copy_criterion('9')", "Copy comment 9"),
+        ("0", "copy_criterion('10')", "Copy comment 10"),
         ("escape", "close", "Back"),
     ]
 
@@ -317,6 +345,9 @@ class ScoreReviewScreen(Screen):
         self.students.sort(key=lambda s: (s["sortable_name"].lower(), s["student"]))
         self.index = 0
         self.show_json = False
+        # False: one row per criterion (rating filters); True: one row per
+        # rubric question with the merged paste-ready comment (filters off).
+        self.by_question = False
         # student id -> (kind, content); rebuilt lazily per student.
         self.preview_cache: dict[str, tuple[str, str]] = {}
         self.preview_pending: set[str] = set()
@@ -361,6 +392,7 @@ class ScoreReviewScreen(Screen):
         with Horizontal(id="content-horizontal"):
             with Vertical(id="criteria-column"):
                 yield Static(id="score-summary")
+                yield Static(id="mode-hint")
                 with VerticalScroll(id="criteria-scroll"):
                     yield Static(id="criteria-list")
                     yield Markdown("", id="json-view")
@@ -393,6 +425,10 @@ class ScoreReviewScreen(Screen):
         return self.students[self.index] if self.students else None
 
     def visible_criteria(self, student: dict) -> list[dict]:
+        if self.by_question:
+            # merged question blocks: rating filters do not apply (a question
+            # row has no rating of its own)
+            return student.get("questions", [])
         return [
             c
             for c in student["criteria"]
@@ -409,6 +445,7 @@ class ScoreReviewScreen(Screen):
         self._refresh_preview()
         listing = self.query_one("#criteria-list", Static)
         summary = self.query_one("#score-summary", Static)
+        hint = self.query_one("#mode-hint", Static)
         json_view = self.query_one("#json-view", Markdown)
         prev = self.query_one("#prev-btn", Button)
         nxt = self.query_one("#next-btn", Button)
@@ -418,6 +455,7 @@ class ScoreReviewScreen(Screen):
         if not s:
             listing.update("No student data in this folder.")
             summary.update("")
+            hint.update("")
             prev.disabled = nxt.disabled = True
             return
 
@@ -428,25 +466,40 @@ class ScoreReviewScreen(Screen):
             select.value = self.index
 
         lines = []
-        # Numbering and the copy keys (1-9) must read the SAME list: both
+        # Numbering and the copy keys (1-9, 0=10) must read the SAME list: both
         # enumerate visible_criteria(), so the number a row shows is the key
         # that copies it even after rating filters change the visible set.
         for i, item in enumerate(self.visible_criteria(s), 1):
-            rating = item["rating"] or "(empty)"
-            cls = RATING_CLASS.get(rating.lower(), "rating-other")
-            bg = RATING_BG.get(cls, RATING_BG_NEUTRAL)
+            if self.by_question:
+                # merged blocks carry no rating: neutral background
+                bg = RATING_BG_NEUTRAL
+            else:
+                rating = item["rating"] or "(empty)"
+                cls = RATING_CLASS.get(rating.lower(), "rating-other")
+                bg = RATING_BG.get(cls, RATING_BG_NEUTRAL)
             lines.append(
                 f"[b][auto on {bg}]{i}. {_row_label(item)}[/][/b]  "
                 f"{escape(item['comment'])}\n"
             )
-        listing.update(
-            "\n".join(lines)
-            if lines
-            else "No comments match the selected rating filter."
-        )
+        if lines:
+            listing.update("\n".join(lines))
+        else:
+            listing.update(
+                "No rubric questions in this folder."
+                if self.by_question
+                else "No comments match the selected rating filter."
+            )
         # From the rubric, not from the rows: full-credit criteria with empty
-        # feedback have no row but still count toward their question.
+        # feedback have no row but still count toward their question. Shown in
+        # both modes; the mode hint is a separate line, never a replacement.
         summary.update(_score_summary(s["json"], self.rubric))
+        if not self.rubric:
+            hint.update("")
+        else:
+            label = (
+                "by question · v: criteria" if self.by_question else "v: by question"
+            )
+            hint.update(f"{label} · 3 copies Q3")
         json_view.update(
             f"```json\n{json.dumps(s['json'], indent=2)}\n```" if self.show_json else ""
         )
@@ -525,6 +578,10 @@ class ScoreReviewScreen(Screen):
 
     def action_toggle_json(self) -> None:
         self.show_json = not self.show_json
+        self._render_review()
+
+    def action_toggle_question_mode(self) -> None:
+        self.by_question = not self.by_question
         self._render_review()
 
     def action_close(self) -> None:

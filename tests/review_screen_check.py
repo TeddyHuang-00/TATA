@@ -9,6 +9,7 @@ data. Verifies the platform integration contract:
 - Viewer is now a thin shell that composes ScoreReviewScreen
 - criterion rows: number = copy key (both read the visible/filtered list),
   name background = rating color, no rating text
+- ``v``: one merged paste-ready question comment per row (copy with 1-9, 0=10)
 
 Run: uv run tests/review_screen_check.py
 """
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import tempfile
 from math import isclose
 from pathlib import Path
@@ -146,6 +148,9 @@ async def main() -> None:
 
         # 4. rubric breakdown: row names + earned/points, per-question subtotals
         await _check_score_breakdown(Path(tmp))
+
+        # 5. v: by-question mode — one merged comment per row, one key to copy
+        await _check_question_mode(Path(tmp))
 
     print("review screen check OK")
 
@@ -550,6 +555,118 @@ async def _check_score_breakdown(tmp: Path) -> None:
             "1. q1_1_alpha  half right",
             "2. q2_1_gamma  wrong",
         }, rows
+
+
+_QUESTION_RUBRIC = "".join(
+    f'[[criterion]]\nname = "Q{n}.1 part"\ndesc = "d"\nrating = "ternary"\npts = 2\n\n'
+    for n in range(1, 11)
+)
+
+
+def _write_question_fixture(tmp: Path) -> Path:
+    """Ten single-criterion questions: Q1..Q10 rows, each 1/2 pts + feedback."""
+    tree = tmp / "questions"
+    graded = tree / "data" / "271218" / "3058432" / "graded"
+    graded.mkdir(parents=True)
+    (graded.parent / "config.toml").write_text(_BREAKDOWN_CONFIG, encoding="utf-8")
+    rubric = tree / "data" / "rubrics" / "x.toml"
+    rubric.parent.mkdir(parents=True)
+    rubric.write_text(_QUESTION_RUBRIC, encoding="utf-8")
+    payload = {
+        f"q{n}_1_part": {"rating": "partial", "feedback": f"note {n}"}
+        for n in range(1, 11)
+    }
+    (graded / "100001.json").write_text(json.dumps(payload), encoding="utf-8")
+    return graded
+
+
+def _question_labels(listing: Static) -> list[str]:
+    """Rendered rows that are question blocks (``1. Q1  ...``), not criteria."""
+    return [
+        text
+        for text in _rendered_rows(listing).values()
+        if re.match(r"\d+\. Q\d+  ", text)
+    ]
+
+
+def _check_question_rows(graded: Path) -> list[dict]:
+    """Load time: one merged ``Q1``..``Q10`` block per student, no rating."""
+    questions = _load_students(graded)[0]["questions"]
+    assert [q["criterion"] for q in questions] == [f"Q{i}" for i in range(1, 11)], (
+        questions
+    )
+    assert all(q["rating"] == "" for q in questions), questions
+    assert questions[0]["comment"] == "Q1 - 1/2\n\nnote 1", questions[0]
+    return questions
+
+
+async def _check_question_mode(tmp: Path) -> None:
+    """``v``: one row per rubric question with the merged paste-ready comment.
+
+    Criterion mode must survive the round trip untouched, the rating filters
+    must not apply to question rows, and ``3``/``0`` must copy Q3/Q10 exactly.
+    """
+    graded = _write_question_fixture(tmp)
+    questions = _check_question_rows(graded)
+    expected_labels = [f"{i}. Q{i}  Q{i} - 1/2" for i in range(1, 11)]
+
+    app = _Harness()
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.push_screen(ScoreReviewScreen(graded))
+        await pilot.pause()
+        review = app.screen
+        listing = review.query_one("#criteria-list", Static)
+        summary = review.query_one("#score-summary", Static)
+        hint = review.query_one("#mode-hint", Static)
+
+        # criterion mode today: rubric names, one row per criterion
+        baseline_summary = str(summary.content)
+        assert str(hint.content) == "v: by question · 3 copies Q3", hint.content
+        assert _question_labels(listing) == [], _rendered_rows(listing)
+        assert "1. Q1.1 part — 1/2 pts  note 1" in _rendered_rows(listing).values()
+
+        await pilot.press("v")
+        await pilot.pause()
+        assert review.by_question is True
+        rows = _rendered_rows(listing)
+        assert _question_labels(listing) == expected_labels, rows
+        # the whole question's merged comment, not one criterion's feedback
+        assert "note 1" in "\n".join(rows.values()), rows
+        assert all("Q1.1 part" not in text for text in rows.values()), rows
+        # per-question totals stay visible; the hint names the active mode
+        assert str(summary.content) == baseline_summary, summary.content
+        assert str(hint.content).startswith("by question"), hint.content
+
+        # one keystroke copies the whole question block
+        await pilot.press("3")
+        assert app.clipboard == questions[2]["comment"], app.clipboard
+        assert app.clipboard == "Q3 - 1/2\n\nnote 3", app.clipboard
+        # 0 is position 10
+        await pilot.press("0")
+        assert app.clipboard == questions[9]["comment"], app.clipboard
+        assert app.clipboard.startswith("Q10 - "), app.clipboard
+
+        # rating filters do not apply to question rows
+        review.rating_on["partial"] = False
+        review._sync_filters()
+        review._render_review()
+        await pilot.pause()
+        assert _question_labels(listing) == expected_labels, _rendered_rows(listing)
+        review.rating_on["partial"] = True
+        review._sync_filters()
+        review._render_review()
+        await pilot.pause()
+
+        # v again: criterion mode restored unchanged
+        await pilot.press("v")
+        await pilot.pause()
+        assert review.by_question is False
+        rows = _rendered_rows(listing)
+        assert "1. Q1.1 part — 1/2 pts  note 1" in rows.values(), rows
+        assert _question_labels(listing) == [], rows
+        assert str(hint.content) == "v: by question · 3 copies Q3", hint.content
+        await pilot.press("1")
+        assert app.clipboard == "note 1", app.clipboard
 
 
 def _check_find_raw_file(tmp: Path) -> None:

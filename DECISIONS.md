@@ -625,3 +625,20 @@ accepting that re-grading reshuffles ratings (mean drift 0.0, mean absolute drif
 because the full regrade (466 calls, 4.3 hours on one ollama slot) plus the regenerated outputs reconcile end to end: all 570 question cells satisfy sum(bullet lost) + header earned = possible, `scored/md` totals recomputed from the JSON match all 57 summaries, and the export emits 57 grade rows plus 57 comment rows with zero errors.
 
 **Verification (exam feedback batch, 2026-10-25):** `uv run pytest -q` 399 passed; `just test-e2e` 13/13; `ruff check .` and `ruff format --check .` clean; exam regrade 57 success 0 errors; `cli score` 57 success with every total matching a recomputation from `graded/*.json`; `exam export --comments` 57 grade rows plus 57 comment rows; blank-question rows 104 (was 843); score-review smoke on the real directory shows 10 per-question subtotals and rubric names; drift against the pre-change backup: mean -0.08, median 0.00, mean absolute 2.07, max 7.00 (261875 27.75 to 20.75; 379565 75.25 to 80.5; 381255 77.0 to 82.25).
+
+## Exam feedback in prose; score review by question (2026-10-25, supersedes the same-day anchored-label entry)
+
+**Date:** 2026-10-25
+**Status:** Accepted (supersedes the anchored `Where | Issue | Fix` format accepted earlier the same day)
+**Files:** `data/prompt/exam.md` (local, gitignored), `src/shared/exam.py`, `src/tui/score_review.py`, `src/tui/styles/score_review.tcss`, `tests/test_exam.py`, `tests/review_screen_check.py`
+
+In the context of the instructor pasting exactly one comment per question into Canvas SpeedGrader,
+facing the first iteration's `Where: "..." | Issue: <class> - ... | Fix: ...` output reading like machine output, a score review that still required copying criterion by criterion, and a key collision (`q` is the application's Quit binding at `app.py:1156`, and a screen binding would shadow it),
+we decided for plain prose paragraphs (one per deduction, one to three sentences, under 50 words, opening with the student's own words in quotes and closing with one concrete action; no labels, no fixed bullet anatomy, no per-bullet point tags) and for a `v` toggle in the score review that renders one row per question with the merged comment, with `1` through `9` and `0` copying that question's whole comment in one keystroke,
+and neglected model-generated per-question summaries (the criterion-halving truncation path would duplicate the field), an answer-key or rubric-description panel in the review, and per-bullet points in the student-facing text (points remain visible in criterion mode and in the question header),
+to achieve paste-ready prose per question and one-keystroke copying, verified on the real cohort rather than a sample,
+accepting a second full regrade (4.3 hours on one ollama slot) and its rating drift (mean -0.60, median -0.50, mean absolute 1.89, maximum 7.50, 1 of 57 beyond 5 points, 3 unchanged),
+because the first regrade's own output showed the labelled form was the wrong student-facing surface, and the corrected run reconciles end to end: 57 of 57 graded with zero errors, every scored total matching a recomputation from the graded JSON, and the comments CSV carrying prose only.
+
+**Verification (prose feedback batch, 2026-10-25):** `uv run pytest -q` 399 passed; `just test-e2e` 13/13; `ruff check .` and `ruff format --check .` clean; regrade 57 success 0 errors; `cli score` 57 success 0 errors; `exam export --comments` 57 grade rows plus 57 comment rows; review by-question mode yields 10 blocks for 372037 with total 13.75/100 and the `0` key reaches Q10; drift measured against `graded.pre-feedback-20261024`.
+
