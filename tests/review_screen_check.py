@@ -23,6 +23,7 @@ from pathlib import Path
 from e2e_common import write_aliases, write_graded  # isort: skip - seeds repo-root sys.path before src imports
 from rich.style import Style
 from src.shared.cli_options import ScoreReviewCliOptions
+from src.shared.scoring import NOT_ANSWERED_FEEDBACK
 from src.tui.score_review import ScoreReviewScreen, Viewer, _filter_label, find_raw_file
 from textual import events
 from textual.app import App, ComposeResult
@@ -61,11 +62,13 @@ async def main() -> None:
                 "100001",
                 "333333_LATE_0",
                 "100002",
+                "100003",
             ]
             assert [s["sortable_name"] for s in review.students] == [
                 "Doe, A",
                 "Doe, Jane",
                 "Zed, Z",
+                "Zulu, Z",
             ]
             # _LATE_N stem resolves to the base-uid alias, shown raw in the id
             late = next(s for s in review.students if s["student"] == "333333_LATE_0")
@@ -92,6 +95,9 @@ async def main() -> None:
             await pilot.press("right")
             assert review.index == 1, review.index
 
+            # a fully blank question (sentinel on every criterion) is one row
+            await _check_blank_question(review, pilot)
+
             # esc pops back to the underlying screen
             await pilot.press("escape")
             await pilot.pause()
@@ -104,7 +110,7 @@ async def main() -> None:
         async with viewer.run_test(size=(120, 40)) as pilot:
             await pilot.pause()
             assert isinstance(viewer.screen, ScoreReviewScreen), type(viewer.screen)
-            assert len(viewer.screen.students) == 3
+            assert len(viewer.screen.students) == 4
             listing = viewer.screen.query_one("#criteria-list", Static)
             assert "good work" in str(listing.content)
             # the CLI viewer path gets the same framed criteria panel
@@ -161,21 +167,39 @@ async def _check_panel_frames(app: App, review: Screen, pilot: Pilot) -> None:
 
 
 def _write_fixture(tmp: Path) -> Path:
-    """graded/ fixture: three students, the first with five criteria (see
-    ``_add_multi_criteria``); alias.toml at the assignment root supplies names."""
+    """graded/ fixture: four students, the first with five criteria (see
+    ``_add_multi_criteria``) and the last with a fully blank question;
+    alias.toml at the assignment root supplies names."""
     graded = tmp / "graded"
     graded.mkdir()
     write_graded(graded, "100001", "correct", "good work")
     _add_multi_criteria(graded / "100001.json")
     write_graded(graded, "100002", "partial", "meh")
+    # whole blank question (exam sentinel on every criterion) + a normal one
+    write_graded(graded, "100003", "correct", "good work")
+    _add_blank_question(graded / "100003.json")
     # late submission: fetch suffixes the stem (_LATE_0); the alias key is the
     # base uid ("333333").
     write_graded(graded, "333333_LATE_0", "partial", "late")
     write_aliases(
         tmp / "alias.toml",
-        students={"100001": "Doe, A", "100002": "Zed, Z", "333333": "Doe, Jane"},
+        students={
+            "100001": "Doe, A",
+            "100002": "Zed, Z",
+            "100003": "Zulu, Z",
+            "333333": "Doe, Jane",
+        },
     )
     return graded
+
+
+def _add_blank_question(path: Path) -> None:
+    """Add Q2 criteria that all carry the blank-answer sentinel: the review
+    listing must collapse them into a single ``Q2`` row."""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    for name in ("q2_1_first", "q2_2_second"):
+        payload[name] = {"rating": "incorrect", "feedback": NOT_ANSWERED_FEEDBACK}
+    path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def _add_multi_criteria(path: Path) -> None:
@@ -325,6 +349,21 @@ async def _click_filter(pilot: Pilot, button: Button) -> None:
         if not button.has_class("-active"):
             return
         await asyncio.sleep(0.05)
+
+
+async def _check_blank_question(review: Screen, pilot: Pilot) -> None:
+    """Exam sentinel: a question whose every criterion carries it is one row."""
+    review.index = next(
+        i for i, s in enumerate(review.students) if s["student"] == "100003"
+    )
+    review._render_review()
+    await pilot.pause()
+    listing = review.query_one("#criteria-list", Static)
+    rows = [text for text in _rendered_rows(listing).values() if text]
+    assert rows == [
+        "1. task1  good work",
+        "2. Q2  No answer submitted.",
+    ], rows
 
 
 async def _check_filter_buttons(review: Screen, pilot: Pilot) -> None:

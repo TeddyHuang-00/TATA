@@ -56,7 +56,7 @@ from .rubric import (
     get_rubric_definition,
     slugify_criterion_name,
 )
-from .scoring import calculate_criterion_score
+from .scoring import NOT_ANSWERED_FEEDBACK, calculate_criterion_score
 
 _LEADING = [
     "Name",
@@ -516,8 +516,8 @@ def _blank_results(criteria: list[Criterion]) -> dict[str, dict[str, str]]:
     for criterion in criteria:
         lowest = list(RATING_ENUM_MAP[criterion.rating])[-1].value
         results[slugify_criterion_name(criterion.name)] = {
-            "chain_of_thought": "No answer submitted.",
-            "feedback": "No answer submitted.",
+            "chain_of_thought": NOT_ANSWERED_FEEDBACK,
+            "feedback": NOT_ANSWERED_FEEDBACK,
             "rating": lowest,
         }
     return results

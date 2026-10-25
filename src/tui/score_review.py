@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -36,10 +37,14 @@ from src.shared.plagiarism_display import (
     find_raw_file,
     preview_content,
 )
+from src.shared.scoring import NOT_ANSWERED_FEEDBACK
 
 # Layout threshold: stack the panels below this width (Textual has no media
 # queries; same threshold as the discussion TUI viewer).
 NARROW_WIDTH = 100
+
+# Grouping key on the extracted rows: exam rubric slugs start with q<n>_.
+_QUESTION_ROW = re.compile(r"(?i)^q(\d+)_")
 
 
 def _extract_criterion_feedback(payload: object, prefix: str = "") -> list[dict]:
@@ -64,6 +69,27 @@ def _extract_criterion_feedback(payload: object, prefix: str = "") -> list[dict]
     return rows
 
 
+def _collapse_blank_questions(rows: list[dict]) -> list[dict]:
+    """One row for a question whose every criterion is the blank-answer
+    sentinel (exam mode synthesizes one blank entry per criterion)."""
+    groups: dict[int, list[int]] = {}
+    for i, row in enumerate(rows):
+        match = _QUESTION_ROW.match(row["criterion"])
+        if match is not None:
+            groups.setdefault(int(match.group(1)), []).append(i)
+    collapsed: dict[int, dict] = {}
+    dropped: set[int] = set()
+    for number, indexes in groups.items():
+        if all(rows[i]["comment"] == NOT_ANSWERED_FEEDBACK for i in indexes):
+            collapsed[indexes[0]] = {
+                "criterion": f"Q{number}",
+                "rating": rows[indexes[0]]["rating"],
+                "comment": NOT_ANSWERED_FEEDBACK,
+            }
+            dropped.update(indexes[1:])
+    return [collapsed.get(i, row) for i, row in enumerate(rows) if i not in dropped]
+
+
 def _load_students(score_dir: Path) -> list[dict]:
     students = []
     for file in sorted(score_dir.glob("*.json"), key=lambda f: f.name.lower()):
@@ -74,7 +100,9 @@ def _load_students(score_dir: Path) -> list[dict]:
         if isinstance(payload, dict):
             students.append({
                 "student": file.stem,
-                "criteria": _extract_criterion_feedback(payload),
+                "criteria": _collapse_blank_questions(
+                    _extract_criterion_feedback(payload)
+                ),
                 "json": payload,
                 "raw_file": find_raw_file(score_dir, file.stem),
                 "processed_file": _find_processed_file(score_dir, file.stem),

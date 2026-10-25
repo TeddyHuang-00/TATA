@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import threading
 from html import escape
 from pathlib import Path
@@ -17,10 +18,18 @@ from .cli_options import ConfigFileCliOptions, parse_cli_args
 from .hooks_runtime import HookRuntime
 from .rubric import (
     RATING_ENUM_MAP,
+    Criterion,
     Rating,
+    RubricDefinition,
     get_rubric_definition,
     slugify_criterion_name,
 )
+
+# Sentinel exam mode writes for a blank answer (feedback == chain_of_thought).
+# Sentinel contract: a question whose criteria ALL carry it renders as ONE row.
+NOT_ANSWERED_FEEDBACK = "No answer submitted."
+
+_QUESTION_PREFIX = re.compile(r"^Q(\d+)\.")
 
 
 class ScoringCliOptions(ConfigFileCliOptions):
@@ -174,7 +183,37 @@ def _summary_subdir_for_style(output_style: str) -> str:
     return "md"
 
 
-def score_submission(  # ruff: ignore[too-many-branches]
+def _blank_question_groups(
+    rubric_def: RubricDefinition,
+    grading_response: dict[str, Any],
+) -> dict[int, list[Criterion]]:
+    """Question number -> its criteria, for questions whose criteria ALL carry
+    ``NOT_ANSWERED_FEEDBACK`` (blank answers exist only in exam mode).
+
+    Detection uses safe ``.get``: a missing entry must not crash here — the
+    scoring loop still raises its ValueError for it.
+    """
+    groups: dict[int, list[Criterion]] = {}
+    for criterion in rubric_def.criterion:
+        prefix = _QUESTION_PREFIX.match(criterion.name.strip())
+        if prefix is not None:
+            groups.setdefault(int(prefix.group(1)), []).append(criterion)
+    return {
+        number: criteria
+        for number, criteria in groups.items()
+        if all(
+            str(
+                grading_response.get(slugify_criterion_name(c.name), {}).get(
+                    "feedback", ""
+                )
+            ).strip()
+            == NOT_ANSWERED_FEEDBACK
+            for c in criteria
+        )
+    }
+
+
+def score_submission(  # ruff: ignore[too-many-branches, too-many-locals, too-many-statements]
     rubric_def_path: Path,
     grading_response: dict[str, Any],
     report_detail: str = "full",
@@ -190,6 +229,11 @@ def score_submission(  # ruff: ignore[too-many-branches]
         Tuple of (total_score, summary)
     """
     rubric_def = get_rubric_definition(rubric_def_path)
+
+    # Display-only collapse: the arithmetic below still visits every criterion;
+    # a fully blank question renders as ONE row instead of one per criterion.
+    blank_questions = _blank_question_groups(rubric_def, grading_response)
+    rendered_questions: set[int] = set()
 
     total_score = 0.0
     criterion_feedbacks = []
@@ -220,11 +264,24 @@ def score_submission(  # ruff: ignore[too-many-branches]
         if report_detail == "slim" and is_full_mark:
             continue
 
+        display_name = criterion.name
+        display_pts = criterion.pts
+        question = _QUESTION_PREFIX.match(criterion.name.strip())
+        if question is not None and int(question.group(1)) in blank_questions:
+            number = int(question.group(1))
+            if number in rendered_questions:
+                continue
+            rendered_questions.add(number)
+            display_name = f"Q{number}"
+            display_pts = sum(c.pts for c in blank_questions[number])
+            feedback = NOT_ANSWERED_FEEDBACK
+            score = 0.0
+
         if output_style == "plain":
             criterion_feedbacks.append(
                 _generate_criterion_feedback_plain(
-                    criterion.name,
-                    criterion.pts,
+                    display_name,
+                    display_pts,
                     rating,
                     feedback,
                     score,
@@ -233,8 +290,8 @@ def score_submission(  # ruff: ignore[too-many-branches]
         elif output_style == "html":
             criterion_feedbacks.append(
                 _generate_criterion_feedback_html(
-                    criterion.name,
-                    criterion.pts,
+                    display_name,
+                    display_pts,
                     rating,
                     feedback,
                     score,
@@ -243,8 +300,8 @@ def score_submission(  # ruff: ignore[too-many-branches]
         else:
             criterion_feedbacks.append(
                 _generate_criterion_feedback(
-                    criterion.name,
-                    criterion.pts,
+                    display_name,
+                    display_pts,
                     rating,
                     feedback,
                     score,
