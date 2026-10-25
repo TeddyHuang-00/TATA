@@ -144,6 +144,10 @@ class ExamCliOptions(ConfigFileOptions):
         validation_alias=AliasChoices("output", "o"),
         description="Export CSV path (default: scored/exam_grades.csv).",
     )
+    comments: bool = Field(
+        default=False,
+        description="Also write per-question paste-ready comments (scored/exam_comments.csv).",
+    )
 
     @model_validator(mode="after")
     def _validate_action(self) -> ExamCliOptions:

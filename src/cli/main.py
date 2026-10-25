@@ -207,7 +207,7 @@ def main() -> None:  # ruff: ignore[too-many-branches]
         elif sub.action == "grade":
             summary = grade_exam(sub.config, force=sub.force, students=sub.student)
         else:
-            summary = export_exam(sub.config, sub.output)
+            summary = export_exam(sub.config, sub.output, comments=sub.comments)
         print(format_job_summary(summary))
         return
 

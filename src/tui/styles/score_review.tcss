@@ -46,11 +46,20 @@
     grid-columns: 1fr;
     grid-rows: 1fr 1fr;
 }
-#content-horizontal > #criteria-scroll,
+#content-horizontal > #criteria-column,
 #content-horizontal > #preview-panel {
     width: 1fr;
     height: 1fr;
     margin: 0 1;
+}
+#criteria-column > #score-summary {
+    height: auto;
+    padding: 0 2;
+    color: $text-muted;
+}
+#criteria-column > #criteria-scroll {
+    width: 1fr;
+    height: 1fr;
 }
 #preview-panel {
     border: round $primary;

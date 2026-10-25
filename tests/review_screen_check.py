@@ -18,13 +18,25 @@ from __future__ import annotations
 import asyncio
 import json
 import tempfile
+from math import isclose
 from pathlib import Path
 
-from e2e_common import write_aliases, write_graded  # isort: skip - seeds repo-root sys.path before src imports
+try:  # script run: tests/ is sys.path[0]; pytest: imported as tests.<this>
+    from e2e_common import write_aliases, write_graded  # isort: skip - seeds repo-root sys.path before src imports
+except ModuleNotFoundError:
+    from tests.e2e_common import write_aliases, write_graded  # isort: skip
 from rich.style import Style
 from src.shared.cli_options import ScoreReviewCliOptions
 from src.shared.scoring import NOT_ANSWERED_FEEDBACK
-from src.tui.score_review import ScoreReviewScreen, Viewer, _filter_label, find_raw_file
+from src.tui.score_review import (
+    ScoreReviewScreen,
+    Viewer,
+    _filter_label,
+    _load_students,
+    _question_totals,
+    _rubric_criteria,
+    find_raw_file,
+)
 from textual import events
 from textual.app import App, ComposeResult
 from textual.color import Color
@@ -131,6 +143,9 @@ async def main() -> None:
         # 3. find_raw_file: folder members resolve by exact stem (body) or
         # by base-uid match (attachment members <uid>_N / <uid>_LATE_N).
         _check_find_raw_file(Path(tmp))
+
+        # 4. rubric breakdown: row names + earned/points, per-question subtotals
+        await _check_score_breakdown(Path(tmp))
 
     print("review screen check OK")
 
@@ -414,8 +429,131 @@ async def _check_filter_buttons(review: Screen, pilot: Pilot) -> None:
     assert any("markup rating" in text for text in rows()), rows()
 
 
+_BREAKDOWN_CONFIG = (
+    '[grading]\nrubric = "rubrics/x.toml"\n'
+    'system_prompt = "prompt/system.md"\nprovider = "ollama"\n'
+)
+# Q1 = 5 pts (2 + 3), Q2 = 5 pts. Q1.2 is full credit with no feedback: no row,
+# but its points still belong to the Q1 subtotal.
+_BREAKDOWN_RUBRIC = (
+    '[[criterion]]\nname = "Q1.1 alpha"\ndesc = "d"\nrating = "ternary"\npts = 2\n\n'
+    '[[criterion]]\nname = "Q1.2 beta"\ndesc = "d"\nrating = "binary"\npts = 3\n\n'
+    '[[criterion]]\nname = "Q2.1 gamma"\ndesc = "d"\nrating = "binary"\npts = 5\n'
+)
+
+
+def _write_breakdown_fixture(tmp: Path) -> tuple[Path, Path]:
+    """Nested ``data/<course>/<assignment>/`` config + rubric, plus a bare
+    ``graded/`` dir with no config beside it (slug labels must survive)."""
+    tree = tmp / "breakdown"
+    graded = tree / "data" / "271218" / "3058432" / "graded"
+    graded.mkdir(parents=True)
+    (graded.parent / "config.toml").write_text(_BREAKDOWN_CONFIG, encoding="utf-8")
+    rubric = tree / "data" / "rubrics" / "x.toml"
+    rubric.parent.mkdir(parents=True)
+    rubric.write_text(_BREAKDOWN_RUBRIC, encoding="utf-8")
+    bare = tmp / "bare" / "graded"
+    payloads = {
+        "100001": {
+            "q1_1_alpha": {"rating": "partial", "feedback": "half right"},
+            "q1_2_beta": {"rating": "correct", "feedback": ""},
+            "q2_1_gamma": {"rating": "incorrect", "feedback": "wrong"},
+        },
+        # every criterion carries the blank sentinel: each question collapses
+        # to ONE row that still carries the question's weight
+        "100002": {
+            slug: {"rating": "incorrect", "feedback": NOT_ANSWERED_FEEDBACK}
+            for slug in ("q1_1_alpha", "q1_2_beta", "q2_1_gamma")
+        },
+    }
+    for target in (graded, bare):
+        target.mkdir(parents=True, exist_ok=True)
+        for uid, payload in payloads.items():
+            (target / f"{uid}.json").write_text(json.dumps(payload), encoding="utf-8")
+    return graded, bare
+
+
+async def _check_score_breakdown(tmp: Path) -> None:
+    """Rubric name + earned/points per row and a per-question ``#score-summary``;
+    a folder without config.toml keeps today's slug labels and empty summary."""
+    graded, bare = _write_breakdown_fixture(tmp)
+
+    rubric = _rubric_criteria(graded)
+    assert sorted(rubric) == ["q1_1_alpha", "q1_2_beta", "q2_1_gamma"], rubric
+    students = _load_students(graded)
+    student = students[0]
+    rows = {row["criterion"]: row for row in student["criteria"]}
+    # the rubric name replaces the slug; points/earned come from the rubric
+    assert set(rows) == {"Q1.1 alpha", "Q2.1 gamma"}, rows
+    assert rows["Q1.1 alpha"]["points"] == 2, rows["Q1.1 alpha"]
+    assert isclose(rows["Q1.1 alpha"]["earned"], 1.0), rows["Q1.1 alpha"]
+    assert rows["Q2.1 gamma"]["points"] == 5, rows["Q2.1 gamma"]
+    assert isclose(rows["Q2.1 gamma"]["earned"], 0.0), rows["Q2.1 gamma"]
+    assert _question_totals(student["json"], rubric) == [
+        (1, 4.0, 5.0),
+        (2, 0.0, 5.0),
+    ], _question_totals(student["json"], rubric)
+
+    # blank answer: one row per question, still carrying the summed weight
+    collapsed = students[1]["criteria"]
+    assert [row["criterion"] for row in collapsed] == ["Q1", "Q2"], collapsed
+    assert [row["points"] for row in collapsed] == [5, 5], collapsed
+    assert [row["earned"] for row in collapsed] == [0, 0], collapsed
+
+    # no config.toml beside the graded dir: slug labels, no points, no summary
+    assert _rubric_criteria(bare) == {}
+    plain = _load_students(bare)[0]
+    assert [row["criterion"] for row in plain["criteria"]] == [
+        "q1_1_alpha",
+        "q2_1_gamma",
+    ], plain["criteria"]
+    assert all("points" not in row for row in plain["criteria"]), plain["criteria"]
+
+    app = _Harness()
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.push_screen(ScoreReviewScreen(graded))
+        await pilot.pause()
+        summary = app.screen.query_one("#score-summary", Static)
+        assert str(summary.content) == "Q1 4/5 · Q2 0/5 · Total 4/10", summary.content
+        # directly above the criteria panel, in the same grid column
+        scroll = app.screen.query_one("#criteria-scroll")
+        assert summary.region.y < scroll.region.y, (summary.region, scroll.region)
+        assert summary.region.x == scroll.region.x, (summary.region, scroll.region)
+        listing = app.screen.query_one("#criteria-list", Static)
+        rows = {text for text in _rendered_rows(listing).values() if text}
+        assert rows == {
+            "1. Q1.1 alpha — 1/2 pts  half right",
+            "2. Q2.1 gamma — 0/5 pts  wrong",
+        }, rows
+
+        # blank student: collapsed rows render their weight and a 0 subtotal
+        app.screen.index = 1
+        app.screen._render_review()
+        await pilot.pause()
+        summary = app.screen.query_one("#score-summary", Static)
+        assert str(summary.content) == "Q1 0/5 · Q2 0/5 · Total 0/10", summary.content
+        rows = {text for text in _rendered_rows(listing).values() if text}
+        assert rows == {
+            f"1. Q1 — 0/5 pts  {NOT_ANSWERED_FEEDBACK}",
+            f"2. Q2 — 0/5 pts  {NOT_ANSWERED_FEEDBACK}",
+        }, rows
+
+    app = _Harness()
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.push_screen(ScoreReviewScreen(bare))
+        await pilot.pause()
+        summary = app.screen.query_one("#score-summary", Static)
+        assert str(summary.content) == "", summary.content
+        listing = app.screen.query_one("#criteria-list", Static)
+        rows = {text for text in _rendered_rows(listing).values() if text}
+        assert rows == {
+            "1. q1_1_alpha  half right",
+            "2. q2_1_gamma  wrong",
+        }, rows
+
+
 def _check_find_raw_file(tmp: Path) -> None:
-    """Folder members resolve by exact stem (body) or base-uid match."""
+    """Folder members resolve by exact stem (body) or by base-uid match."""
     raw = tmp / "raw"
     (raw / "20").mkdir(parents=True)
     (raw / "20" / "20_0.ipynb").write_bytes(b"nb")

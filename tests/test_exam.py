@@ -21,6 +21,7 @@ from src.shared.exam import (
 )
 from src.shared.grading import grade_assignment
 from src.shared.provider import ProviderInfo, ProviderList
+from src.shared.scoring import NOT_ANSWERED_FEEDBACK
 
 REAL_CSV = Path(
     "/home/teddyhuang/Study/ITCS5153/"
@@ -46,6 +47,17 @@ RUBRIC = (
     'rating = "binary"\npts = 20\n\n'
     '[[criterion]]\nname = "Q2.1"\ndesc = "explanation"\n'
     'rating = "binary"\npts = 50\n'
+)
+# Two questions, Q1 = 8 pts (5 + 3), Q2 = 5 pts (4 + 1): small enough to hand-check.
+COMMENTS_RUBRIC = (
+    '[[criterion]]\nname = "Q1.1"\ndesc = "cost analysis"\n'
+    'rating = "ternary"\npts = 5\n\n'
+    '[[criterion]]\nname = "Q1.2"\ndesc = "assumptions"\n'
+    'rating = "binary"\npts = 3\n\n'
+    '[[criterion]]\nname = "Q2.1"\ndesc = "loss"\n'
+    'rating = "binary"\npts = 4\n\n'
+    '[[criterion]]\nname = "Q2.2"\ndesc = "regularisation"\n'
+    'rating = "binary"\npts = 1\n'
 )
 KEYS = (
     '[[variant_key]]\nquestion = 1\nvariant = "A"\nitem_id = "11"\n'
@@ -450,6 +462,13 @@ def test_exam_cli_options(tmp_path: Path) -> None:
     assert isinstance(grade_sub, ExamCliOptions)
     assert grade_sub.student == ["1001", "1002"]
 
+    export_cmd = parse_cli_args(
+        TataCli, argv=["exam", "export", "-c", str(config), "--comments"]
+    )
+    export_sub = get_subcommand(export_cmd, is_required=False)
+    assert isinstance(export_sub, ExamCliOptions)
+    assert export_sub.comments is True
+
 
 def _write_header_rows(path: Path, header: list[str], rows: list[list[str]]) -> Path:
     with path.open("w", newline="", encoding="utf-8") as handle:
@@ -527,6 +546,136 @@ def test_export_refuses_missing_or_stale_grades(
     with pytest.raises(ValueError, match=r"stale cache hash.*1002"):
         export_exam(config, out)
     assert not out.exists()
+
+
+def test_export_comments_one_paste_ready_cell_per_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--comments writes per-question cells with lost points, never criterion names."""
+    config, assignment = _setup_exam_env(tmp_path, rubric=COMMENTS_RUBRIC)
+    import_exam(config, _fixture_csv(tmp_path / "exam.csv"), question_ranges=RANGES)
+    _preprocess(assignment)
+    calls: list[dict] = []
+    _patch_exam_deps(monkeypatch, calls)
+    grade_exam(config)  # only to populate the export cache hashes
+
+    def write_grades(uid: str, entries: dict[str, tuple[str, str]]) -> None:
+        graded = {
+            field: {
+                "chain_of_thought": "diff: none.",
+                "feedback": feedback,
+                "rating": rating,
+            }
+            for field, (rating, feedback) in entries.items()
+        }
+        (assignment / "graded" / f"{uid}.json").write_text(
+            json.dumps(graded), encoding="utf-8"
+        )
+
+    def comment_cells(path: Path) -> dict[str, dict[str, str]]:
+        rows = list(csv.reader(path.open(encoding="utf-8")))
+        header = rows[0]
+        return {
+            row[0]: {header[index]: row[index] for index in range(2, len(header))}
+            for row in rows[1:]
+        }
+
+    blank = ("incorrect", NOT_ANSWERED_FEEDBACK)
+    # Alice: Q1 one partial + one full, Q2 blank. Bob: Q1 full marks (control).
+    write_grades(
+        "1001",
+        {
+            "q1_1": ("partial", "Missed the cost argument."),
+            "q1_2": ("correct", "Clear."),
+            "q2_1": blank,
+            "q2_2": blank,
+        },
+    )
+    write_grades(
+        "1002",
+        {
+            "q1_1": ("correct", "Fine."),
+            "q1_2": ("correct", "Fine."),
+            "q2_1": blank,
+            "q2_2": blank,
+        },
+    )
+
+    out = tmp_path / "nested" / "foo.csv"
+    summary = export_exam(config, out, comments=True)
+    comments_csv = out.with_name("foo_comments.csv")
+    assert summary["comments_path"] == str(comments_csv)
+    cells = comment_cells(comments_csv)
+
+    assert cells["1001"]["Q2"] == "Q2 - 0/5\nNot answered."
+    assert cells["1002"]["Q1"] == "Q1 - 8/8\nNo deductions."
+    alice_q1 = cells["1001"]["Q1"]
+    assert alice_q1 == "Q1 - 5.5/8\n- (2.5/5 pts) Missed the cost argument."
+    assert "Q1.1" not in alice_q1
+    assert "Q1.2" not in alice_q1
+
+    # Two deductions: the larger loss leads, rubric order breaks ties.
+    write_grades(
+        "1002",
+        {
+            "q1_1": ("incorrect", "Needs a worked example."),
+            "q1_2": ("partial", "State the assumption."),
+            "q2_1": blank,
+            "q2_2": blank,
+        },
+    )
+    export_exam(config, out, comments=True)
+    assert (
+        comment_cells(comments_csv)["1002"]["Q1"]
+        == "Q1 - 1.5/8\n- (0/5 pts) Needs a worked example.\n"
+        "- (1.5/3 pts) State the assumption."
+    )
+
+    # Silent deductions are never dropped: one bullet per deducted criterion.
+    write_grades(
+        "1002",
+        {
+            "q1_1": ("incorrect", ""),
+            "q1_2": ("partial", "State the assumption."),
+            "q2_1": blank,
+            "q2_2": blank,
+        },
+    )
+    export_exam(config, out, comments=True)
+    assert (
+        comment_cells(comments_csv)["1002"]["Q1"]
+        == "Q1 - 1.5/8\n- (0/5 pts) no comment\n- (1.5/3 pts) State the assumption."
+    )
+
+    # Silent deductions still surface their points.
+    write_grades(
+        "1002",
+        {
+            "q1_1": ("incorrect", ""),
+            "q1_2": ("partial", " "),
+            "q2_1": blank,
+            "q2_2": blank,
+        },
+    )
+    export_exam(config, out, comments=True)
+    assert (
+        comment_cells(comments_csv)["1002"]["Q1"]
+        == "Q1 - 1.5/8\n- (0/5 pts) no comment\n- (1.5/3 pts) no comment"
+    )
+
+    # Flag off: no comments file, no summary key.
+    default_comments = assignment / "scored" / "exam_comments.csv"
+    summary = export_exam(config)
+    assert "comments_path" not in summary
+    assert not default_comments.exists()
+
+    # Default path derives from the default grades path.
+    grades_csv = assignment / "scored" / "exam_grades.csv"
+    before = grades_csv.read_bytes()
+    summary = export_exam(config, comments=True)
+    assert summary["comments_path"] == str(default_comments)
+    assert default_comments.is_file()
+    assert grades_csv.read_bytes() == before  # flag never changes the grades CSV
 
 
 def test_rubric_change_invalidates_exam_cache(
