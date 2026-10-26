@@ -610,8 +610,7 @@ def test_export_comments_one_paste_ready_cell_per_question(
     assert cells["1001"]["Q2"] == "Q2 - 0/5\nNot answered."
     assert cells["1002"]["Q1"] == "Q1 - 8/8\nNo deductions."
     alice_q1 = cells["1001"]["Q1"]
-    assert alice_q1 == "Q1 - 5.5/8\n\nMissed the cost argument."
-    assert "pts)" not in alice_q1  # points live on the score-review screen
+    assert alice_q1 == "Q1 - 5.5/8\n\nMissed the cost argument. (-2.5 pts)"
     assert "Q1.1" not in alice_q1
     assert "Q1.2" not in alice_q1
 
@@ -628,7 +627,8 @@ def test_export_comments_one_paste_ready_cell_per_question(
     export_exam(config, out, comments=True)
     assert (
         comment_cells(comments_csv)["1002"]["Q1"]
-        == "Q1 - 1.5/8\n\nNeeds a worked example.\n\nState the assumption."
+        == "Q1 - 1.5/8\n\nNeeds a worked example. (-5 pts)\n\n"
+        "State the assumption. (-1.5 pts)"
     )
 
     # A silent deduction contributes nothing; the other paragraph still shows.
@@ -644,7 +644,7 @@ def test_export_comments_one_paste_ready_cell_per_question(
     export_exam(config, out, comments=True)
     assert (
         comment_cells(comments_csv)["1002"]["Q1"]
-        == "Q1 - 1.5/8\n\nState the assumption."
+        == "Q1 - 1.5/8\n\nState the assumption. (-1.5 pts)"
     )
 
     # All deductions silent: the header alone, no placeholder text.
