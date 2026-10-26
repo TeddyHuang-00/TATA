@@ -844,7 +844,9 @@ def _question_comment(
         return f"{header}\nNo deductions."
     # ponytail: stable sort on -lost keeps rubric order as the tiebreak.
     deductions.sort(key=lambda item: -item[0])
-    paragraphs = [feedback for _lost, feedback in deductions if feedback]
+    paragraphs = [
+        f"{feedback} (-{lost:g} pts)" for lost, feedback in deductions if feedback
+    ]
     if not paragraphs:
         return header
     return "\n\n".join([header, *paragraphs])
