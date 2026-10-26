@@ -36,7 +36,7 @@ class ScoringCliOptions(ConfigFileCliOptions):
     pass
 
 
-def calculate_criterion_score(  # ruff: ignore[too-many-return-statements]
+def calculate_criterion_score(  # ruff: ignore[too-many-return-statements, too-many-branches]
     criterion_pts: int | float,
     rating: str,
     grading_scheme: str | None,
@@ -88,6 +88,14 @@ def calculate_criterion_score(  # ruff: ignore[too-many-return-statements]
         # Round up to the next whole number (0.5 -> 1 per the documented
         # example); the epsilon keeps float noise from lifting exact integers.
         return float(math.ceil(standard_score - 1e-9))
+
+    if grading_scheme == "half up":
+        standard_score = calculate_criterion_score(
+            criterion_pts, rating, "standard", custom_scale
+        )
+        # Round up to the next half point (= ceil(pts) / 2 for a partial), so
+        # fractional criteria keep half their value instead of a whole point.
+        return math.ceil(standard_score * 2 - 1e-9) / 2
 
     msg = f"Unknown grading scheme: {grading_scheme}"
     raise ValueError(msg)

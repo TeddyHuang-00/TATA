@@ -91,6 +91,34 @@ class TestRoundUp:
         )
 
 
+class TestHalfUp:
+    """Instructor rule: partial earns ceil(pts) / 2 — the next half point up."""
+
+    @pytest.mark.parametrize(
+        ("pts", "want"),
+        [(0.5, 0.5), (1, 0.5), (1.5, 1.0), (2, 1.0), (2.5, 1.5), (3, 1.5)],
+    )
+    def test_partial_rounds_up_to_next_half(self, pts: float, want: float) -> None:
+        assert calculate_criterion_score(pts, "partial", "half up") == pytest.approx(
+            want
+        )
+
+    @pytest.mark.parametrize("pts", [0.5, 1, 1.5, 2, 2.5, 3])
+    def test_correct_earns_full_pts(self, pts: float) -> None:
+        assert calculate_criterion_score(pts, "correct", "half up") == pytest.approx(
+            pts
+        )
+
+    @pytest.mark.parametrize("pts", [0.5, 1, 1.5, 2, 2.5, 3])
+    def test_incorrect_earns_zero(self, pts: float) -> None:
+        assert calculate_criterion_score(pts, "incorrect", "half up") == pytest.approx(
+            0.0
+        )
+
+    def test_standard_ternary_partial_still_half(self) -> None:
+        assert calculate_criterion_score(1, "partial", "standard") == pytest.approx(0.5)
+
+
 class TestStandardSchemes:
     def test_likert_standard_fractions(self) -> None:
         assert calculate_criterion_score(

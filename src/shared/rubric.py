@@ -104,6 +104,10 @@ class Grading(StrEnum):
     """The final score is rounded up to the nearest whole number.
 
     For example, in a ternary scale, correct = 1, partially correct = 0.5 (rounded up to 1), and incorrect = 0."""
+    HALF_UP = "half up"
+    """The final score is rounded up to the nearest half point.
+
+    For example, in a ternary scale with 3 points, correct = 3, partially correct = 1.5, and incorrect = 0."""
     CUSTOM = "custom"
     """Custom grading scheme defined by the user.
 
