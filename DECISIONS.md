@@ -642,3 +642,18 @@ because the first regrade's own output showed the labelled form was the wrong st
 
 **Verification (prose feedback batch, 2026-10-25):** `uv run pytest -q` 399 passed; `just test-e2e` 13/13; `ruff check .` and `ruff format --check .` clean; regrade 57 success 0 errors; `cli score` 57 success 0 errors; `exam export --comments` 57 grade rows plus 57 comment rows; review by-question mode yields 10 blocks for 372037 with total 13.75/100 and the `0` key reaches Q10; drift measured against `graded.pre-feedback-20261024`.
 
+## Half-up partial credit; comment body only (2026-10-26)
+
+**Date:** 2026-10-26
+**Status:** Accepted
+**Files:** `src/shared/rubric.py`, `src/shared/scoring.py`, `data/exams/ITCS5153-midterm.toml` (local, gitignored), `src/shared/exam.py`, `src/tui/score_review.py`, `tests/test_scoring.py`, `tests/test_exam.py`, `tests/review_screen_check.py`
+
+In the context of the midterm where the grading key assigns fractional row weights (0.5 / 1 / 1.5 / 2 / 2.5 / 3) and the per-question comment is pasted into Canvas's single box,
+facing quarter-point awards (0.25, 0.75) produced by half credit on 0.5- and 1.5-point rows, a comment cell that still opened with a `Q<n> - earned/possible` line plus `Not answered.` / `No deductions.` placeholders, and full-credit feedback being dropped from the merged text,
+we decided to keep every point value exactly as the key defines it and change only the rating-to-score mapping: a new `half up` scheme pays `ceil(standard * 2) / 2` on partial, so 0.5 stays 0.5 (no deduction), 1 pays 0.5, 1.5 pays 1, 2 pays 1, 2.5 pays 1.5 and 3 pays 1.5; the 43 ternary criteria switched to it while the 38 binary rows stay `standard`. The merged comment now returns only feedback paragraphs (no header, no placeholders, empty string when there is nothing to say), keeps every non-empty feedback including full-credit ones, and appends `(-x pts)` only when points were actually lost; the review's by-question row label carries `Q<n> - earned/possible` for the screen while the copied text stays body-only,
+and neglected integerising the rubric (Q1 has six criteria in five points, so integers would force merging two rows), rescaling totals, and any per-criterion heading in the pasted text,
+to achieve no quarter-point awards anywhere in the cohort and a comment cell that is exactly what a student should read,
+accepting that totals still contain halves from the key's 0.5- and 1.5-point rows, that 38 binary rows are untouched, that an all-correct or blank question produces an empty cell, and that the review screen shows the question score outside the copied text,
+because the mapping does not reach the model (the prompt carries criterion names/descriptions and the key, not `grading` or `pts`), so the existing ratings stay valid: caches were rehashed per student instead of regrading, `cli score` recomputed every total, and all 57 totals match an independent recomputation from the graded JSON under the new scheme.
+
+**Verification (half-up batch, 2026-10-26):** cohort mean 52.47 to 54.06 (+1.59), largest gain 4 points (257127 74 to 78); all 57 scored totals match the recomputation; `uv run pytest -q` 418 passed; `just test-e2e` 13/13 (one first run flaked while pytest ran concurrently, clean on rerun); `ruff check .` and `ruff format --check .` clean; `exam export --comments` 57 grade rows plus 57 comment rows with header-free cells, `(-x pts)` suffixes and full-credit paragraphs retained.
