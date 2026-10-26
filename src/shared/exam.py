@@ -821,35 +821,28 @@ def _question_score(criteria: list[Criterion], graded: dict[str, Any]) -> float:
     return sum(_criterion_score(criterion, graded)[0] for criterion in criteria)
 
 
-def _question_comment(
-    question: int, criteria: list[Criterion], graded: dict[str, Any]
-) -> str:
-    """One paste-ready Canvas comment for a whole question.
+def _question_comment(criteria: list[Criterion], graded: dict[str, Any]) -> str:
+    """Feedback paragraphs for a whole question, blank-line separated.
 
-    Criterion names never appear: the rubric must not leak to students.
+    Body only: the score lives in the CSV columns and the review row label,
+    and criterion names never appear (the rubric must not leak to students).
+    ``""`` when there is nothing to say.
     """
     scored: list[tuple[float, str]] = []  # (lost, feedback)
-    earned = 0.0
     for criterion in criteria:
-        points, lost = _criterion_score(criterion, graded)
-        earned += points
+        _earned, lost = _criterion_score(criterion, graded)
         entry = graded[slugify_criterion_name(criterion.name)]
         scored.append((lost, str(entry.get("feedback") or "").strip()))
-    possible = sum(criterion.pts for criterion in criteria)
-    header = f"Q{question} - {earned:g}/{possible:g}"
     if all(feedback == NOT_ANSWERED_FEEDBACK for _lost, feedback in scored):
-        return f"{header}\nNot answered."
-    deductions = [item for item in scored if item[0] > 0]
-    if not deductions:
-        return f"{header}\nNo deductions."
-    # ponytail: stable sort on -lost keeps rubric order as the tiebreak.
-    deductions.sort(key=lambda item: -item[0])
-    paragraphs = [
-        f"{feedback} (-{lost:g} pts)" for lost, feedback in deductions if feedback
-    ]
-    if not paragraphs:
-        return header
-    return "\n\n".join([header, *paragraphs])
+        return ""
+    # ponytail: stable sort on -lost keeps rubric order as the tiebreak and
+    # pushes zero-loss paragraphs to the end.
+    scored.sort(key=lambda item: -item[0])
+    return "\n\n".join(
+        f"{feedback} (-{lost:g} pts)" if lost > 0 else feedback
+        for lost, feedback in scored
+        if feedback
+    )
 
 
 def export_exam(  # ruff: ignore[too-many-locals, too-many-statements]
@@ -919,7 +912,7 @@ def export_exam(  # ruff: ignore[too-many-locals, too-many-statements]
                     graded_file.stem,
                     name,
                     *[
-                        _question_comment(question, criteria[question], graded)
+                        _question_comment(criteria[question], graded)
                         for question in questions
                     ],
                 ])

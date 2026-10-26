@@ -193,24 +193,35 @@ def _collapse_blank_questions(rows: list[dict]) -> list[dict]:
 
 
 def _question_rows(payload: dict, rubric: dict[str, Criterion]) -> list[dict]:
-    """One paste-ready merged comment per rubric question.
+    """One merged paste-ready comment per rubric question.
 
     SpeedGrader has a single comment box per question, so the criterion-by-
     criterion rows are useless there: reuse the exam exporter's builder.
-    A question the builder cannot score (missing/unrateable rating) is skipped.
+    ``comment`` is the body only (what the copy keys put on the clipboard);
+    the score rides in the row label instead. A question the builder cannot
+    score (missing/unrateable rating) is skipped.
     """
     groups: dict[int, list[Criterion]] = {}
     for criterion in rubric.values():
         match = _RUBRIC_QUESTION.match(criterion.name.strip())
         if match is not None:
             groups.setdefault(int(match.group(1)), []).append(criterion)
+    totals = {
+        q: (earned, possible)
+        for q, earned, possible in _question_totals(payload, rubric)
+    }
     rows = []
     for number in sorted(groups):
         try:
-            comment = _question_comment(number, groups[number], payload)
+            comment = _question_comment(groups[number], payload)
         except (KeyError, ValueError):
             continue
-        rows.append({"criterion": f"Q{number}", "rating": "", "comment": comment})
+        earned, possible = totals[number]
+        rows.append({
+            "criterion": f"Q{number} — {earned:g}/{possible:g}",
+            "rating": "",
+            "comment": comment,
+        })
     return rows
 
 

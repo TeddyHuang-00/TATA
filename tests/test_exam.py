@@ -607,10 +607,14 @@ def test_export_comments_one_paste_ready_cell_per_question(
     assert summary["comments_path"] == str(comments_csv)
     cells = comment_cells(comments_csv)
 
-    assert cells["1001"]["Q2"] == "Q2 - 0/5\nNot answered."
-    assert cells["1002"]["Q1"] == "Q1 - 8/8\nNo deductions."
+    # Feedback paragraphs only: no "Q<n> - earned/possible" header in the cell.
+    assert cells["1001"]["Q2"] == ""  # blank answer: nothing to paste
+    assert cells["1002"]["Q1"] == "Fine.\n\nFine."
     alice_q1 = cells["1001"]["Q1"]
-    assert alice_q1 == "Q1 - 5.5/8\n\nMissed the cost argument. (-2.5 pts)"
+    # One deduction keeps its suffix; the full-credit feedback follows bare.
+    assert alice_q1 == "Missed the cost argument. (-2.5 pts)\n\nClear."
+    assert "Clear. (-" not in alice_q1
+    assert "Q1 -" not in alice_q1
     assert "Q1.1" not in alice_q1
     assert "Q1.2" not in alice_q1
 
@@ -627,8 +631,7 @@ def test_export_comments_one_paste_ready_cell_per_question(
     export_exam(config, out, comments=True)
     assert (
         comment_cells(comments_csv)["1002"]["Q1"]
-        == "Q1 - 1.5/8\n\nNeeds a worked example. (-5 pts)\n\n"
-        "State the assumption. (-1.5 pts)"
+        == "Needs a worked example. (-5 pts)\n\nState the assumption. (-1.5 pts)"
     )
 
     # A silent deduction contributes nothing; the other paragraph still shows.
@@ -643,22 +646,18 @@ def test_export_comments_one_paste_ready_cell_per_question(
     )
     export_exam(config, out, comments=True)
     assert (
-        comment_cells(comments_csv)["1002"]["Q1"]
-        == "Q1 - 1.5/8\n\nState the assumption. (-1.5 pts)"
+        comment_cells(comments_csv)["1002"]["Q1"] == "State the assumption. (-1.5 pts)"
     )
 
-    # All deductions silent: the header alone, no placeholder text.
-    write_grades(
-        "1002",
-        {
-            "q1_1": ("incorrect", ""),
-            "q1_2": ("partial", " "),
-            "q2_1": blank,
-            "q2_2": blank,
-        },
-    )
-    export_exam(config, out, comments=True)
-    assert comment_cells(comments_csv)["1002"]["Q1"] == "Q1 - 1.5/8"
+    # All feedback silent — nothing deducted or full marks: an empty cell,
+    # never a "No deductions." placeholder line.
+    for silent in (
+        {"q1_1": ("incorrect", ""), "q1_2": ("partial", " ")},
+        {"q1_1": ("correct", ""), "q1_2": ("correct", " ")},
+    ):
+        write_grades("1002", {**silent, "q2_1": blank, "q2_2": blank})
+        export_exam(config, out, comments=True)
+        assert comment_cells(comments_csv)["1002"]["Q1"] == ""
 
     # Flag off: no comments file, no summary key.
     default_comments = assignment / "scored" / "exam_comments.csv"

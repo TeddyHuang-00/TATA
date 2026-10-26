@@ -564,7 +564,11 @@ _QUESTION_RUBRIC = "".join(
 
 
 def _write_question_fixture(tmp: Path) -> Path:
-    """Ten single-criterion questions: Q1..Q10 rows, each 1/2 pts + feedback."""
+    """Ten single-criterion questions: Q1..Q10 rows, each 1/2 pts + feedback.
+
+    A second student answers none of them (the blank sentinel on every
+    criterion): those rows carry the score and an empty comment.
+    """
     tree = tmp / "questions"
     graded = tree / "data" / "271218" / "3058432" / "graded"
     graded.mkdir(parents=True)
@@ -577,26 +581,42 @@ def _write_question_fixture(tmp: Path) -> Path:
         for n in range(1, 11)
     }
     (graded / "100001.json").write_text(json.dumps(payload), encoding="utf-8")
+    (graded / "100002.json").write_text(
+        json.dumps({
+            f"q{n}_1_part": {"rating": "incorrect", "feedback": NOT_ANSWERED_FEEDBACK}
+            for n in range(1, 11)
+        }),
+        encoding="utf-8",
+    )
     return graded
 
 
 def _question_labels(listing: Static) -> list[str]:
-    """Rendered rows that are question blocks (``1. Q1  ...``), not criteria."""
+    """Rendered rows that are question blocks (``1. Q1 — 1/2  ...``)."""
     return [
         text
         for text in _rendered_rows(listing).values()
-        if re.match(r"\d+\. Q\d+  ", text)
+        if re.match(r"\d+\. Q\d+ — ", text)
     ]
 
 
 def _check_question_rows(graded: Path) -> list[dict]:
-    """Load time: one merged ``Q1``..``Q10`` block per student, no rating."""
-    questions = _load_students(graded)[0]["questions"]
-    assert [q["criterion"] for q in questions] == [f"Q{i}" for i in range(1, 11)], (
-        questions
-    )
+    """Load time: one merged ``Q1``..``Q10`` block per student, no rating,
+    the score in the row label, the feedback alone in ``comment``."""
+    students = _load_students(graded)
+    questions = students[0]["questions"]
+    assert [q["criterion"] for q in questions] == [
+        f"Q{i} — 1/2" for i in range(1, 11)
+    ], questions
     assert all(q["rating"] == "" for q in questions), questions
-    assert questions[0]["comment"] == "Q1 - 1/2\n\nnote 1", questions[0]
+    # body only: the score must not ride along in the copied text
+    assert questions[0]["comment"] == "note 1 (-1 pts)", questions[0]
+    # blank answers: nothing to paste, the label still carries the score
+    blank = students[1]["questions"]
+    assert [q["comment"] for q in blank] == [""] * 10, blank
+    assert [q["criterion"] for q in blank] == [f"Q{i} — 0/2" for i in range(1, 11)], (
+        blank
+    )
     return questions
 
 
@@ -608,7 +628,7 @@ async def _check_question_mode(tmp: Path) -> None:
     """
     graded = _write_question_fixture(tmp)
     questions = _check_question_rows(graded)
-    expected_labels = [f"{i}. Q{i}  Q{i} - 1/2" for i in range(1, 11)]
+    expected_labels = [f"{i}. Q{i} — 1/2  note {i} (-1 pts)" for i in range(1, 11)]
 
     app = _Harness()
     async with app.run_test(size=(120, 40)) as pilot:
@@ -637,14 +657,18 @@ async def _check_question_mode(tmp: Path) -> None:
         assert str(summary.content) == baseline_summary, summary.content
         assert str(hint.content).startswith("by question"), hint.content
 
-        # one keystroke copies the whole question block
+        # one keystroke copies the whole question block: the body only, never
+        # the row label's score
         await pilot.press("3")
         assert app.clipboard == questions[2]["comment"], app.clipboard
-        assert app.clipboard == "Q3 - 1/2\n\nnote 3", app.clipboard
+        assert app.clipboard == "note 3 (-1 pts)", app.clipboard
         # 0 is position 10
         await pilot.press("0")
         assert app.clipboard == questions[9]["comment"], app.clipboard
-        assert app.clipboard.startswith("Q10 - "), app.clipboard
+        assert app.clipboard == "note 10 (-1 pts)", app.clipboard
+
+        # blank answers: label carries the score, comment empty (see helper)
+        await _check_blank_question_rows(review, pilot, listing)
 
         # rating filters do not apply to question rows
         review.rating_on["partial"] = False
@@ -667,6 +691,24 @@ async def _check_question_mode(tmp: Path) -> None:
         assert str(hint.content) == "v: by question · 3 copies Q3", hint.content
         await pilot.press("1")
         assert app.clipboard == "note 1", app.clipboard
+
+
+async def _check_blank_question_rows(
+    review: Screen, pilot: Pilot, listing: Static
+) -> None:
+    """Blank answers: the row label carries the score, the comment is empty and
+    no placeholder text ("No answer submitted." / "Not answered.") shows."""
+    review.index = 1
+    review._render_review()
+    await pilot.pause()
+    rows = _rendered_rows(listing)
+    assert _question_labels(listing) == [f"{i}. Q{i} — 0/2" for i in range(1, 11)], rows
+    shown = "\n".join(rows.values())
+    assert NOT_ANSWERED_FEEDBACK not in shown, rows
+    assert "Not answered." not in shown, rows
+    review.index = 0
+    review._render_review()
+    await pilot.pause()
 
 
 def _check_find_raw_file(tmp: Path) -> None:
