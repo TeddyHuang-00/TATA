@@ -80,21 +80,33 @@ def _strip_canvas_suffix(filename: str) -> str:
 def _remove_base64_images(content: str) -> str:
     """Remove base64 encoded images from markdown content.
 
-    Two inline forms arrive from notebook/HTML conversions: markdown images
-    (``![alt](data:image/...;base64,...)``) and raw HTML tags
+    Three forms arrive from notebook/HTML/PDF conversions: markdown images
+    (``![alt](data:image/...;base64,...)``), raw HTML tags
     (``<img src="data:...">``) — Canvas/Colab markdown cells carry promo
-    images as inline HTML data URIs, and one such blob (hundreds of KB) gets
-    embedded verbatim into grading prompts.
+    images as inline HTML data URIs — and a bare data URI alone on a line,
+    which the PDF converter emits unwrapped. One such blob (hundreds of KB)
+    embedded verbatim into a grading prompt makes the model burn its output
+    budget "decoding" the text and return empty content.
     """
     # Pattern matches ![alt](data:image/...base64,...)
     pattern = r"!\[.*?\]\(data:image/[^;]+;base64,[^)]+\)"
     content = re.sub(pattern, "", content, flags=re.MULTILINE)
     # HTML form: <img ... src="data:..."> (attribute value quoted or bare).
-    return re.sub(
+    content = re.sub(
         r"""<img\b[^>]*\bsrc\s*=\s*["']?data:[^"'\s>]*["']?[^>]*>""",
         "",
         content,
         flags=re.IGNORECASE,
+    )
+    # Bare data URI spanning a whole line (no brackets/quotes around it).
+    # Anchored ^...$ with MULTILINE (no DOTALL) so it never eats neighbouring
+    # lines; >=100 payload chars keeps short literals like
+    # ``img = "data:image/png;base64,AAAA"`` (not line-start anyway) intact.
+    return re.sub(
+        r"^[ \t]*data:image/[\w.+-]+;base64,[A-Za-z0-9+/]{100,}={0,2}[ \t]*\r?$",
+        "",
+        content,
+        flags=re.MULTILINE,
     )
 
 

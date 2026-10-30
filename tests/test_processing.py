@@ -1156,6 +1156,39 @@ def test_remove_base64_images_keeps_regular_images() -> None:
     assert "![alt](images/local.png)" in out
 
 
+def test_remove_base64_images_strips_bare_data_uri_line() -> None:
+    """A bare data URI alone on a line (the PDF converter's unwrapped form)
+    is stripped; the surrounding lines survive. Regression for 3062524/291104,
+    where a 38 KB bare blob made the grader return empty content. Quoted
+    code literals and short URIs stay; the other two forms still go."""
+    payload = base64.b64encode(bytes(range(256))).decode()  # has + and /
+    content = f"before prose\n  data:image/png;base64,{payload}  \nafter prose\n"
+    out = _remove_base64_images(content)
+    assert "data:image" not in out
+    assert "before prose\n" in out
+    assert "after prose\n" in out
+
+    # data URI inside a student's quoted code literal is untouched.
+    code = 'img = "data:image/png;base64,AAAA"\n'
+    assert _remove_base64_images(code) == code
+
+    # Short bare data URI (payload < 100 chars) is not a blob, keep it.
+    short = f"data:image/png;base64,{base64.b64encode(b'x' * 10).decode()}\n"
+    assert _remove_base64_images(short) == short
+
+    # The pre-existing markdown and HTML forms still strip.
+    tiny = base64.b64encode(b"PNG").decode()
+    both = (
+        f"![fig](data:image/png;base64,{tiny})\n"
+        f'<img src="data:image/png;base64,{tiny}">\n'
+        "kept\n"
+    )
+    out = _remove_base64_images(both)
+    assert "data:image" not in out
+    assert "<img" not in out
+    assert "kept\n" in out
+
+
 def test_preprocess_strips_inline_html_data_uri_image(tmp_path: Path) -> None:
     """End-to-end: a notebook markdown cell embedding an HTML data-URI image
     converts to a processed md without the blob, keeping the surrounding
