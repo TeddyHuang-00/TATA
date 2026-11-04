@@ -13,6 +13,7 @@ an error rather than a second rubric.
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,7 @@ from .scoring import calculate_criterion_score
 EPS = 1e-6
 # "261875_LATE_0.json" -> 261875 (same suffix rule as the fetch prune).
 _LATE_SUFFIX = re.compile(r"_(?:LATE_)?\d+$")
+_BINARY_RATINGS = 2
 
 
 @dataclass(frozen=True)
@@ -63,45 +65,84 @@ def _num(value: float) -> str:
     return f"{round(value, 2):g}"
 
 
-def _labels(count: int) -> list[str]:
-    """Generic rating labels, best first. Three strings only: no answer leak.
+def _labels(count: int, labels: tuple[str, str, str]) -> list[str]:
+    """Rating labels, best first. Course convention, no answer leak.
 
-    ponytail: a 5-point likert scale repeats "Partial credit"; add per-level
-    wording only if a likert rubric actually gets published.
+    Coding assignments use Correct / Partial / Incorrect; short essays use
+    Perfect / Flawed / Invalid (the labels every pre-existing Canvas rubric in
+    this course uses). A 5-point likert repeats the middle label.
+
+    ponytail: 5-level wording repeats "Partial"/"Flawed"; add per-level wording
+    only if a likert rubric actually gets published.
     """
-    return ["Full credit", *["Partial credit"] * max(count - 2, 0), "No credit"]
+    top, middle, bottom = labels
+    if count == _BINARY_RATINGS:
+        return [top, bottom]
+    return [top, *[middle] * max(count - 2, 0), bottom]
+
+
+def _snap_half(points: list[float], total: float) -> list[float]:
+    """Round criterion points to the 0.5 grid, keeping the sum at ``total``."""
+    snapped = [math.floor(p * 2 + 0.5) / 2 for p in points]
+    diff = round(total - sum(snapped), 2)
+    if diff:
+        largest = max(range(len(snapped)), key=snapped.__getitem__)
+        snapped[largest] = round(snapped[largest] + diff, 2)
+    return snapped
+
+
+def rating_labels(system_prompt: str | list[str]) -> tuple[str, str, str]:
+    """Pick the rating vocabulary used by this course for the assignment type."""
+    paths = [system_prompt] if isinstance(system_prompt, str) else system_prompt
+    coding = any(Path(path).stem == "lab" for path in paths)
+    return (
+        ("Correct", "Partial", "Incorrect")
+        if coding
+        else ("Perfect", "Flawed", "Invalid")
+    )
 
 
 def build_criteria(
-    rubric: RubricDefinition, points_possible: float
+    rubric: RubricDefinition,
+    points_possible: float,
+    labels: tuple[str, str, str] = ("Perfect", "Flawed", "Invalid"),
 ) -> list[CanvasCriterion]:
-    """Rescale each criterion to Canvas points and enumerate its rating points."""
+    """Rescale each criterion to Canvas points and enumerate its rating points.
+
+    Every non-custom criterion is scored with ``half up`` so no rating step is
+    smaller than 0.5, and criterion points are snapped to the same grid.
+    """
     local_total = sum(c.pts for c in rubric.criterion)
     if local_total <= 0:
         msg = "Rubric criteria sum to zero points; cannot rescale to Canvas."
         raise ValueError(msg)
     scale = points_possible / local_total
+    points = _snap_half(
+        [criterion.pts * scale for criterion in rubric.criterion], points_possible
+    )
     out = []
-    for criterion in rubric.criterion:
-        pts = round(criterion.pts * scale, 2)
+    for criterion, pts in zip(rubric.criterion, points, strict=True):
         enum_cls = RATING_ENUM_MAP[criterion.rating]
         custom = (
             [round(v * scale, 2) for v in criterion.custom_scale]
             if criterion.custom_scale
             else None
         )
+        scheme = criterion.grading if criterion.grading == "custom" else "half up"
         ratings = tuple(
             (
                 member.value,
                 label,
                 round(
                     calculate_criterion_score(
-                        pts, member.value, criterion.grading, custom, criterion.rating
+                        pts, member.value, scheme, custom, criterion.rating
                     ),
                     2,
                 ),
             )
-            for member, label in zip(enum_cls, _labels(len(enum_cls)), strict=True)
+            for member, label in zip(
+                enum_cls, _labels(len(enum_cls), labels), strict=True
+            )
         )
         out.append(CanvasCriterion(criterion.name, pts, ratings))
     return out
@@ -145,26 +186,33 @@ def rubric_payload(
 
 
 def submission_payload(
-    score: float, per_criterion: dict[str, float], ids_by_name: dict[str, str]
+    score: float,
+    per_criterion: dict[str, float],
+    feedback_by_name: dict[str, str],
+    ids_by_name: dict[str, str],
 ) -> dict[str, Any]:
-    """PUT body for one submission: posted grade plus per-criterion points."""
+    """PUT body for one submission: posted grade, per-criterion points, comments."""
+    assessment: dict[str, dict[str, str]] = {}
+    for name, pts in per_criterion.items():
+        entry = {"points": _num(pts)}
+        text = (feedback_by_name.get(name) or "").strip()
+        if text:
+            entry["comments"] = text
+        assessment[str(ids_by_name[name])] = entry
     return {
         "submission": {"posted_grade": _num(score)},
-        "rubric_assessment": {
-            str(ids_by_name[name]): {"points": _num(pts)}
-            for name, pts in per_criterion.items()
-        },
+        "rubric_assessment": assessment,
     }
 
 
-def load_ratings(graded_dir: Path) -> dict[int, dict[str, str]]:
-    """uid -> {slugified criterion field: rating} from graded/*.json."""
-    ratings: dict[int, dict[str, str]] = {}
+def load_ratings(graded_dir: Path) -> dict[int, dict[str, dict[str, str | None]]]:
+    """uid -> {slugified criterion field: {rating, feedback}} from graded/*.json."""
+    ratings: dict[int, dict[str, dict[str, str | None]]] = {}
     for path in sorted(graded_dir.glob("*.json")):
         uid = int(_LATE_SUFFIX.sub("", path.stem))
         data = json.loads(path.read_text(encoding="utf-8"))
         ratings[uid] = {
-            key: value["rating"]
+            key: value
             for key, value in data.items()
             if isinstance(value, dict) and "rating" in value
         }
@@ -174,19 +222,22 @@ def load_ratings(graded_dir: Path) -> dict[int, dict[str, str]]:
 def expected_rows(
     rubric: RubricDefinition,
     criteria: list[CanvasCriterion],
-    ratings_by_uid: dict[int, dict[str, str]],
-) -> dict[int, tuple[float, dict[str, float]]]:
-    """uid -> (total canvas score, {criterion name: canvas points})."""
+    ratings_by_uid: dict[int, dict[str, dict[str, str | None]]],
+) -> dict[int, tuple[float, dict[str, float], dict[str, str]]]:
+    """uid -> (total canvas score, {criterion name: canvas points}, feedback)."""
     fields = [slugify_criterion_name(c.name) for c in rubric.criterion]
-    rows: dict[int, tuple[float, dict[str, float]]] = {}
+    rows: dict[int, tuple[float, dict[str, float], dict[str, str]]] = {}
     for uid, ratings in ratings_by_uid.items():
         per: dict[str, float] = {}
+        feedback: dict[str, str] = {}
         for criterion, field in zip(criteria, fields, strict=True):
-            if field not in ratings:
+            entry = ratings.get(field)
+            if entry is None:
                 msg = f"uid {uid}: missing local rating for {criterion.name!r}"
                 raise ValueError(msg)
-            per[criterion.name] = criterion.points_for(ratings[field])
-        rows[uid] = (round(sum(per.values()), 2), per)
+            per[criterion.name] = criterion.points_for(str(entry["rating"]))
+            feedback[criterion.name] = entry.get("feedback") or ""
+        rows[uid] = (round(sum(per.values()), 2), per, feedback)
     return rows
 
 
@@ -245,6 +296,7 @@ def _row_mismatches(
     submission: Submission,
     score: float,
     per_criterion: dict[str, float],
+    feedback: dict[str, str],
     ids_by_name: dict[str, str],
 ) -> list[str]:
     """Differences between one Canvas submission row and its expected grade."""
@@ -261,12 +313,21 @@ def _row_mismatches(
         got = entry.get("points")
         if got is None or abs(float(got) - pts) > EPS:
             found.append(f"uid {uid}: {name} points={got} expected={pts:g}")
+        want_comment = (feedback.get(name) or "").strip()
+        got_comment = (entry.get("comments") or "").strip()
+        if want_comment != got_comment:
+            found.append(
+                f"uid {uid}: {name} comment differs "
+                f"(canvas={got_comment[:60]!r}, expected={want_comment[:60]!r})"
+            )
     return found
 
 
-def _distribution(rows: dict[int, tuple[float, dict[str, float]]]) -> str:
+def _distribution(
+    rows: dict[int, tuple[float, dict[str, float], dict[str, str]]],
+) -> str:
     counts: dict[float, int] = {}
-    for score, _ in rows.values():
+    for score, *_ in rows.values():
         counts[score] = counts.get(score, 0) + 1
     return ", ".join(
         f"{score:g}: {count}" for score, count in sorted(counts.items(), reverse=True)
@@ -305,7 +366,11 @@ def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-
     rubric = get_rubric_definition(
         (config_root(config_path) / cfg.grading.rubric).resolve()
     )
-    criteria = build_criteria(rubric, float(assignment.points_possible))
+    criteria = build_criteria(
+        rubric,
+        float(assignment.points_possible),
+        rating_labels(cfg.grading.system_prompt),
+    )
     graded_dir = resolve_assignment_paths(cfg, config_path.parent).graded_dir
     expected = expected_rows(rubric, criteria, load_ratings(graded_dir))
     distribution = _distribution(expected)
@@ -339,8 +404,8 @@ def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-
         if uid not in submissions
     })
     targets = {
-        uid: (submissions[uid], score, per)
-        for uid, (score, per) in expected.items()
+        uid: (submissions[uid], score, per, feedback)
+        for uid, (score, per, feedback) in expected.items()
         if uid not in {int(u) for u in skipped}
     }
 
@@ -399,10 +464,10 @@ def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-
             f"[publish] DRY RUN: {len(targets)} submission payload(s), nothing written"
         )
         for uid in sorted(targets):
-            _, score, per = targets[uid]
+            _, score, per, feedback = targets[uid]
             print(
                 f"[publish]   {uid}: "
-                + json.dumps(submission_payload(score, per, ids_by_name))
+                + json.dumps(submission_payload(score, per, feedback, ids_by_name))
             )
         return {
             "stage": "publish",
@@ -415,11 +480,11 @@ def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-
     posted = 0
     already = 0
     for uid in sorted(targets):
-        submission, score, per = targets[uid]
-        if not _row_mismatches(submission, score, per, ids_by_name):
+        submission, score, per, feedback = targets[uid]
+        if not _row_mismatches(submission, score, per, feedback, ids_by_name):
             already += 1
             continue
-        submission.edit(**submission_payload(score, per, ids_by_name))
+        submission.edit(**submission_payload(score, per, feedback, ids_by_name))
         posted += 1
         print(f"[publish] {uid}: {score:g}")
 
@@ -453,7 +518,7 @@ def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-
 
 def _verify(  # ruff: ignore[too-many-arguments]
     assignment: Assignment,
-    expected: dict[int, tuple[float, dict[str, float]]],
+    expected: dict[int, tuple[float, dict[str, float], dict[str, str]]],
     ids_by_name: dict[str, str],
     *,
     rubric_id: int,
@@ -470,14 +535,14 @@ def _verify(  # ruff: ignore[too-many-arguments]
     mismatches: list[str] = []
     bad: set[int] = set()
     checked = len(expected) - len(skipped)
-    for uid, (score, per) in expected.items():
+    for uid, (score, per, feedback) in expected.items():
         if str(uid) in skipped:
             continue
         submission = subs.get(uid)
         row = (
             [f"uid {uid}: no submission row on read-back"]
             if submission is None
-            else _row_mismatches(submission, score, per, ids_by_name)
+            else _row_mismatches(submission, score, per, feedback, ids_by_name)
         )
         if row:
             bad.add(uid)
@@ -545,7 +610,7 @@ def _write_manifest(  # ruff: ignore[too-many-arguments]
                         "criterion_points": per,
                         "verified": uid not in bad_uids,
                     }
-                    for uid, (score, per) in sorted(expected.items())
+                    for uid, (score, per, _) in sorted(expected.items())
                 },
                 "skipped": skipped,
             },
