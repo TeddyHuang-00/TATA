@@ -12,6 +12,7 @@ from src.shared.assignment_config import (
     load_assignment_file,
     resolve_assignment_paths,
 )
+from src.shared.canvas_publish import publish_assignment
 from src.shared.cli_options import (
     AnalyzeCliOptions,
     ConfigCliOptions,
@@ -21,6 +22,7 @@ from src.shared.cli_options import (
     GradeCliOptions,
     PlagiarismCliOptions,
     PreprocessCliOptions,
+    PublishCliOptions,
     RubricCliOptions,
     RubricGenCliOptions,
     ScoreCliOptions,
@@ -164,7 +166,32 @@ def _run_rubric_generate(args: RubricGenCliOptions) -> None:
     )
 
 
-def main() -> None:  # ruff: ignore[too-many-branches]
+def _run_publish(args: PublishCliOptions) -> None:
+    """Publish (or dry-run / re-verify) one assignment's Canvas grades."""
+    try:
+        summary = publish_assignment(
+            args.config, dry_run=args.dry_run, verify_only=args.verify_only
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        sys.exit(f"error: {exc}")
+    if summary.get("dry_run"):
+        print(
+            f"[publish] dry run: {summary['payload_count']} submission payload(s), "
+            "nothing written"
+        )
+        return
+    print(format_job_summary(summary))
+    print(f"[publish] rubric {summary['rubric_id']} -> {summary['rubric_url']}")
+    print(f"[publish] distribution: {summary['distribution']}")
+    if summary["skipped"]:
+        print(f"[publish] skipped: {summary['skipped']}")
+    if summary["late_adjusted"]:
+        print(f"[publish] late policy deducted from: {summary['late_adjusted']}")
+    for line in summary["mismatches"]:
+        print(f"[publish] MISMATCH {line}")
+
+
+def main() -> None:  # ruff: ignore[too-many-branches, too-many-return-statements]
     cmd = parse_cli_args(TataCli)
     sub = get_subcommand(cmd, is_required=False)
     if sub is None:
@@ -197,6 +224,10 @@ def main() -> None:  # ruff: ignore[too-many-branches]
 
     if isinstance(sub, ScoreReviewCliOptions):
         run_score_viewer(sub)
+        return
+
+    if isinstance(sub, PublishCliOptions):
+        _run_publish(sub)
         return
 
     if isinstance(sub, ExamCliOptions):

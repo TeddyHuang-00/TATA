@@ -121,6 +121,32 @@ class GradeCliOptions(ConfigFileOptions):
     )
 
 
+class PublishCliOptions(ConfigFileOptions):
+    """Publish local scores + rubric assessments to Canvas."""
+
+    model_config = SettingsConfigDict(
+        cli_kebab_case=True,
+        cli_implicit_flags=True,
+        extra="forbid",
+    )
+
+    dry_run: bool = Field(
+        default=False,
+        description="Print the exact Canvas payloads and write nothing.",
+    )
+    verify_only: bool = Field(
+        default=False,
+        description="Read the published grades back and report mismatches only.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_flags(self) -> PublishCliOptions:
+        if self.dry_run and self.verify_only:
+            msg = "--dry-run and --verify-only are mutually exclusive."
+            raise ValueError(msg)
+        return self
+
+
 class ExamCliOptions(ConfigFileOptions):
     """Exam mode: import a quiz-analysis CSV, grade per question, export scores."""
 
@@ -277,6 +303,7 @@ class TataCli(CliOptions):
     preprocess: CliSubCommand[PreprocessCliOptions]
     plagiarism: CliSubCommand[PlagiarismCliOptions]
     grade: CliSubCommand[GradeCliOptions]
+    publish: CliSubCommand[PublishCliOptions]
     score: CliSubCommand[ScoreCliOptions]
     analyze: CliSubCommand[AnalyzeCliOptions]
     # "validate_cmd" avoids shadowing BaseModel.validate; alias keeps the CLI name.

@@ -657,3 +657,17 @@ accepting that totals still contain halves from the key's 0.5- and 1.5-point row
 because the mapping does not reach the model (the prompt carries criterion names/descriptions and the key, not `grading` or `pts`), so the existing ratings stay valid: caches were rehashed per student instead of regrading, `cli score` recomputed every total, and all 57 totals match an independent recomputation from the graded JSON under the new scheme.
 
 **Verification (half-up batch, 2026-10-26):** cohort mean 52.47 to 54.06 (+1.59), largest gain 4 points (257127 74 to 78); all 57 scored totals match the recomputation; `uv run pytest -q` 418 passed; `just test-e2e` 13/13 (one first run flaked while pytest ran concurrently, clean on rerun); `ruff check .` and `ruff format --check .` clean; `exam export --comments` 57 grade rows plus 57 comment rows with header-free cells, `(-x pts)` suffixes and full-credit paragraphs retained.
+
+## Canvas publish: grades plus rubric assessments (2026-11-03)
+
+**Date:** 2026-11-03
+**Status:** Accepted
+**Files:** `src/shared/canvas_publish.py` (new), `src/shared/cli_options.py`, `src/cli/main.py`, `tests/test_canvas_publish.py` (new)
+
+In the context of Module 9/10 scores being finished locally while Canvas entry was fully manual (`canvas_fetch.py` is GET-only and neither repo had a write path),
+facing 57 submissions x 3-10 criteria per assignment, rubric totals that differ from `points_possible` on the 100-scale reflections, and the instructor's constraint that Canvas must not expose rubric descriptions or prompt text,
+we decided to add one `cli publish -c <assignment>/config.toml` command with `--dry-run` and `--verify-only`: it rescales each local criterion to the Canvas `points_possible`, creates one rubric per assignment whose criteria carry the criterion NAME only (`long_description` empty) with generic Full/Partial/No credit rating labels, posts `posted_grade` plus `rubric_assessment` per student, and verifies every row by re-reading `entered_score` and each criterion point,
+and neglected submission comments, bulk `update_grades`, discussion-shell support, and any late-policy write (Canvas applies its own 10%/day deduction; publishing warns when a row already carries one instead of aborting),
+to achieve one-command Canvas entry with a read-back proof and no answer leakage,
+accepting that rubric creation is not idempotent (the manifest `canvas/publish.json` is the guard), that Canvas's `rubric_association[use_for_grading]` must be the string `"1"`, and that visible scores on late rows stay net of Canvas's deduction,
+because a 57-row test on 9.12 (3062526) verified 57/57 with 0 mismatches and rubric 257227 carrying 3 criteria of 3.0/3.5/3.5, names only.
