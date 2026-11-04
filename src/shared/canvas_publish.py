@@ -419,8 +419,20 @@ def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-
         if not (dry_run or verify_only):
             for uid in non_submitters:
                 submission = submissions[uid]
+                # Canvas has no unsubmit endpoint. The SpeedGrader equivalent is
+                # two updates: drop the missing-policy status, then clear the
+                # grade. A single combined call leaves the 0 in place.
+                if getattr(submission, "missing", False) or getattr(
+                    submission, "late_policy_status", None
+                ):
+                    submission.edit(submission={"late_policy_status": "none"})
                 if getattr(submission, "entered_score", None) is not None:
                     submission.edit(submission={"posted_grade": ""})
+                    if getattr(submission, "workflow_state", None) != "unsubmitted":
+                        print(
+                            f"[publish] warning: uid {uid} still "
+                            f"{submission.workflow_state}, expected unsubmitted"
+                        )
     targets = {
         uid: (submissions[uid], score, per, feedback)
         for uid, (score, per, feedback) in expected.items()
