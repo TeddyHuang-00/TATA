@@ -403,6 +403,24 @@ def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-
         for uid in expected
         if uid not in submissions
     })
+    # A student who never submitted must stay ungraded: Canvas's missing policy
+    # then awards the 0. Posting a 0 ourselves would mark the submission graded
+    # and bypass that policy.
+    non_submitters = sorted(
+        uid
+        for uid, s in submissions.items()
+        if getattr(s, "submitted_at", None) is None
+    )
+    if non_submitters:
+        print(
+            f"[publish] {len(non_submitters)} non-submitter(s) left ungraded for the "
+            f"Canvas missing policy: {non_submitters}"
+        )
+        if not (dry_run or verify_only):
+            for uid in non_submitters:
+                submission = submissions[uid]
+                if getattr(submission, "entered_score", None) is not None:
+                    submission.edit(submission={"posted_grade": ""})
     targets = {
         uid: (submissions[uid], score, per, feedback)
         for uid, (score, per, feedback) in expected.items()
