@@ -38,6 +38,7 @@ from .rubric import (
 from .scoring import calculate_criterion_score
 
 EPS = 1e-6
+TRUNCATED_NAME_MIN = 20
 # "261875_LATE_0.json" -> 261875 (same suffix rule as the fetch prune).
 _LATE_SUFFIX = re.compile(r"_(?:LATE_)?\d+$")
 _BINARY_RATINGS = 2
@@ -277,6 +278,18 @@ def _criterion_ids(
     for criterion in criteria:
         match = by_name.get(criterion.name)
         if match is None:
+            # Canvas truncates long criterion names (30 chars at creation).
+            # Accept a unique prefix so locally full names still map.
+            candidates = [
+                row
+                for name, row in by_name.items()
+                if name
+                and criterion.name.startswith(name)
+                and len(name) >= TRUNCATED_NAME_MIN
+            ]
+            if len(candidates) == 1:
+                match = candidates[0]
+        if match is None:
             msg = (
                 f"Rubric {rubric_json.get('id')} has no criterion "
                 f"{criterion.name!r}; refusing to post mismatched assessments."
@@ -341,7 +354,11 @@ def _print_rubric_payload(payload: list[tuple[str, str]]) -> None:
 
 
 def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-many-statements]
-    config_path: Path, *, dry_run: bool = False, verify_only: bool = False
+    config_path: Path,
+    *,
+    dry_run: bool = False,
+    verify_only: bool = False,
+    missing_only: bool = False,
 ) -> dict:
     """Publish (or dry-run, or re-verify) one assignment's grades."""
     cfg = load_assignment_file(config_path)
@@ -436,6 +453,13 @@ def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-
         for uid, (score, per, feedback) in expected.items()
         if uid not in {int(u) for u in skipped}
     }
+    if missing_only:
+        targets = {
+            uid: target
+            for uid, target in targets.items()
+            if submissions[uid].entered_score is None
+            or getattr(submissions[uid], "workflow_state", None) != "graded"
+        }
 
     mpath = manifest_path(config_path)
     manifest = json.loads(mpath.read_text(encoding="utf-8")) if mpath.is_file() else {}
@@ -518,13 +542,17 @@ def publish_assignment(  # ruff: ignore[too-many-locals, too-many-branches, too-
 
     summary = _verify(
         assignment,
-        expected,
+        expected if not missing_only else {uid: expected[uid] for uid in targets},
         ids_by_name,
         rubric_id=rubric_id,
         base_url=base_url,
         course_id=course_id,
         distribution=distribution,
-        skipped=skipped,
+        skipped=(
+            skipped
+            if not missing_only
+            else {u: r for u, r in skipped.items() if int(u) in targets}
+        ),
     )
     summary["posted"] = posted
     summary["already_correct"] = already

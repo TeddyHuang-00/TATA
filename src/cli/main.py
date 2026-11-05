@@ -170,7 +170,10 @@ def _run_publish(args: PublishCliOptions) -> None:
     """Publish (or dry-run / re-verify) one assignment's Canvas grades."""
     try:
         summary = publish_assignment(
-            args.config, dry_run=args.dry_run, verify_only=args.verify_only
+            args.config,
+            dry_run=args.dry_run,
+            verify_only=args.verify_only,
+            missing_only=args.missing_only,
         )
     except (ValueError, FileNotFoundError) as exc:
         sys.exit(f"error: {exc}")

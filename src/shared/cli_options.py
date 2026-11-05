@@ -138,6 +138,10 @@ class PublishCliOptions(ConfigFileOptions):
         default=False,
         description="Read the published grades back and report mismatches only.",
     )
+    missing_only: bool = Field(
+        default=False,
+        description="Post only ungraded submissions; never overwrite an existing grade.",
+    )
 
     @model_validator(mode="after")
     def _validate_flags(self) -> PublishCliOptions:
