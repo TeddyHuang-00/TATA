@@ -1109,6 +1109,70 @@ def test_visual_eval_ipynb_extracts_image_outputs(tmp_path: Path) -> None:
     assert (shots / "100_i1.png").read_bytes() == second.getvalue()
 
 
+def test_visual_eval_ipynb_markdown_cell_images_extracted_and_marked(
+    tmp_path: Path,
+) -> None:
+    """Figures pasted into markdown cells are saved as {stem}_mN.png and leave
+    a marker behind: the data URI used to reach the markdown verbatim and then
+    be deleted whole, so a pasted answer vanished (413620: the professional
+    recommendation was one such screenshot, graded as a missing answer). The
+    code-output-only notebook keeps the old behaviour exactly."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    pasted = io.BytesIO()
+    Image.new("RGB", (1, 1), "red").save(pasted, "PNG")
+    attached_io = io.BytesIO()
+    Image.new("RGB", (1, 1), "blue").save(attached_io, "PNG")
+    output_png = _png_bytes("green")
+    nb = nbformat.v4.new_notebook(
+        cells=[
+            nbformat.v4.new_markdown_cell(
+                "## Recommendation\n"
+                f"![Screenshot 2026-11-05.png](data:image/png;base64,"
+                f"{base64.b64encode(pasted.getvalue()).decode()})\n"
+            ),
+            nbformat.v4.new_markdown_cell(
+                "Attachment form:\n![pasted.png](attachment:pasted.png)\n",
+                attachments={
+                    "pasted.png": {
+                        "image/png": base64.b64encode(attached_io.getvalue()).decode()
+                    }
+                },
+            ),
+            nbformat.v4.new_code_cell(
+                "plt.show()",
+                outputs=[
+                    nbformat.v4.new_output(
+                        "display_data",
+                        data={"image/png": base64.b64encode(output_png).decode()},
+                    )
+                ],
+            ),
+        ]
+    )
+    nbformat.write(nb, raw / "413620.ipynb")
+    _notebook_with_image_outputs(raw / "100.ipynb", ("image/png", output_png))
+    _write_grading_config(tmp_path, "[processing]\nvisual_evaluation = true\n")
+
+    preprocess_assignment(tmp_path / "config.toml")
+
+    content = (tmp_path / "processed" / "413620.md").read_text(encoding="utf-8")
+    assert "data:image" not in content
+    assert "attachment:" not in content
+    assert "## Recommendation" in content  # surrounding prose survives
+    assert content.count("screenshot pasted into this notebook cell") == 2
+    shots = tmp_path / "processed" / "screenshots"
+    assert (shots / "413620_m0.png").read_bytes() == pasted.getvalue()
+    assert (shots / "413620_m1.png").read_bytes() == attached_io.getvalue()
+    assert (shots / "413620_i0.png").read_bytes() == output_png
+    # code-output-only notebook: unchanged extraction, no _m shots, no marker
+    assert (shots / "100_i0.png").read_bytes() == output_png
+    assert list(shots.glob("100_m*.png")) == []
+    plain = (tmp_path / "processed" / "100.md").read_text(encoding="utf-8")
+    assert "data:image" not in plain
+    assert "screenshot pasted" not in plain
+
+
 def test_remove_base64_images_strips_html_img_data_uri() -> None:
     """HTML-form inline data URIs (``<img src="data:...">``) are stripped
     too, not just the markdown form — regression for 2978557/425226, where a
