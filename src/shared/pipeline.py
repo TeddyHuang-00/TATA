@@ -55,6 +55,7 @@ from .screenshots import (
     _escape_glob,
     _image_to_pdf,
     _notebook_has_images,
+    _notebook_has_markdown_images,
     _render_screenshots,
     _render_stem_screenshots,
 )
@@ -250,7 +251,8 @@ def _screenshots_missing(
     """True when the shots on disk lack a class ``members`` would produce —
     a cache hit re-renders then. Page shots (``_pN``) are expected when any
     member is docx/pptx/pdf/image; embedded shots (``_iN``) when any
-    notebook member carries image outputs. Members that render nothing
+    notebook member carries image outputs, ``_mN`` when it has a figure
+    pasted into a markdown cell. Members that render nothing
     (md/txt/html, image-less notebooks) never count, so cache hits
     converge. Classes OR together: any missing class re-renders the stem.
 
@@ -262,9 +264,13 @@ def _screenshots_missing(
         shots_dir.glob(f"{_escape_glob(output_stem)}_p*.png"), None
     ):
         return True
-    return any(
+    if any(
         fmt == "ipynb" and _notebook_has_images(path) for path, fmt in members
-    ) and not next(shots_dir.glob(f"{_escape_glob(output_stem)}_i*.png"), None)
+    ) and not next(shots_dir.glob(f"{_escape_glob(output_stem)}_i*.png"), None):
+        return True
+    return any(
+        fmt == "ipynb" and _notebook_has_markdown_images(path) for path, fmt in members
+    ) and not next(shots_dir.glob(f"{_escape_glob(output_stem)}_m*.png"), None)
 
 
 def _cached(cache: dict, stem: str, item_hash: str, output_file: Path) -> bool:

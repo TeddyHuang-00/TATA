@@ -110,6 +110,68 @@ def _remove_base64_images(content: str) -> str:
     )
 
 
+# Figures a student pasted into a markdown cell: a base64 data URI in markdown
+# image syntax or in a raw <img> tag, and Jupyter's attachment: reference
+# (pasting into the markdown editor stores the bytes in cell.attachments).
+_MD_DATA_URI = re.compile(
+    r"!\[[^\]\n]*\]\(\s*data:image/(?P<mime>[\w.+-]+);base64,(?P<payload>[^)\s]+?)\s*\)"
+)
+_HTML_DATA_URI = re.compile(
+    r"""<img\b[^>]*\bsrc\s*=\s*["']?data:image/(?P<mime>[\w.+-]+);base64,(?P<payload>[^"'\s>]+)["']?[^>]*>""",
+    re.IGNORECASE,
+)
+_MD_ATTACHMENT = re.compile(r"!\[[^\]\n]*\]\(\s*attachment:(?P<name>[^)\s]+)\s*\)")
+
+# Stands in for a pasted figure so the text keeps its place (the bytes go to
+# screenshots/<stem>_mN.png). Must not contain "data:image": the stripping
+# pass below runs after this rewrite and would eat the marker too.
+_MARKDOWN_IMAGE_MARKER = (
+    "*[screenshot pasted into this notebook cell - see this submission's screenshots]*"
+)
+
+
+def markdown_cell_image_spans(
+    source: str, attachments: dict[str, dict[str, str | list[str]]]
+) -> list[tuple[int, int, str, str | list[str]]]:
+    """(start, end, mime, base64 payload) of every image embedded in a markdown
+    cell source, in source order: a data URI in markdown image syntax or in a
+    raw ``<img>`` tag, and Jupyter's ``attachment:`` reference resolved from
+    the cell's attachments bundle. The single parser shared by the markdown
+    rewrite below and the screenshot extractor, so the two cannot disagree
+    about which figures exist or where they sit."""
+    spans = [
+        (m.start(), m.end(), m["mime"], m["payload"])
+        for pattern in (_MD_DATA_URI, _HTML_DATA_URI)
+        for m in pattern.finditer(source)
+    ]
+    for m in _MD_ATTACHMENT.finditer(source):
+        for mime, payload in (attachments.get(m["name"]) or {}).items():
+            if mime.startswith("image/"):
+                spans.append((m.start(), m.end(), mime, payload))
+                break
+    return sorted(spans)
+
+
+def _mark_markdown_cell_images(nb: NotebookNode) -> None:
+    """Replace images pasted into markdown cells with a one-line marker.
+
+    nbconvert carries a markdown cell's data URI into the markdown verbatim and
+    ``_remove_base64_images`` then deleted the whole blob, so a figure holding
+    the student's answer vanished without a trace (413620's professional
+    recommendation was one such screenshot and was graded as missing). The
+    marker keeps the figure's place in the text; the bytes themselves are
+    written as ``screenshots/<stem>_mN.png`` by the screenshot extractor.
+    """
+    for cell in nb.cells:
+        if cell.cell_type != "markdown":
+            continue
+        spans = markdown_cell_image_spans(cell.source, cell.get("attachments") or {})
+        for start, end, _mime, _payload in reversed(spans):
+            cell.source = (
+                f"{cell.source[:start]}{_MARKDOWN_IMAGE_MARKER}{cell.source[end:]}"
+            )
+
+
 class _TableHTMLParser(HTMLParser):
     """Lightweight HTML table parser for converting DataFrame HTML to markdown tables."""
 
@@ -279,8 +341,12 @@ def convert_ipynb_to_markdown(
         kwargs["extra_template_basedirs"] = [str(template_dir)]
     exporter = MarkdownExporter(**kwargs)
     try:
+        notebook = read_notebook(input_path)
+        # Before the export: a markdown cell's pasted figure otherwise reaches
+        # the markdown as a raw data URI and is then deleted whole (see helper).
+        _mark_markdown_cell_images(notebook)
         content, _resources = exporter.from_notebook_node(
-            read_notebook(input_path),
+            notebook,
             resources={
                 "metadata": {"name": input_path.stem, "path": str(input_path.parent)}
             },

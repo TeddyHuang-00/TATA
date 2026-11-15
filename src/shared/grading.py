@@ -126,9 +126,10 @@ def _collect_submissions(
 
 def _submission_images(cfg: AssignmentConfig, stem: str) -> list[Path]:
     """Screenshots of ``stem`` in grader order: page renders (``_pN``) first,
-    then notebook-extracted outputs (``_iN``), each naturally sorted; ``[]``
-    when none exist. Single source for the grading hash and the vision
-    payload (``_images_for``)."""
+    then notebook-extracted outputs (``_iN``), then figures pasted into
+    notebook markdown cells (``_mN``), each naturally sorted; ``[]`` when none
+    exist. Single source for the grading hash and the vision payload
+    (``_images_for``)."""
     shots_dir = cfg.processed_dir / "screenshots"
     try:
         mtime_ns = shots_dir.stat().st_mtime_ns
@@ -152,7 +153,12 @@ def _submission_image_names(
     shots_dir = Path(dir_str)
     pages = sorted(shots_dir.glob(f"{stem}_p*.png"))
     extracted = sorted(shots_dir.glob(f"{stem}_i*.png"))
-    return tuple([p.name for p in pages] + [p.name for p in extracted])
+    markdown = sorted(shots_dir.glob(f"{stem}_m*.png"))
+    return tuple(
+        [p.name for p in pages]
+        + [p.name for p in extracted]
+        + [p.name for p in markdown]
+    )
 
 
 # Mount points grading.py invokes (docs/hooks.md lifecycle map): only these

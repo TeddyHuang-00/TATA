@@ -16,9 +16,11 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from .assignment_config import InputFormat
+from .convert import markdown_cell_image_spans
 
 # Rendered-shot classes: _pN pages come from these formats (soffice for
-# docx/pptx, pdftoppm/PIL for pdf/image), _iN images from ipynb outputs.
+# docx/pptx, pdftoppm/PIL for pdf/image), _iN images from ipynb outputs, _mN
+# figures pasted into ipynb markdown cells.
 # Shared with the cache-hit freshness check so the two never drift.
 _SOFFICE_FORMATS = frozenset({"docx", "pptx"})
 _PAGE_FORMATS = _SOFFICE_FORMATS | {"pdf", "image"}
@@ -85,10 +87,11 @@ def _write_png_from_payload(target: Path, mime: str, payload: str | list[str]) -
 
 def _iter_notebook_images(
     notebook_path: Path,
-) -> Iterator[tuple[str, str | list[str]]]:
-    """(mime, base64 payload) of every image output of the notebook, in
-    cell/output order — the single JSON traversal the extractor and the
-    freshness check share. An unreadable notebook prints and yields
+) -> Iterator[tuple[str, str, str | list[str]]]:
+    """(kind, mime, base64 payload) of every image in the notebook, in cell
+    order: a code cell's figure output ("output") or a figure pasted into a
+    markdown cell ("markdown") — the single JSON traversal the extractor and
+    the freshness check share. An unreadable notebook prints and yields
     nothing."""
     try:
         notebook = json.loads(notebook_path.read_text(encoding="utf-8"))
@@ -99,43 +102,70 @@ def _iter_notebook_images(
         for output in cell.get("outputs", []):
             image = _first_image_payload(output)
             if image is not None:
-                yield image
+                yield ("output", *image)
+        if cell.get("cell_type") == "markdown":
+            source = cell.get("source") or ""
+            if isinstance(source, list):
+                source = "".join(source)
+            for _start, _end, mime, payload in markdown_cell_image_spans(
+                source, cell.get("attachments") or {}
+            ):
+                yield ("markdown", mime, payload)
 
 
 def _notebook_has_images(notebook_path: Path) -> bool:
     """True when any output carries an image payload. The class predicate
     for the cache-hit freshness check: an image-less notebook produces no
     ``_iN`` shots, so counting it would re-render forever."""
-    return next(_iter_notebook_images(notebook_path), None) is not None
+    return any(
+        kind == "output"
+        for kind, _mime, _payload in _iter_notebook_images(notebook_path)
+    )
+
+
+def _notebook_has_markdown_images(notebook_path: Path) -> bool:
+    """True when a markdown cell embeds an image (``_mN`` shots expected)."""
+    return any(
+        kind == "markdown"
+        for kind, _mime, _payload in _iter_notebook_images(notebook_path)
+    )
 
 
 def _extract_notebook_images(
     notebook_path: Path, output_stem: str, shots_dir: Path, img_offset: int = 0
 ) -> int:
-    """Save the notebook's embedded image outputs as ``{output_stem}_i{n}.png``
-    (n from ``img_offset`` so folder members continue the same stem's
-    numbering) in ``shots_dir``. Returns how many images were saved.
+    """Save the notebook's embedded images as ``{output_stem}_i{n}.png``
+    (outputs, n from ``img_offset`` so folder members continue the same
+    stem's numbering) and ``{output_stem}_m{n}.png`` (markdown-cell pastes)
+    in ``shots_dir``. Returns how many ``_i`` images were saved.
 
     Jupyter keys figure payloads (base64) by mime type under
-    ``cell.outputs[*].data``; nbconvert's markdown output only references
-    them as external files, so the raw notebook JSON is the source of
-    truth. Every written file is a valid PNG, in cell/output order, one
-    image per output; unreadable payloads are skipped with a message.
+    ``cell.outputs[*].data``, and a figure pasted into a markdown cell sits in
+    the cell source (data URI) or in ``cell.attachments``; nbconvert's
+    markdown output only references either as external files, so the raw
+    notebook JSON is the source of truth. Every written file is a valid PNG,
+    in cell order; unreadable payloads are skipped with a message.
+
+    shortcut: ``_m`` numbering restarts at 0 per notebook, so a folder whose
+    two notebook members each paste a figure overwrite each other's ``_m0`` —
+    thread an offset through here when that shows up.
     """
     shots_dir.mkdir(parents=True, exist_ok=True)
-    n = 0
-    for mime, payload in _iter_notebook_images(notebook_path):
-        target = shots_dir / f"{output_stem}_i{img_offset + n}.png"
+    written = {"output": 0, "markdown": 0}
+    for kind, mime, payload in _iter_notebook_images(notebook_path):
+        prefix = "i" if kind == "output" else "m"
+        index = img_offset + written[kind] if kind == "output" else written[kind]
+        target = shots_dir / f"{output_stem}_{prefix}{index}.png"
         try:
             _write_png_from_payload(target, mime, payload)
         except Exception as exc:
             print(
-                f"[screenshots] skipped unreadable {mime} output "
+                f"[screenshots] skipped unreadable {mime} {kind} "
                 f"in {notebook_path.name}: {exc}"
             )
             continue
-        n += 1
-    return n
+        written[kind] += 1
+    return written["output"]
 
 
 def _shift_page(page: str, offset: int) -> str:
@@ -263,14 +293,15 @@ def _render_screenshots(  # ruff: ignore[too-many-return-statements, too-many-ar
 
 def _cleanup_stem_shots(shots_dir: Path, output_stem: str) -> None:
     """Delete every old screenshot of ``output_stem`` (``{stem}_p*.png`` /
-    ``{stem}_i*.png``) before re-rendering, so a changed submission never
-    leaves stale shots that grading would collect (R2). Only this stem's
-    prefix is touched — other students' files are untouched."""
+    ``{stem}_i*.png`` / ``{stem}_m*.png``) before re-rendering, so a changed
+    submission never leaves stale shots that grading would collect (R2). Only
+    this stem's prefix is touched — other students' files are untouched."""
     if not shots_dir.exists():
         return
     for pattern in (
         f"{_escape_glob(output_stem)}_p*.png",
         f"{_escape_glob(output_stem)}_i*.png",
+        f"{_escape_glob(output_stem)}_m*.png",
     ):
         for old in shots_dir.glob(pattern):
             old.unlink(missing_ok=True)
