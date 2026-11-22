@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import tomllib
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -61,9 +62,19 @@ def build_provider_client(
     """Instructor-wrapped OpenAI client — the single construction site for
     every client the pipeline uses (grading + TUI provider probe)."""
     kwargs: dict[str, Any] = {"base_url": base_url, "api_key": api_key}
-    if temperature is not None:
-        kwargs["temperature"] = temperature
-    raw_client = OpenAI(**kwargs)
+    if temperature is None:
+        return instructor.from_openai(OpenAI(**kwargs), mode=mode)
+    kwargs["temperature"] = temperature
+    try:
+        raw_client = OpenAI(**kwargs)
+    except TypeError:
+        # openai>=3 dropped body defaults from the constructor; pass it per call.
+        kwargs.pop("temperature")
+        raw_client = OpenAI(**kwargs)
+        raw_client.chat.completions.create = partial(
+            raw_client.chat.completions.create, temperature=temperature
+        )
+    # Must patch above from_openai: it binds create eagerly at construction.
     return instructor.from_openai(raw_client, mode=mode)
 
 
