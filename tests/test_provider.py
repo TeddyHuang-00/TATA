@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
+import httpx2
+import openai
 import pytest
 from instructor import Mode
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
+from src.shared import provider
 from src.shared.provider import ProviderInfo, get_providers
 
 
@@ -114,3 +119,107 @@ class TestGetProviders:
         resolved = providers["deepseek"]
         assert resolved.api_key == ""  # unset env -> empty, then resolved
         assert resolved.model == "deepseek-chat"
+
+
+class _Answer(BaseModel):
+    value: int
+
+
+def _stub_transport(
+    monkeypatch: pytest.MonkeyPatch, bodies: list[dict[str, Any]]
+) -> None:
+    """Route the real openai client at the wire so temperature is observable."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            json={
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "m",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "_Answer",
+                                        "arguments": json.dumps({"value": 7}),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            },
+        )
+
+    real_openai = openai.OpenAI
+
+    def factory(**kwargs: object) -> openai.OpenAI:
+        return real_openai(
+            **kwargs, http_client=httpx2.Client(transport=httpx2.MockTransport(handler))
+        )
+
+    monkeypatch.setattr(provider, "OpenAI", factory)
+
+
+class TestBuildProviderClientTemperature:
+    """openai>=3 dropped constructor temperature; the per-call patch must reach the wire."""
+
+    def test_fallback_puts_temperature_on_the_wire(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bodies: list[dict[str, Any]] = []
+        _stub_transport(monkeypatch, bodies)
+        client = provider.build_provider_client(
+            "http://localhost:8080/v1", "sk-test", Mode.TOOLS, temperature=0.0
+        )
+        out = client.chat.completions.create(
+            model="m",
+            response_model=_Answer,
+            messages=[{"role": "user", "content": "hi"}],
+        )
+        assert out.value == 7
+        assert bodies[-1]["temperature"] == pytest.approx(0.0)
+
+    def test_no_temperature_key_when_unset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bodies: list[dict[str, Any]] = []
+        _stub_transport(monkeypatch, bodies)
+        client = provider.build_provider_client(
+            "http://localhost:11434/v1", "ollama", Mode.TOOLS
+        )
+        client.chat.completions.create(
+            model="m",
+            response_model=_Answer,
+            messages=[{"role": "user", "content": "hi"}],
+        )
+        assert "temperature" not in bodies[-1]
+
+    def test_unrelated_type_error_is_not_swallowed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def factory(**kwargs: object) -> None:
+            msg = "unexpected keyword argument 'api_key'"
+            raise TypeError(msg)
+
+        monkeypatch.setattr(provider, "OpenAI", factory)
+        with pytest.raises(TypeError, match="api_key"):
+            provider.build_provider_client(
+                "http://localhost:8080/v1", "sk-test", Mode.TOOLS, temperature=0.0
+            )
