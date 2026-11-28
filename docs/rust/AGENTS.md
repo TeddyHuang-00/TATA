@@ -1,0 +1,68 @@
+# Using TATA from agents and scripts
+
+TATA has three front ends over one operations layer (`crates/tata-service`):
+the desktop app, the `tata` CLI, and the `tata mcp` server. They share the
+workspace and its state database, so changes made in one show up in the others.
+Every edit records **which front end made it** (`gui`, `cli`, `mcp`) and never
+who is behind it.
+
+## MCP (local, stdio)
+
+Register the server with your MCP client. For Claude Code, run:
+
+```sh
+claude mcp add tata -- tata mcp --workspace ~/TATA
+```
+
+or put the equivalent in a project `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "tata": { "command": "tata", "args": ["mcp", "--workspace", "/home/you/TATA"] }
+  }
+}
+```
+
+Secrets come from the environment or the workspace `.env`
+(`CANVAS_ACCESS_TOKEN`, provider keys via `${VAR}` in the provider file or
+`TATA_<PROVIDER>_API_KEY`). Tool results never contain secrets.
+
+| Tool | Kind | What it does |
+|---|---|---|
+| `workspace_status` | read | Canvas connection, library rubrics/prompts/providers, imported assignments |
+| `list_canvas_courses`, `list_canvas_assignments` | read (Canvas) | What can be imported |
+| `import_assignment` | write | Add a Canvas assignment to the workspace |
+| `get_grading_setup`, `set_grading_setup` | read / write | Rubric, provider, prompts, parallelism, visual evaluation |
+| `assignment_status` | read | Every student: late/missing, convert/grade state and errors, score, edits with source |
+| `get_submission` | read | The Markdown the model grades, plus file and image names |
+| `get_grade` | read | Per criterion: levels, effective vs. model rating, feedback, model reasoning, points, edit |
+| `set_override` | write | Change a criterion's rating/feedback, or `clear` to restore the model's |
+| `run_stages`, `job_status`, `list_jobs`, `cancel_job` | write / read | Background runs; poll until the job is no longer `running` |
+| `get_rubric`, `validate_rubric`, `save_rubric` | read / write | Library rubrics |
+
+Publishing grades to Canvas will be added in phase 7. Agents may publish, but
+it will be a dry run unless the call sets `confirm: true`.
+
+## CLI with `--json`
+
+Every command accepts `--json` and prints the same shapes the MCP tools return:
+
+```sh
+tata --json status 271218/3051819           # students, stage state, scores
+tata --json grade 271218/3051819 48650      # one student's criteria
+tata override 271218/3051819 48650 style --rating correct
+tata override 271218/3051819 48650 style --clear
+tata --json run 271218/3051819 -s convert,grade,score   # progress on stderr only
+```
+
+Exit codes: `0` success, `1` error (with `--json`, `{"error": "…"}` on stdout),
+`2` usage error, `3` the run finished but some students failed. Rerunning only
+retries what failed or changed.
+
+## Running from two places at once
+
+Only one front end runs an assignment's pipeline at a time. A second attempt
+is refused with "MCP is already running this assignment", and the app shows
+"Running in MCP". If a process crashes, its lock expires after 90 seconds.
+Reads and overrides are always allowed.
