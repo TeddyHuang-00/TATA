@@ -1,0 +1,28 @@
+[package]
+name = "tata-service"
+description = "TATA's operations as one typed API, shared by the app, the CLI, and the MCP server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tata-canvas.workspace = true
+tata-convert.workspace = true
+tata-core.workspace = true
+tata-pipeline.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true

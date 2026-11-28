@@ -1,0 +1,759 @@
+//! TATA's operations as one typed API.
+//!
+//! The desktop app, the `tata` CLI, and the `tata mcp` server all go through
+//! [`Service`], so every front end can do the same things and reports them
+//! the same way. Writes record which front end made them
+//! ([`Source`](tata_core::store::Source)) — the channel, never a person.
+
+mod types;
+
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, Mutex, atomic::AtomicU64},
+};
+
+use tata_canvas::CanvasClient;
+use tata_core::{
+    edit::TomlFile,
+    store::{GradeOverride, Source, Stage as StoreStage},
+    workspace::{Assignment, LibraryKind, Workspace},
+};
+use tata_pipeline::{ConvertRecord, Event, ItemStatus, Pipeline, Secrets, Sink};
+use tokio_util::sync::CancellationToken;
+pub use types::*;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServiceError {
+    #[error(transparent)]
+    Pipeline(#[from] tata_pipeline::PipelineError),
+    #[error(transparent)]
+    Workspace(#[from] tata_core::workspace::WorkspaceError),
+    #[error(transparent)]
+    Store(#[from] tata_core::store::StoreError),
+    #[error(transparent)]
+    Canvas(#[from] tata_canvas::CanvasError),
+    #[error(transparent)]
+    Edit(#[from] tata_core::edit::EditError),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
+}
+
+pub type Result<T> = std::result::Result<T, ServiceError>;
+
+struct Job {
+    status: JobStatus,
+    cancel: CancellationToken,
+}
+
+/// Handle to a workspace for one front end.
+#[derive(Clone)]
+pub struct Service {
+    pipeline: Pipeline,
+    jobs: Arc<Mutex<BTreeMap<u64, Job>>>,
+    next_job: Arc<AtomicU64>,
+}
+
+impl Service {
+    /// Opens the workspace at `root` for the front end `source`.
+    pub fn open(root: &Path, secrets: Arc<dyn Secrets>, source: Source) -> Result<Self> {
+        let workspace = Workspace::open(root)?;
+        Ok(Self::new(Pipeline::open(workspace, secrets, source)?))
+    }
+
+    pub fn new(pipeline: Pipeline) -> Self {
+        Self {
+            pipeline,
+            jobs: Arc::new(Mutex::new(BTreeMap::new())),
+            next_job: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    pub fn pipeline(&self) -> &Pipeline {
+        &self.pipeline
+    }
+
+    fn workspace(&self) -> &Workspace {
+        &self.pipeline.workspace
+    }
+
+    fn assignment(&self, key: AssignmentKey) -> Result<Assignment> {
+        let ws = self.workspace();
+        let course = ws.course(key.course_id)?;
+        ws.assignments(&course)?
+            .into_iter()
+            .find(|a| a.id == key.assignment_id)
+            .ok_or_else(|| {
+                ServiceError::NotFound(format!("assignment {key} is not imported; import it first"))
+            })
+    }
+
+    fn canvas(&self) -> Result<CanvasClient> {
+        let url = self
+            .workspace()
+            .canvas()?
+            .base_url
+            .ok_or_else(|| ServiceError::Invalid("the Canvas address is not set".into()))?;
+        let token = self
+            .pipeline
+            .secrets
+            .canvas_token()
+            .ok_or_else(|| ServiceError::Invalid("no Canvas access token is saved".into()))?;
+        Ok(CanvasClient::new(&url, &token)?)
+    }
+
+    // ----- workspace and Canvas -----
+
+    pub fn workspace_status(&self) -> Result<WorkspaceStatus> {
+        let ws = self.workspace();
+        let mut courses = Vec::new();
+        for course in ws.courses()? {
+            let assignments = ws
+                .assignments(&course)?
+                .into_iter()
+                .map(|a| AssignmentInfo {
+                    key: AssignmentKey {
+                        course_id: course.id,
+                        assignment_id: a.id,
+                    },
+                    name: a.name,
+                })
+                .collect();
+            courses.push(CourseInfo {
+                id: course.id,
+                name: course.name,
+                assignments,
+            });
+        }
+        Ok(WorkspaceStatus {
+            root: ws.root().display().to_string(),
+            canvas_url: ws.canvas()?.base_url,
+            canvas_token_set: self.pipeline.secrets.canvas_token().is_some(),
+            providers: ws.library_names(LibraryKind::Provider)?,
+            rubrics: ws.library_names(LibraryKind::Rubric)?,
+            prompts: ws.library_names(LibraryKind::Prompt)?,
+            courses,
+        })
+    }
+
+    /// Active Canvas courses, teaching ones first.
+    pub async fn canvas_courses(&self, all: bool) -> Result<Vec<CanvasCourse>> {
+        let mut courses: Vec<CanvasCourse> = self
+            .canvas()?
+            .courses()
+            .await?
+            .into_iter()
+            .map(|c| CanvasCourse {
+                teaching: c.is_teaching(),
+                id: c.id,
+                name: c.name,
+            })
+            .filter(|c| all || c.teaching)
+            .collect();
+        courses.sort_by(|a, b| b.teaching.cmp(&a.teaching).then(a.name.cmp(&b.name)));
+        Ok(courses)
+    }
+
+    pub async fn canvas_assignments(&self, course_id: u64) -> Result<Vec<CanvasAssignment>> {
+        let ws = self.workspace();
+        let imported: Vec<u64> = ws
+            .course(course_id)
+            .ok()
+            .and_then(|c| ws.assignments(&c).ok())
+            .map_or_else(Vec::new, |list| list.into_iter().map(|a| a.id).collect());
+        Ok(self
+            .canvas()?
+            .assignments(course_id)
+            .await?
+            .into_iter()
+            .map(|a| CanvasAssignment {
+                imported: imported.contains(&a.id),
+                id: a.id,
+                name: a.name,
+                due_at: a.due_at,
+                points_possible: a.points_possible,
+            })
+            .collect())
+    }
+
+    /// Adds a Canvas assignment (and its course) to the workspace.
+    pub async fn import_assignment(&self, key: AssignmentKey) -> Result<AssignmentInfo> {
+        let canvas = self.canvas()?;
+        let course = canvas
+            .courses()
+            .await?
+            .into_iter()
+            .find(|c| c.id == key.course_id)
+            .ok_or_else(|| {
+                ServiceError::NotFound(format!(
+                    "course {} is not among your active courses",
+                    key.course_id
+                ))
+            })?;
+        let assignment = canvas.assignment(key.course_id, key.assignment_id).await?;
+        let ws = self.workspace();
+        let local = ws.add_course(course.id, &course.name)?;
+        let added = ws.add_assignment(&local, assignment.id, &assignment.name)?;
+        Ok(AssignmentInfo {
+            key,
+            name: added.name,
+        })
+    }
+
+    // ----- one assignment -----
+
+    pub fn grading_setup(&self, key: AssignmentKey) -> Result<GradingSetup> {
+        let settings = self.workspace().settings(&self.assignment(key)?)?;
+        Ok(GradingSetup {
+            missing: settings
+                .missing_for_grading()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            rubric: settings.grading.rubric,
+            provider: settings.grading.provider,
+            prompts: settings.grading.prompts,
+            max_parallel: settings.grading.max_parallel,
+            visual_evaluation: settings.processing.visual_evaluation,
+        })
+    }
+
+    /// Writes the given settings into the assignment's own file; checks
+    /// library names and ranges first.
+    pub fn set_grading_setup(
+        &self,
+        key: AssignmentKey,
+        patch: &SettingsPatch,
+    ) -> Result<GradingSetup> {
+        let assignment = self.assignment(key)?;
+        let ws = self.workspace();
+        let known = |kind, name: &str| -> Result<()> {
+            if ws.library_names(kind)?.iter().any(|n| n == name) {
+                Ok(())
+            } else {
+                Err(ServiceError::Invalid(format!(
+                    "no {kind:?} named '{name}' in the library"
+                )))
+            }
+        };
+        let mut file = TomlFile::open(assignment.config_path())?;
+        if let Some(rubric) = &patch.rubric {
+            known(LibraryKind::Rubric, rubric)?;
+            file.set("grading", "rubric", rubric.as_str())?;
+        }
+        if let Some(provider) = &patch.provider {
+            known(LibraryKind::Provider, provider)?;
+            file.set("grading", "provider", provider.as_str())?;
+        }
+        if let Some(prompts) = &patch.prompts {
+            for p in prompts {
+                known(LibraryKind::Prompt, p)?;
+            }
+            let mut array = tata_core::edit::Array::new();
+            for p in prompts {
+                array.push(p.as_str());
+            }
+            file.set("grading", "prompts", array)?;
+        }
+        if let Some(n) = patch.max_parallel {
+            if !(1..=64).contains(&n) {
+                return Err(ServiceError::Invalid("max_parallel must be 1–64".into()));
+            }
+            file.set("grading", "max_parallel", i64::from(n))?;
+        }
+        if let Some(visual) = patch.visual_evaluation {
+            file.set("processing", "visual_evaluation", visual)?;
+        }
+        file.save()?;
+        self.grading_setup(key)
+    }
+
+    pub fn assignment_status(&self, key: AssignmentKey) -> Result<AssignmentStatus> {
+        let assignment = self.assignment(key)?;
+        let store = &self.pipeline.store;
+        let grading = self.grading_setup(key)?;
+        let rubric = grading
+            .rubric
+            .as_deref()
+            .and_then(|r| self.workspace().rubric(r).ok());
+        let submissions = store.submissions(assignment.id)?;
+        let converts = store.stage_results(assignment.id, StoreStage::Convert)?;
+        let grade_records = tata_pipeline::load_grades(&self.pipeline, assignment.id)?;
+        let grade_results = store.stage_results(assignment.id, StoreStage::Grade)?;
+        let mut students = Vec::new();
+        for student in store.students(assignment.course_id)? {
+            let Some(sub) = submissions.iter().find(|s| s.student_id == student.id) else {
+                continue;
+            };
+            let converted = match converts.iter().find(|r| r.student_id == student.id) {
+                None => StageState::Pending,
+                Some(r) => match &r.outcome {
+                    Ok(v) => StageState::Done {
+                        warnings: serde_json::from_value::<ConvertRecord>(v.clone())
+                            .map_or_else(|_| Vec::new(), |c| c.warnings),
+                    },
+                    Err(e) => StageState::Failed { error: e.clone() },
+                },
+            };
+            let grade_state = match grade_results.iter().find(|r| r.student_id == student.id) {
+                None => StageState::Pending,
+                Some(r) => match &r.outcome {
+                    Ok(_) => StageState::Done {
+                        warnings: Vec::new(),
+                    },
+                    Err(e) => StageState::Failed { error: e.clone() },
+                },
+            };
+            let (mut total, mut max_score) = (None, None);
+            if let (Some(rubric), Some((_, record))) = (
+                &rubric,
+                grade_records.iter().find(|(id, _)| *id == student.id),
+            ) && let Ok(scored) = tata_pipeline::score_student(
+                store,
+                rubric,
+                assignment.id,
+                student.id,
+                &record.response,
+            )? {
+                total = Some(scored.report.total);
+                max_score = Some(scored.report.max);
+            }
+            students.push(StudentStatus {
+                student_id: student.id,
+                name: student.display_name().to_owned(),
+                submitted: sub.submitted_at.is_some(),
+                late: sub.late,
+                missing: sub.missing,
+                converted,
+                graded: grade_state,
+                score: total,
+                max_score,
+                edited: store
+                    .overrides(assignment.id, student.id)?
+                    .into_iter()
+                    .map(edit_info)
+                    .collect(),
+            });
+        }
+        students.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(AssignmentStatus {
+            key,
+            name: assignment.name.clone(),
+            grading,
+            running_in: store
+                .run_lock(assignment.id)?
+                .map(|l| l.source.as_str().to_owned()),
+            students,
+        })
+    }
+
+    pub fn submission(&self, key: AssignmentKey, student_id: u64) -> Result<SubmissionView> {
+        let assignment = self.assignment(key)?;
+        let markdown_path = assignment.processed_dir().join(format!("{student_id}.md"));
+        let markdown = std::fs::read_to_string(&markdown_path).map_err(|_| {
+            ServiceError::NotFound(format!(
+                "student {student_id} has no converted submission; run convert first"
+            ))
+        })?;
+        let list = |dir: &Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .filter_map(std::result::Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        Ok(SubmissionView {
+            student_id,
+            name: self.student_name(assignment.course_id, student_id),
+            markdown,
+            files: list(&assignment.raw_dir().join(student_id.to_string())),
+            images: list(&assignment.screenshots_dir().join(student_id.to_string())),
+        })
+    }
+
+    fn student_name(&self, course_id: u64, student_id: u64) -> String {
+        self.pipeline
+            .store
+            .students(course_id)
+            .ok()
+            .and_then(|all| all.into_iter().find(|s| s.id == student_id))
+            .map_or_else(|| student_id.to_string(), |s| s.display_name().to_owned())
+    }
+
+    pub fn grade(&self, key: AssignmentKey, student_id: u64) -> Result<GradeView> {
+        let assignment = self.assignment(key)?;
+        let rubric_name = self.grading_setup(key)?.rubric.ok_or_else(|| {
+            ServiceError::Invalid("no rubric is chosen for this assignment".into())
+        })?;
+        let rubric = self.workspace().rubric(&rubric_name)?;
+        let (_, record) = tata_pipeline::load_grades(&self.pipeline, assignment.id)?
+            .into_iter()
+            .find(|(id, _)| *id == student_id)
+            .ok_or_else(|| {
+                ServiceError::NotFound(format!("student {student_id} is not graded yet"))
+            })?;
+        let store = &self.pipeline.store;
+        let scored = tata_pipeline::score_student(
+            store,
+            &rubric,
+            assignment.id,
+            student_id,
+            &record.response,
+        )?
+        .map_err(|e| ServiceError::Invalid(format!("{e}; regrade this student")))?;
+        let overrides = store.overrides(assignment.id, student_id)?;
+        let criteria = rubric
+            .criteria
+            .iter()
+            .zip(&scored.report.rows)
+            .map(|(criterion, row)| {
+                let model = record.response.get(&row.slug);
+                CriterionGrade {
+                    criterion: row.slug.clone(),
+                    name: criterion.name.clone(),
+                    description: criterion.desc.clone(),
+                    levels: criterion
+                        .rating
+                        .levels()
+                        .iter()
+                        .rev()
+                        .map(|l| l.label.to_owned())
+                        .collect(),
+                    rating: row.rating.clone(),
+                    model_rating: model.map_or_else(String::new, |g| g.rating.clone()),
+                    feedback: row.feedback.clone(),
+                    model_feedback: model.and_then(|g| g.feedback.clone()),
+                    model_reasoning: model.and_then(|g| g.chain_of_thought.clone()),
+                    points: row.points,
+                    max_points: row.max_points,
+                    edit: overrides
+                        .iter()
+                        .find(|o| o.criterion == row.slug)
+                        .cloned()
+                        .map(edit_info),
+                }
+            })
+            .collect();
+        Ok(GradeView {
+            student_id,
+            name: self.student_name(assignment.course_id, student_id),
+            total: scored.report.total,
+            max: scored.report.max,
+            criteria,
+        })
+    }
+
+    /// Changes (or with `clear`, restores) one criterion of a student's grade.
+    pub fn set_override(
+        &self,
+        key: AssignmentKey,
+        student_id: u64,
+        request: &OverrideRequest,
+    ) -> Result<GradeView> {
+        let current = self.grade(key, student_id)?;
+        let criterion = current
+            .criteria
+            .iter()
+            .find(|c| c.criterion == request.criterion)
+            .ok_or_else(|| {
+                ServiceError::Invalid(format!(
+                    "unknown criterion '{}'; expected one of: {}",
+                    request.criterion,
+                    current
+                        .criteria
+                        .iter()
+                        .map(|c| c.criterion.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+        let rating = match &request.rating {
+            Some(r) => Some(
+                criterion
+                    .levels
+                    .iter()
+                    .find(|l| l.eq_ignore_ascii_case(r.trim()))
+                    .cloned()
+                    .ok_or_else(|| {
+                        ServiceError::Invalid(format!(
+                            "'{r}' is not a rating for this criterion; use one of: {}",
+                            criterion.levels.join(", ")
+                        ))
+                    })?,
+            ),
+            None => None,
+        };
+        let (rating, feedback) = if request.clear {
+            (None, None)
+        } else {
+            // Keep the other half of an existing edit.
+            let existing = self
+                .pipeline
+                .store
+                .overrides(key.assignment_id, student_id)?
+                .into_iter()
+                .find(|o| o.criterion == request.criterion);
+            (
+                rating.or_else(|| existing.as_ref().and_then(|o| o.rating.clone())),
+                request
+                    .feedback
+                    .clone()
+                    .or_else(|| existing.and_then(|o| o.feedback)),
+            )
+        };
+        self.pipeline.store.set_override(
+            key.assignment_id,
+            student_id,
+            &GradeOverride {
+                criterion: request.criterion.clone(),
+                rating,
+                feedback,
+                source: self.pipeline.source,
+                updated_at: 0,
+            },
+        )?;
+        self.grade(key, student_id)
+    }
+
+    // ----- rubrics -----
+
+    pub fn rubric(&self, name: &str) -> Result<RubricView> {
+        let path = self.workspace().library_path(LibraryKind::Rubric, name);
+        let toml = std::fs::read_to_string(&path)
+            .map_err(|_| ServiceError::NotFound(format!("no rubric named '{name}'")))?;
+        let rubric: tata_core::rubric::Rubric = toml
+            .parse()
+            .map_err(|e: tata_core::rubric::RubricError| ServiceError::Invalid(e.to_string()))?;
+        Ok(rubric_view(name, toml, &rubric))
+    }
+
+    /// Checks rubric TOML and reports every problem (empty when valid).
+    pub fn validate_rubric(toml: &str) -> Vec<String> {
+        match toml.parse::<tata_core::rubric::Rubric>() {
+            Ok(_) => Vec::new(),
+            Err(tata_core::rubric::RubricError::Invalid(problems)) => problems,
+            Err(e) => vec![e.to_string()],
+        }
+    }
+
+    /// Saves a rubric to the library after validating it.
+    pub fn save_rubric(&self, name: &str, toml: &str) -> Result<RubricView> {
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_ ".contains(c))
+        {
+            return Err(ServiceError::Invalid(
+                "rubric names may use letters, digits, spaces, '-' and '_'".into(),
+            ));
+        }
+        let problems = Self::validate_rubric(toml);
+        if !problems.is_empty() {
+            return Err(ServiceError::Invalid(format!(
+                "rubric has problems: {}",
+                problems.join("; ")
+            )));
+        }
+        let path = self.workspace().library_path(LibraryKind::Rubric, name);
+        let mut file = TomlFile::open(&path)?;
+        file.replace_all(toml)?;
+        file.save()?;
+        self.rubric(name)
+    }
+
+    // ----- running stages -----
+
+    /// Runs stages and waits, reporting progress to `sink`.
+    pub async fn run(
+        &self,
+        key: AssignmentKey,
+        stages: &[StageName],
+        cancel: &CancellationToken,
+        sink: &Sink,
+    ) -> Result<Vec<StageSummary>> {
+        let assignment = self.assignment(key)?;
+        let stages: Vec<tata_pipeline::Stage> = if stages.is_empty() {
+            tata_pipeline::Stage::ALL.to_vec()
+        } else {
+            stages.iter().copied().map(Into::into).collect()
+        };
+        Ok(self
+            .pipeline
+            .run_stages(&stages, &assignment, cancel, sink)
+            .await?
+            .into_iter()
+            .map(|(stage, s)| summary(stage, s))
+            .collect())
+    }
+
+    /// Starts stages in the background and returns a job id to poll with
+    /// [`Service::job_status`]. Must be called inside a tokio runtime.
+    pub fn start_run(&self, key: AssignmentKey, stages: Vec<StageName>) -> Result<JobStatus> {
+        self.assignment(key)?; // fail fast on an unknown assignment
+        if let Some(lock) = self.pipeline.store.run_lock(key.assignment_id)? {
+            return Err(ServiceError::Store(tata_core::store::StoreError::Locked(
+                lock,
+            )));
+        }
+        let id = self
+            .next_job
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let cancel = CancellationToken::new();
+        let status = JobStatus {
+            job_id: id,
+            key,
+            state: JobState::Running,
+            stage: None,
+            done: 0,
+            total: 0,
+            finished_stages: Vec::new(),
+            failures: Vec::new(),
+            notices: Vec::new(),
+            error: None,
+        };
+        self.jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                id,
+                Job {
+                    status: status.clone(),
+                    cancel: cancel.clone(),
+                },
+            );
+        let jobs = Arc::clone(&self.jobs);
+        let sink: Sink = Arc::new(move |event| {
+            if let Some(job) = jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_mut(&id)
+            {
+                apply(&mut job.status, event);
+            }
+        });
+        let service = self.clone();
+        tokio::spawn(async move {
+            let result = service.run(key, &stages, &cancel, &sink).await;
+            if let Some(job) = service
+                .jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_mut(&id)
+            {
+                job.status.stage = None;
+                job.status.state = match &result {
+                    Err(e) => {
+                        job.status.error = Some(e.to_string());
+                        JobState::Failed
+                    }
+                    Ok(_) if cancel.is_cancelled() => JobState::Cancelled,
+                    Ok(_) => JobState::Finished,
+                };
+            }
+        });
+        Ok(status)
+    }
+
+    pub fn job_status(&self, job_id: u64) -> Result<JobStatus> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&job_id)
+            .map(|j| j.status.clone())
+            .ok_or_else(|| ServiceError::NotFound(format!("no job {job_id} in this session")))
+    }
+
+    pub fn jobs(&self) -> Vec<JobStatus> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .map(|j| j.status.clone())
+            .collect()
+    }
+
+    /// Asks a job to stop after the students in progress.
+    pub fn cancel_job(&self, job_id: u64) -> Result<JobStatus> {
+        if let Some(job) = self
+            .jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&job_id)
+        {
+            job.cancel.cancel();
+        }
+        self.job_status(job_id)
+    }
+}
+
+fn apply(status: &mut JobStatus, event: Event) {
+    match event {
+        Event::StageStarted { stage, total } => {
+            status.stage = Some(stage.into());
+            status.done = 0;
+            status.total = total;
+        }
+        Event::Item {
+            stage,
+            student_id,
+            status: item,
+        } => {
+            status.done += 1;
+            if let ItemStatus::Failed(error) = item {
+                status.failures.push(StudentFailure {
+                    stage: stage.into(),
+                    student_id,
+                    error,
+                });
+            }
+        }
+        Event::Notice { message, .. } => status.notices.push(message),
+        Event::StageFinished { stage, summary: s } => {
+            status.finished_stages.push(summary(stage, s));
+        }
+    }
+}
+
+fn summary(stage: tata_pipeline::Stage, s: tata_pipeline::Summary) -> StageSummary {
+    StageSummary {
+        stage: stage.into(),
+        done: s.done,
+        unchanged: s.cached,
+        skipped: s.skipped,
+        failed: s.failed,
+        cancelled: s.cancelled,
+    }
+}
+
+fn edit_info(o: GradeOverride) -> EditInfo {
+    EditInfo {
+        criterion: o.criterion,
+        source: o.source.as_str().to_owned(),
+        updated_at: o.updated_at,
+    }
+}
+
+fn rubric_view(name: &str, toml: String, rubric: &tata_core::rubric::Rubric) -> RubricView {
+    RubricView {
+        name: name.to_owned(),
+        max_points: rubric.max_points(),
+        criteria: rubric
+            .criteria
+            .iter()
+            .map(|c| RubricCriterion {
+                id: c.slug().unwrap_or_default(),
+                name: c.name.clone(),
+                description: c.desc.clone(),
+                points: c.pts,
+                scale: c.rating.to_string(),
+                grading: c.grading.to_string(),
+            })
+            .collect(),
+        toml,
+    }
+}

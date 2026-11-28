@@ -8796,6 +8796,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "tata-service"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tata-canvas",
+ "tata-convert",
+ "tata-core",
+ "tata-pipeline",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "wiremock",
+]
+
+[[package]]
 name = "tauri-winrt-notification"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

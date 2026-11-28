@@ -1,0 +1,321 @@
+//! Request and response types. Every type is plain data with a JSON schema,
+//! so the CLI can print it and the MCP server can describe it to agents.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Identifies an imported assignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct AssignmentKey {
+    /// Canvas course id.
+    pub course_id: u64,
+    /// Canvas assignment id.
+    pub assignment_id: u64,
+}
+
+impl std::str::FromStr for AssignmentKey {
+    type Err = String;
+
+    /// Parses `course/assignment`, e.g. `271218/3051819`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (c, a) = s
+            .split_once('/')
+            .ok_or_else(|| format!("expected <course id>/<assignment id>, got '{s}'"))?;
+        Ok(Self {
+            course_id: c
+                .trim()
+                .parse()
+                .map_err(|_| format!("bad course id '{c}'"))?,
+            assignment_id: a
+                .trim()
+                .parse()
+                .map_err(|_| format!("bad assignment id '{a}'"))?,
+        })
+    }
+}
+
+impl std::fmt::Display for AssignmentKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.course_id, self.assignment_id)
+    }
+}
+
+/// Overview of the workspace.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceStatus {
+    pub root: String,
+    /// Canvas address from tata.toml, if set.
+    pub canvas_url: Option<String>,
+    /// Whether a Canvas token is available (the token itself is never shown).
+    pub canvas_token_set: bool,
+    pub providers: Vec<String>,
+    pub rubrics: Vec<String>,
+    pub prompts: Vec<String>,
+    pub courses: Vec<CourseInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CourseInfo {
+    pub id: u64,
+    pub name: String,
+    pub assignments: Vec<AssignmentInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AssignmentInfo {
+    pub key: AssignmentKey,
+    pub name: String,
+}
+
+/// A course as Canvas lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CanvasCourse {
+    pub id: u64,
+    pub name: String,
+    /// True when you are a TA, teacher, or designer in it.
+    pub teaching: bool,
+}
+
+/// An assignment as Canvas lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CanvasAssignment {
+    pub id: u64,
+    pub name: String,
+    pub due_at: Option<String>,
+    pub points_possible: Option<f64>,
+    /// Already imported into this workspace.
+    pub imported: bool,
+}
+
+/// Grading configuration of an assignment, after layering.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GradingSetup {
+    pub rubric: Option<String>,
+    pub provider: Option<String>,
+    pub prompts: Vec<String>,
+    pub max_parallel: u32,
+    pub visual_evaluation: bool,
+    /// What must still be chosen before grading (e.g. "rubric").
+    pub missing: Vec<String>,
+}
+
+/// Changes to an assignment's grading settings; absent fields stay as they are.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsPatch {
+    /// Library rubric name.
+    pub rubric: Option<String>,
+    /// Library provider name.
+    pub provider: Option<String>,
+    /// Library prompt names, concatenated in order.
+    pub prompts: Option<Vec<String>>,
+    /// Submissions graded at the same time (1–64).
+    pub max_parallel: Option<u32>,
+    /// Send page images and figures to a vision model.
+    pub visual_evaluation: Option<bool>,
+}
+
+/// State of one stage for one student.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum StageState {
+    /// Never run.
+    Pending,
+    Done {
+        /// Recoverable problems, e.g. scanned PDF pages.
+        #[serde(skip_serializing_if = "Vec::is_empty", default)]
+        warnings: Vec<String>,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+/// One student's row in an assignment overview.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StudentStatus {
+    pub student_id: u64,
+    pub name: String,
+    pub submitted: bool,
+    pub late: bool,
+    pub missing: bool,
+    pub converted: StageState,
+    pub graded: StageState,
+    /// Points with overrides applied, once graded.
+    pub score: Option<f64>,
+    pub max_score: Option<f64>,
+    /// Criteria changed by hand, and through which front end.
+    pub edited: Vec<EditInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EditInfo {
+    pub criterion: String,
+    /// `gui`, `cli`, or `mcp`.
+    pub source: String,
+    /// Unix seconds.
+    pub updated_at: i64,
+}
+
+/// Everything about one assignment.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AssignmentStatus {
+    pub key: AssignmentKey,
+    pub name: String,
+    pub grading: GradingSetup,
+    /// Front end currently running this assignment, if any.
+    pub running_in: Option<String>,
+    pub students: Vec<StudentStatus>,
+}
+
+/// A converted submission.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SubmissionView {
+    pub student_id: u64,
+    pub name: String,
+    /// The submission as Markdown (what the model is shown).
+    pub markdown: String,
+    /// Original files under raw/.
+    pub files: Vec<String>,
+    /// Extracted figures and page images.
+    pub images: Vec<String>,
+}
+
+/// One criterion of a grade, with the model's verdict and any TA edit.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CriterionGrade {
+    /// Id used for overrides.
+    pub criterion: String,
+    pub name: String,
+    pub description: String,
+    /// Allowed ratings, highest first.
+    pub levels: Vec<String>,
+    /// Rating in effect (the override if any).
+    pub rating: String,
+    pub model_rating: String,
+    pub feedback: Option<String>,
+    pub model_feedback: Option<String>,
+    pub model_reasoning: Option<String>,
+    pub points: f64,
+    pub max_points: f64,
+    pub edit: Option<EditInfo>,
+}
+
+/// A student's grade in full.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GradeView {
+    pub student_id: u64,
+    pub name: String,
+    pub total: f64,
+    pub max: f64,
+    pub criteria: Vec<CriterionGrade>,
+}
+
+/// A TA correction. `rating`/`feedback` replace the model's; send
+/// `clear: true` to restore the model's verdict for this criterion.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct OverrideRequest {
+    pub criterion: String,
+    pub rating: Option<String>,
+    pub feedback: Option<String>,
+    #[serde(default)]
+    pub clear: bool,
+}
+
+/// A rubric and whether it is valid.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RubricView {
+    pub name: String,
+    /// The TOML text.
+    pub toml: String,
+    pub max_points: f64,
+    pub criteria: Vec<RubricCriterion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RubricCriterion {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub points: f64,
+    /// binary, ternary, or likert.
+    pub scale: String,
+    /// standard, strict, round up, half up, or custom.
+    pub grading: String,
+}
+
+/// Pipeline stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum StageName {
+    Fetch,
+    Convert,
+    Grade,
+    Score,
+}
+
+impl From<StageName> for tata_pipeline::Stage {
+    fn from(s: StageName) -> Self {
+        match s {
+            StageName::Fetch => Self::Fetch,
+            StageName::Convert => Self::Convert,
+            StageName::Grade => Self::Grade,
+            StageName::Score => Self::Score,
+        }
+    }
+}
+
+impl From<tata_pipeline::Stage> for StageName {
+    fn from(s: tata_pipeline::Stage) -> Self {
+        match s {
+            tata_pipeline::Stage::Fetch => Self::Fetch,
+            tata_pipeline::Stage::Convert => Self::Convert,
+            tata_pipeline::Stage::Grade => Self::Grade,
+            tata_pipeline::Stage::Score => Self::Score,
+        }
+    }
+}
+
+/// Counts for one finished stage.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+pub struct StageSummary {
+    pub stage: StageName,
+    pub done: usize,
+    pub unchanged: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    Running,
+    Finished,
+    Cancelled,
+    Failed,
+}
+
+/// Progress of a background run.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct JobStatus {
+    pub job_id: u64,
+    pub key: AssignmentKey,
+    pub state: JobState,
+    /// Stage in progress.
+    pub stage: Option<StageName>,
+    pub done: usize,
+    pub total: usize,
+    pub finished_stages: Vec<StageSummary>,
+    /// Students that failed so far, with the reason.
+    pub failures: Vec<StudentFailure>,
+    pub notices: Vec<String>,
+    /// Why the run stopped, when it failed.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StudentFailure {
+    pub stage: StageName,
+    pub student_id: u64,
+    pub error: String,
+}
