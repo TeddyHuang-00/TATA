@@ -1,0 +1,301 @@
+//! Application state shared by every view.
+//!
+//! [`AppState`] owns the opened workspace and pipeline, the course tree for
+//! the sidebar, the current selection, and one [`Job`] per assignment that is
+//! running (or last ran). Pipeline work runs on the tokio runtime; its events
+//! come back over a channel and are folded into the state on the UI thread.
+
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+
+use futures::{StreamExt, channel::mpsc};
+use gpui_kit::{App, AppContext, Context, Entity, Global};
+use serde::{Deserialize, Serialize};
+use tata_core::workspace::{Assignment, Course, Workspace};
+use tata_pipeline::{Event, ItemStatus, Pipeline, Stage, Summary};
+use tokio_util::sync::CancellationToken;
+
+use crate::secrets::KeyringSecrets;
+
+/// The tokio runtime that drives network and pipeline work.
+pub struct Runtime(pub tokio::runtime::Runtime);
+
+impl Global for Runtime {}
+
+impl Runtime {
+    pub fn handle(cx: &App) -> tokio::runtime::Handle {
+        cx.global::<Self>().0.handle().clone()
+    }
+}
+
+/// Small per-user preferences kept outside any workspace.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Preferences {
+    pub workspace: Option<PathBuf>,
+}
+
+impl Preferences {
+    fn path() -> Option<PathBuf> {
+        directories::ProjectDirs::from("edu", "TATA", "TATA")
+            .map(|d| d.config_dir().join("preferences.toml"))
+    }
+
+    pub fn load() -> Self {
+        Self::path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| toml::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(path) = Self::path() else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(text) = toml::to_string(self) {
+            let _ = std::fs::write(path, text);
+        }
+    }
+}
+
+/// A course and its imported assignments, for the sidebar.
+#[derive(Debug, Clone)]
+pub struct CourseNode {
+    pub course: Course,
+    pub assignments: Vec<Assignment>,
+}
+
+/// Live progress of one student in a running job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StudentProgress {
+    pub stage: Stage,
+    pub status: ItemStatus,
+}
+
+/// Pipeline work on one assignment.
+#[derive(Debug)]
+pub struct Job {
+    pub cancel: CancellationToken,
+    pub stage: Option<Stage>,
+    pub done: usize,
+    pub total: usize,
+    pub students: BTreeMap<u64, StudentProgress>,
+    pub summaries: Vec<(Stage, Summary)>,
+    pub notices: Vec<String>,
+    pub running: bool,
+    pub error: Option<String>,
+}
+
+impl Job {
+    fn new() -> Self {
+        Self {
+            cancel: CancellationToken::new(),
+            stage: None,
+            done: 0,
+            total: 0,
+            students: BTreeMap::new(),
+            summaries: Vec::new(),
+            notices: Vec::new(),
+            running: true,
+            error: None,
+        }
+    }
+
+    fn apply(&mut self, event: Event) {
+        match event {
+            Event::StageStarted { stage, total } => {
+                self.stage = Some(stage);
+                self.done = 0;
+                self.total = total;
+            }
+            Event::Item {
+                stage,
+                student_id,
+                status,
+            } => {
+                self.done += 1;
+                self.students
+                    .insert(student_id, StudentProgress { stage, status });
+            }
+            Event::Notice { message, .. } => self.notices.push(message),
+            Event::StageFinished { stage, summary } => self.summaries.push((stage, summary)),
+        }
+    }
+
+    /// Fraction of the current stage done, 0–1.
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            #[allow(clippy::cast_precision_loss)]
+            let f = self.done as f32 / self.total as f32;
+            f.min(1.0)
+        }
+    }
+}
+
+enum Update {
+    Event(Event),
+    Finished(Result<(), String>),
+}
+
+/// The app's model.
+pub struct AppState {
+    pub pipeline: Option<Pipeline>,
+    pub courses: Vec<CourseNode>,
+    /// `(course id, assignment id)` of the open assignment.
+    pub selected: Option<(u64, u64)>,
+    pub jobs: BTreeMap<u64, Job>,
+    /// A problem opening the workspace, shown instead of the content.
+    pub error: Option<String>,
+}
+
+impl AppState {
+    /// Opens the workspace remembered in preferences (or `~/TATA`, created
+    /// on first run).
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut state = Self {
+            pipeline: None,
+            courses: Vec::new(),
+            selected: None,
+            jobs: BTreeMap::new(),
+            error: None,
+        };
+        // TATA_WORKSPACE (shared with the CLI) wins over the remembered folder.
+        let from_env = std::env::var_os("TATA_WORKSPACE").map(PathBuf::from);
+        let prefs = Preferences::load();
+        let root = from_env.or(prefs.workspace).unwrap_or_else(|| {
+            directories::UserDirs::new()
+                .map_or_else(|| PathBuf::from("TATA"), |d| d.home_dir().join("TATA"))
+        });
+        state.open_workspace(root, cx);
+        state
+    }
+
+    /// Opens (creating if needed) a workspace and remembers it.
+    pub fn open_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let opened = Workspace::init(&root)
+            .map_err(anyhow::Error::from)
+            .and_then(|ws| Ok(Pipeline::open(ws, Arc::new(KeyringSecrets))?));
+        match opened {
+            Ok(pipeline) => {
+                if std::env::var_os("TATA_WORKSPACE").is_none() {
+                    Preferences {
+                        workspace: Some(root),
+                    }
+                    .save();
+                }
+                self.pipeline = Some(pipeline);
+                self.error = None;
+                self.reload(cx);
+            }
+            Err(e) => self.error = Some(format!("Could not open {}: {e:#}", root.display())),
+        }
+        cx.notify();
+    }
+
+    /// Re-reads courses and assignments from disk.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(pipeline) = &self.pipeline else {
+            return;
+        };
+        let ws = &pipeline.workspace;
+        let result = ws.courses().and_then(|courses| {
+            courses
+                .into_iter()
+                .map(|course| {
+                    Ok(CourseNode {
+                        assignments: ws.assignments(&course)?,
+                        course,
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        });
+        match result {
+            Ok(courses) => self.courses = courses,
+            Err(e) => self.error = Some(e.to_string()),
+        }
+        cx.notify();
+    }
+
+    pub fn selected_assignment(&self) -> Option<&Assignment> {
+        let (course_id, assignment_id) = self.selected?;
+        self.courses
+            .iter()
+            .find(|c| c.course.id == course_id)?
+            .assignments
+            .iter()
+            .find(|a| a.id == assignment_id)
+    }
+
+    pub fn select(&mut self, course_id: u64, assignment_id: u64, cx: &mut Context<Self>) {
+        self.selected = Some((course_id, assignment_id));
+        cx.notify();
+    }
+
+    pub fn is_running(&self, assignment_id: u64) -> bool {
+        self.jobs.get(&assignment_id).is_some_and(|j| j.running)
+    }
+
+    /// Starts `stages` for an assignment in the background.
+    pub fn run(&mut self, assignment: &Assignment, stages: Vec<Stage>, cx: &mut Context<Self>) {
+        let Some(pipeline) = self.pipeline.clone() else {
+            return;
+        };
+        if self.is_running(assignment.id) {
+            return;
+        }
+        let job = Job::new();
+        let cancel = job.cancel.clone();
+        self.jobs.insert(assignment.id, job);
+        cx.notify();
+
+        let (tx, mut rx) = mpsc::unbounded::<Update>();
+        let events = tx.clone();
+        let sink: tata_pipeline::Sink = Arc::new(move |e| {
+            let _ = events.unbounded_send(Update::Event(e));
+        });
+        let target = assignment.clone();
+        Runtime::handle(cx).spawn(async move {
+            let result = pipeline
+                .run_stages(&stages, &target, &cancel, &sink)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+            let _ = tx.unbounded_send(Update::Finished(result));
+        });
+
+        let id = assignment.id;
+        cx.spawn(async move |this, cx| {
+            while let Some(update) = rx.next().await {
+                let alive = this.update(cx, |state, cx| {
+                    if let Some(job) = state.jobs.get_mut(&id) {
+                        match update {
+                            Update::Event(event) => job.apply(event),
+                            Update::Finished(result) => {
+                                job.running = false;
+                                job.error = result.err();
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn cancel(&mut self, assignment_id: u64, cx: &mut Context<Self>) {
+        if let Some(job) = self.jobs.get(&assignment_id) {
+            job.cancel.cancel();
+        }
+        cx.notify();
+    }
+}
+
+/// Creates the state entity.
+pub fn init(cx: &mut App) -> Entity<AppState> {
+    cx.new(AppState::new)
+}
