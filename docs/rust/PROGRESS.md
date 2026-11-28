@@ -6,8 +6,8 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 |---|---|---|
 | 0 | Workspace scaffold, CI, GUI spike (Ely + GPUI Kit on gpui-pre 0.3.14) | ✅ done |
 | 1 | tata-core: config, rubric, aliases, scoring, SQLite store | ✅ done |
-| 2 | tata-canvas: client + fetch | next |
-| 3 | tata-convert: ipynb/html/office/pdf → md, screenshots | not started |
+| 2 | tata-canvas: client + fetch | ✅ done (publish moves to phase 7) |
+| 3 | tata-convert: ipynb/html/office/pdf → md, screenshots | next |
 | 4 | tata-llm + tata-pipeline + CLI | not started |
 | 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | not started |
 | 6 | tata-plagiarism + view | not started |
@@ -43,7 +43,17 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 - Course/assignment display names come from Canvas (stored in `course.toml`/`assignment.toml`); student aliases live in the store.
 - `grading.max_parallel` range widened to 1–64 (Python capped at 10).
 
-## Phase 2
+## Phase 2 — done
+
+`crates/tata-canvas`, 13 tests (wiremock) + `examples/canvas_smoke.rs` (read-only, verified against the real UNCC Canvas on 2026-11-28: profile, 16 courses / 5 teaching, assignment listing with pagination).
+
+- `CanvasClient`: profile, courses (+ enrollment roles), assignments, submissions (+user), streaming atomic downloads. Link-header pagination; exponential-backoff retries on 429 / 5xx / 403 with `X-Rate-Limit-Remaining: 0`; errors worded for TAs (bad URL, rejected token, no access).
+- `fetch::fetch_assignment`: replaces `canvas_fetch.fetch_assignment` + `.cache/fetch.json` + `alias.toml` seeding.
+
+### Intentional behavior changes
+- Raw layout is always `raw/<student id>/<original file name>` (Python: flat `<uid>{_LATE_i|_i}.<ext>` for single files, folders for multi-file — and ~60 lines of pruning between the two). Late/missing flags live in the store.
+- Text entry → `submission.html`, URL entry → `submission-url.txt`, instructions → `description.html` (converted in the convert stage, not at fetch time).
+- Course picker data distinguishes teaching vs. enrolled-as-student courses.
 
 ## Open risks / notes
 
