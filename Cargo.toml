@@ -9,7 +9,8 @@ rust-version = "1.98"
 license = "MIT"
 
 [workspace.dependencies]
-# Internal crates (path deps are added here once a second crate uses them)
+# Internal crates
+tata-core = { path = "crates/tata-core" }
 
 # Data
 serde = { version = "1", features = ["derive"] }
@@ -23,6 +24,7 @@ blake3 = { version = "1.8", features = ["mmap"] }
 # Async / HTTP
 futures = "0.3"
 reqwest = { version = "0.13", features = ["json", "query", "stream", "gzip"] }
+tokio-util = "0.7"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "fs", "time", "sync"] }
 url = "2.5"
 
