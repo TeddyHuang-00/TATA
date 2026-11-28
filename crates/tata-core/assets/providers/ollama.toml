@@ -1,0 +1,5 @@
+# Local Ollama server — free, no API key. Start it with `ollama serve`.
+base_url = "http://localhost:11434/v1"
+model = "qwen3.8:latest"
+mode = "json_schema"
+temperature = 0.0
