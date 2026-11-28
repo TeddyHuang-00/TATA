@@ -3,7 +3,7 @@
 //! Each cell becomes Markdown the grader can read: Markdown cells verbatim,
 //! code cells as fenced blocks, outputs as fenced text. Plain-text output
 //! representations are preferred over HTML (except tables, which become
-//! Markdown tables), and `DataFrame` widgets, Colab buttons, and scripts are
+//! Markdown tables), and DataFrame widgets, Colab buttons, and scripts are
 //! dropped. Figures (plot outputs and
 //! screenshots pasted into Markdown cells) are replaced by a short marker and
 //! returned separately for visual evaluation.

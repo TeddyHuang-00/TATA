@@ -1,4 +1,4 @@
-//! Word, `PowerPoint`, and Excel files → Markdown (via `anytomd`, pure Rust).
+//! Word, PowerPoint, and Excel files → Markdown (via `anytomd`, pure Rust).
 
 use anytomd::{ConversionOptions, convert_bytes};
 

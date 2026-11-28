@@ -10,6 +10,7 @@ pub mod html;
 pub mod notebook;
 pub mod office;
 pub mod pdf;
+pub mod render;
 
 use std::path::Path;
 
