@@ -75,6 +75,18 @@ impl TomlFile {
         Ok(())
     }
 
+    /// Sets a top-level `key` (for flat files such as provider definitions),
+    /// keeping the comments around an existing value.
+    pub fn set_top(&mut self, key: &str, value: impl Into<Value>) {
+        let mut value = value.into();
+        if let Some(Item::Value(old)) = self.doc.get_mut(key) {
+            *value.decor_mut() = old.decor().clone();
+            *old = value;
+        } else {
+            self.doc.insert(key, Item::Value(value));
+        }
+    }
+
     /// Removes `section.key`; drops the section if it becomes empty and has
     /// no comments of its own. Returns whether the key existed.
     pub fn remove(&mut self, section: &str, key: &str) -> bool {
@@ -189,6 +201,18 @@ max_parallel = 4
         assert!(f.remove("scoring", "output_style"));
         assert!(!f.remove("scoring", "output_style"));
         assert_eq!(f.text(), "[grading]\nrubric = \"x\"\n");
+    }
+
+    #[test]
+    fn set_top_edits_flat_files() {
+        let (_dir, path) = file("# local\nmodel = \"a\" # note\nmode = \"json\"\n");
+        let mut f = TomlFile::open(&path).unwrap();
+        f.set_top("model", "b");
+        f.set_top("temperature", 0.0);
+        assert_eq!(
+            f.text(),
+            "# local\nmodel = \"b\" # note\nmode = \"json\"\ntemperature = 0.0\n"
+        );
     }
 
     #[test]
