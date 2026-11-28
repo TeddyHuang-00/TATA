@@ -8,6 +8,7 @@
 pub mod clean;
 pub mod html;
 pub mod notebook;
+pub mod office;
 
 use std::path::Path;
 
@@ -181,7 +182,10 @@ pub fn convert_file(path: &Path, options: Options) -> Result<Converted, ConvertE
             }],
             warnings: Vec::new(),
         },
-        Format::Docx | Format::Pptx | Format::Xlsx | Format::Pdf => {
+        Format::Docx => office::convert(&read(path)?, "docx", &stem)?,
+        Format::Pptx => office::convert(&read(path)?, "pptx", &stem)?,
+        Format::Xlsx => office::convert(&read(path)?, "xlsx", &stem)?,
+        Format::Pdf => {
             return Err(ConvertError::Unsupported(format!("{format:?}")));
         }
     };
