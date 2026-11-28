@@ -73,3 +73,16 @@ test-e2e:
         echo "test-e2e: FAILED"
         exit 1
     fi
+
+# ---- Rust rewrite (docs/rust/PLAN.md) ----
+
+[doc("Rust: format, lint, test, and dependency checks (same as CI)")]
+rs-check:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo test --workspace --locked
+    cargo deny check
+
+[doc("Rust: run the desktop app")]
+gui *ARGS:
+    cargo run -p tata-app -- {{ARGS}}
