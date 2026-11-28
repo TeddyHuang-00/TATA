@@ -206,7 +206,13 @@ impl AppState {
     pub fn open_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         let opened = Workspace::init(&root)
             .map_err(anyhow::Error::from)
-            .and_then(|ws| Ok(Pipeline::open(ws, Arc::new(KeyringSecrets))?));
+            .and_then(|ws| {
+                Ok(Pipeline::open(
+                    ws,
+                    Arc::new(KeyringSecrets),
+                    tata_core::store::Source::Gui,
+                )?)
+            });
         match opened {
             Ok(pipeline) => {
                 if std::env::var_os("TATA_WORKSPACE").is_none() {
@@ -297,6 +303,8 @@ impl AppState {
                 criterion: criterion.to_owned(),
                 rating,
                 feedback,
+                source: tata_core::store::Source::Gui,
+                updated_at: 0,
             },
         );
         if let Err(e) = result {

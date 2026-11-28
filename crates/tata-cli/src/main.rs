@@ -16,6 +16,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use tata_core::{
     edit::TomlFile,
+    store::Source,
     workspace::{Assignment, Workspace},
 };
 use tata_pipeline::{EnvSecrets, Event, ItemStatus, Pipeline, Sink, Stage};
@@ -105,7 +106,7 @@ fn open(root: &std::path::Path) -> Result<Pipeline> {
             root.display()
         )
     })?;
-    Ok(Pipeline::open(ws, Arc::new(EnvSecrets))?)
+    Ok(Pipeline::open(ws, Arc::new(EnvSecrets), Source::Cli)?)
 }
 
 fn canvas_client(ws: &Workspace) -> Result<tata_canvas::CanvasClient> {
