@@ -8,9 +8,9 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 | 1 | tata-core: config, rubric, aliases, scoring, SQLite store | ✅ done |
 | 2 | tata-canvas: client + fetch | ✅ done (publish moves to phase 7) |
 | 3 | tata-convert: ipynb/html/office/pdf → md, screenshots | ✅ done |
-| 4 | tata-llm + tata-pipeline + CLI | next |
-| 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | not started |
-| 6 | tata-plagiarism + view | not started |
+| 4 | tata-llm + tata-pipeline + CLI | ✅ done |
+| 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | ✅ core done (polish items below) |
+| 6 | tata-plagiarism + view | next |
 | 7 | exam, publish, analyze, rubric gen, library editors | not started |
 | 8 | packaging (cargo-dist), docs, remove Python | not started |
 
@@ -79,7 +79,33 @@ Findings while checking against real data:
 - A student's files become **one** Markdown document with a `## <file>` heading per file; figures are numbered across files and replaced by `*[figure N — …]*` markers.
 - pdftoppm is no longer required; LibreOffice is optional (only for docx/pptx page images).
 
+## Phase 4 — done
+
+- `crates/tata-llm` (12 tests): runtime per-rubric JSON schema (reasoning → rating enum with level guidance → feedback), struct-llm forced tool call / `json_schema` / `json` modes, jsonschema validation + up to 2 re-asks, retries with backoff (Retry-After), image shedding on context overflow, friendly errors, token usage; `local::ollama_models` detection.
+- `crates/tata-pipeline` (9 tests incl. end-to-end with a mocked model): fetch/convert/grade/score stages, input-hash caching in the store, typed events, cancellation, per-student failures, hooks (any executable), env/keyring secrets trait.
+- `crates/tata-cli` → `tata` binary: `init`, `courses`, `assignments`, `import`, `run [-s stages]`, `scores`.
+- Real run (2026-11-28, UNCC Canvas, assignment 3051819, 56 submissions): init+import+fetch+convert **1.5 s**; rerun fully cached. Grading with local Ollama qwen3.8 (27B) is slow (~7 min/student, model-bound); first 8 graded: 6 identical to the Python run, 2 one "partial" stricter (mean |Δ| 4.7/100).
+- `RUSTSEC-2026-0436` (calamine via anytomd) mitigated: Office files need a ZIP signature; panics caught per file; ignored in deny.toml until anytomd updates.
+
+### Intentional behavior changes
+- Level guidance (what "partial" means, cosmetic differences OK) is now sent to the model inside the schema; Python kept it in enum docstrings that never reached the model. Expect slightly stricter partial credit.
+- Hooks run any executable (`.py` via python3); payload keys: `student_id`, `markdown` (after_preprocess_file), `student_text`/`reference_text`/`system_prompt` (before_grade_submission), `result` (after_grade_submission). `before_preprocess_file` is not wired (files are no longer converted one at a time).
+- Grade results live in the store, not `graded/*.json`; reports in `scored/<student>.<ext>`.
+
+## Phase 5 — core done
+
+`crates/tata-app` → `tata-gui` (gpui + Ely). Screens, all checked on the real workspace:
+- **Setup** (first run, or sidebar "Setup & import"): Canvas URL + token → keyring, live "Connected as …"; default provider, Ollama auto-detect with one-click model; teaching courses → assignments → Import.
+- **Shell**: sidebar of courses (names shortened, e.g. "ITCS 5153 · Fall 2026") → assignments, running indicator.
+- **Assignment page**: Run all / Stop, per-stage buttons, rubric & model chips (amber when missing), counts, live progress, student table (on time/late/missing, converted, graded, score, inline errors).
+- **Review**: rendered submission | per-criterion cards with one-click rating override (saved to store, "edited" badge), feedback, model reasoning, Previous/Next.
+- Launch args: `tata-gui setup`, `tata-gui <course>/<assignment>[/<student>]`; `TATA_WORKSPACE` honored.
+
+Polish backlog: editing feedback text in review; keyboard shortcuts (J/K, ⌘K palette); dark-mode check; toasts on job completion; rubric/prompt editors (phase 7); app icon.
+
 ## Open risks / notes
+
+- Local 27B grading is model-bound (~7 min/submission with thinking). Consider defaulting `max_parallel` to Ollama's `OLLAMA_NUM_PARALLEL`, or suggesting a smaller/faster model in setup.
 
 - Screenshots on niri: `niri msg action screenshot-window --id <id> --path <abs>` (find id via `niri msg --json windows` + pid).
 
