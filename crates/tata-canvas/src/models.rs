@@ -1,0 +1,120 @@
+//! The subset of Canvas REST objects TATA uses.
+
+use serde::{Deserialize, Serialize};
+
+/// `GET /api/v1/users/self`
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Profile {
+    pub id: u64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Term {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Course {
+    pub id: u64,
+    /// Absent on courses the user can only partially see.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub course_code: String,
+    #[serde(default)]
+    pub term: Option<Term>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Assignment {
+    pub id: u64,
+    pub name: String,
+    /// HTML instructions shown to students.
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub due_at: Option<String>,
+    #[serde(default)]
+    pub points_possible: Option<f64>,
+    #[serde(default)]
+    pub submission_types: Vec<String>,
+    #[serde(default)]
+    pub published: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct User {
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub sortable_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: u64,
+    /// Name as uploaded (may be sanitized by Canvas).
+    #[serde(default)]
+    pub filename: String,
+    #[serde(default)]
+    pub display_name: String,
+    /// Pre-signed download URL.
+    pub url: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+impl Attachment {
+    /// The best available file name.
+    pub fn name(&self) -> &str {
+        if self.display_name.is_empty() {
+            &self.filename
+        } else {
+            &self.display_name
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Submission {
+    pub user_id: u64,
+    #[serde(default)]
+    pub user: Option<User>,
+    /// Text-entry submissions.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Website-URL submissions.
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub submission_type: Option<String>,
+    #[serde(default)]
+    pub submitted_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub attempt: Option<u32>,
+    #[serde(default)]
+    pub late: bool,
+    #[serde(default)]
+    pub missing: bool,
+    #[serde(default)]
+    pub workflow_state: String,
+    #[serde(default)]
+    pub score: Option<f64>,
+}
+
+impl Submission {
+    /// Whether the student handed in anything.
+    pub fn has_content(&self) -> bool {
+        self.body.as_deref().is_some_and(|b| !b.trim().is_empty())
+            || self.url.as_deref().is_some_and(|u| !u.trim().is_empty())
+            || !self.attachments.is_empty()
+    }
+}
