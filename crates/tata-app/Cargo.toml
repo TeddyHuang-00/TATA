@@ -17,6 +17,7 @@ tata-core.workspace = true
 tata-pipeline.workspace = true
 gpui-kit.workspace = true
 ely-core.workspace = true
+ely-documents.workspace = true
 anyhow.workspace = true
 directories = "6"
 futures.workspace = true

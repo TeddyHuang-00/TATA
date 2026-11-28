@@ -145,8 +145,12 @@ pub struct AppState {
     /// `(course id, assignment id)` of the open assignment.
     pub selected: Option<(u64, u64)>,
     pub jobs: BTreeMap<u64, Job>,
+    /// Student whose grade is open for review, if any.
+    pub reviewing: Option<u64>,
     /// A problem opening the workspace, shown instead of the content.
     pub error: Option<String>,
+    /// Bumped whenever grades change outside a job (TA overrides).
+    pub revision: u64,
 }
 
 impl AppState {
@@ -158,7 +162,9 @@ impl AppState {
             courses: Vec::new(),
             selected: None,
             jobs: BTreeMap::new(),
+            reviewing: None,
             error: None,
+            revision: 0,
         };
         // TATA_WORKSPACE (shared with the CLI) wins over the remembered folder.
         let from_env = std::env::var_os("TATA_WORKSPACE").map(PathBuf::from);
@@ -229,6 +235,48 @@ impl AppState {
 
     pub fn select(&mut self, course_id: u64, assignment_id: u64, cx: &mut Context<Self>) {
         self.selected = Some((course_id, assignment_id));
+        self.reviewing = None;
+        cx.notify();
+    }
+
+    /// Opens (or, with `None`, closes) a student's grade for review.
+    pub fn review(&mut self, student_id: Option<u64>, cx: &mut Context<Self>) {
+        self.reviewing = student_id;
+        cx.notify();
+    }
+
+    /// Sets the TA's rating for one criterion (`None` restores the model's),
+    /// keeping any feedback edit.
+    pub fn set_rating(
+        &mut self,
+        student_id: u64,
+        criterion: &str,
+        rating: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(pipeline), Some(assignment)) = (&self.pipeline, self.selected_assignment())
+        else {
+            return;
+        };
+        let store = &pipeline.store;
+        let feedback = store
+            .overrides(assignment.id, student_id)
+            .ok()
+            .and_then(|all| all.into_iter().find(|o| o.criterion == criterion))
+            .and_then(|o| o.feedback);
+        let result = store.set_override(
+            assignment.id,
+            student_id,
+            &tata_core::store::GradeOverride {
+                criterion: criterion.to_owned(),
+                rating,
+                feedback,
+            },
+        );
+        if let Err(e) = result {
+            self.error = Some(e.to_string());
+        }
+        self.revision += 1;
         cx.notify();
     }
 
