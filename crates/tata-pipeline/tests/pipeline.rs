@@ -266,3 +266,17 @@ async fn cancelled_runs_do_no_work() {
     assert!(summary.cancelled);
     assert_eq!(summary.done, 0);
 }
+
+/// The desktop app spawns stage runs on a multi-threaded runtime, which
+/// needs the future to be `Send` (a borrowed stream once broke this).
+#[test]
+fn stage_futures_are_send() {
+    fn assert_send<T: Send>(_: &T) {}
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let f = runtime.block_on(fixture());
+    let cancel = CancellationToken::new();
+    let run = f
+        .pipeline
+        .run_stages(&Stage::ALL, &f.assignment, &cancel, &f.sink);
+    assert_send(&run);
+}
