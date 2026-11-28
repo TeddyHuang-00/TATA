@@ -6,7 +6,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use tata_core::{
     provider::Provider,
-    store::GradeOverride,
+    store::{GradeOverride, Source},
     workspace::{Assignment, LibraryKind, Workspace},
 };
 use tata_pipeline::{Event, ItemStatus, Pipeline, Secrets, Sink, Stage, Summary};
@@ -103,7 +103,7 @@ async fn fixture() -> Fixture {
         std::fs::write(raw.join("lab.py"), text).unwrap();
     }
 
-    let pipeline = Pipeline::open(ws, Arc::new(NoSecrets)).unwrap();
+    let pipeline = Pipeline::open(ws, Arc::new(NoSecrets), Source::Cli).unwrap();
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink: Sink = {
         let events = Arc::clone(&events);
@@ -223,6 +223,8 @@ async fn prompt_edits_regrade_and_overrides_rescore() {
                 criterion: "q1".into(),
                 rating: Some("correct".into()),
                 feedback: Some("Accepted on review.".into()),
+                source: Source::Mcp,
+                updated_at: 0,
             },
         )
         .unwrap();
@@ -254,6 +256,31 @@ async fn grading_without_a_rubric_explains_what_is_missing() {
 }
 
 #[tokio::test]
+async fn a_second_front_end_cannot_run_the_same_assignment() {
+    let f = fixture().await;
+    // Another process (pid 1) holds the lock, as the app would while grading.
+    f.pipeline.store.lock_run(2, Source::Gui, 1).unwrap();
+    let err = f
+        .pipeline
+        .run(
+            Stage::Convert,
+            &f.assignment,
+            &CancellationToken::new(),
+            &f.sink,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("app is already running"), "{err}");
+    f.pipeline.store.unlock_run(2, 1).unwrap();
+    f.run(&[Stage::Convert]).await;
+    assert_eq!(
+        f.pipeline.store.run_lock(2).unwrap(),
+        None,
+        "released after the run"
+    );
+}
+
+#[tokio::test]
 async fn cancelled_runs_do_no_work() {
     let f = fixture().await;
     let cancel = CancellationToken::new();
@@ -272,7 +299,9 @@ async fn cancelled_runs_do_no_work() {
 #[test]
 fn stage_futures_are_send() {
     fn assert_send<T: Send>(_: &T) {}
-    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
     let f = runtime.block_on(fixture());
     let cancel = CancellationToken::new();
     let run = f

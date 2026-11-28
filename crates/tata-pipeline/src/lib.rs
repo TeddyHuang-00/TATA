@@ -24,7 +24,7 @@ use std::{
 use tata_core::{
     hash::FileDigests,
     provider::Provider,
-    store::{Store, StoreError},
+    store::{Source, Store, StoreError},
     workspace::{Assignment, Workspace, WorkspaceError},
 };
 use tokio_util::sync::CancellationToken;
@@ -187,22 +187,76 @@ pub struct Pipeline {
     pub store: Arc<Store>,
     pub digests: Arc<FileDigests>,
     pub secrets: Arc<dyn Secrets>,
+    /// Front end this pipeline acts for; recorded on changes and run locks.
+    pub source: Source,
+}
+
+/// Releases an assignment's run lock when dropped, even after an error.
+struct LockGuard {
+    store: Arc<Store>,
+    assignment_id: u64,
+    heartbeat: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        self.heartbeat.abort();
+        let _ = self
+            .store
+            .unlock_run(self.assignment_id, std::process::id());
+    }
 }
 
 impl Pipeline {
-    /// Opens the workspace's state database.
-    pub fn open(workspace: Workspace, secrets: Arc<dyn Secrets>) -> Result<Self, PipelineError> {
+    /// Opens the workspace's state database for the front end `source`.
+    pub fn open(
+        workspace: Workspace,
+        secrets: Arc<dyn Secrets>,
+        source: Source,
+    ) -> Result<Self, PipelineError> {
         let store = Store::open(&workspace.state_dir().join("state.db"))?;
         Ok(Self {
             workspace,
             store: Arc::new(store),
             digests: Arc::new(FileDigests::new()),
             secrets,
+            source,
+        })
+    }
+
+    /// Takes the assignment's run lock for this process (refused while
+    /// another front end runs it) and keeps it alive until the guard drops.
+    fn lock(&self, assignment_id: u64) -> Result<LockGuard, PipelineError> {
+        let pid = std::process::id();
+        self.store.lock_run(assignment_id, self.source, pid)?;
+        let store = Arc::clone(&self.store);
+        let heartbeat = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(20));
+            loop {
+                tick.tick().await;
+                let _ = store.heartbeat_run(assignment_id, pid);
+            }
+        });
+        Ok(LockGuard {
+            store: Arc::clone(&self.store),
+            assignment_id,
+            heartbeat,
         })
     }
 
     /// Runs one stage for an assignment.
     pub async fn run(
+        &self,
+        stage: Stage,
+        assignment: &Assignment,
+        cancel: &CancellationToken,
+        sink: &Sink,
+    ) -> Result<Summary, PipelineError> {
+        let _lock = self.lock(assignment.id)?;
+        self.run_unlocked(stage, assignment, cancel, sink).await
+    }
+
+    async fn run_unlocked(
         &self,
         stage: Stage,
         assignment: &Assignment,
@@ -225,9 +279,10 @@ impl Pipeline {
         cancel: &CancellationToken,
         sink: &Sink,
     ) -> Result<Vec<(Stage, Summary)>, PipelineError> {
+        let _lock = self.lock(assignment.id)?;
         let mut out = Vec::new();
         for &stage in stages {
-            let summary = self.run(stage, assignment, cancel, sink).await?;
+            let summary = self.run_unlocked(stage, assignment, cancel, sink).await?;
             out.push((stage, summary));
             if summary.cancelled {
                 break;
