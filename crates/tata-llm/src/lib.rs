@@ -7,6 +7,7 @@
 //! when it does not fit.
 
 mod grader;
+pub mod local;
 pub mod schema;
 
 pub use grader::{GradeError, GradeInput, GradeOutput, Grader, ImageInput, MAX_IMAGES, Usage};
