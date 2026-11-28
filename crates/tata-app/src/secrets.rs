@@ -24,7 +24,6 @@ fn provider_user(provider: &Provider) -> String {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KeyringSecrets;
 
-#[expect(dead_code, reason = "used by the onboarding and provider screens")]
 impl KeyringSecrets {
     pub fn set_canvas_token(token: &str) -> anyhow::Result<()> {
         store(CANVAS, token)
@@ -36,7 +35,6 @@ impl KeyringSecrets {
 }
 
 /// Saves (or, for an empty value, deletes) a secret.
-#[expect(dead_code, reason = "used by the onboarding and provider screens")]
 fn store(user: &str, value: &str) -> anyhow::Result<()> {
     let entry = keyring::Entry::new(SERVICE, user)?;
     if value.trim().is_empty() {

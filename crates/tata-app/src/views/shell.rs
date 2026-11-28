@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use crate::{
     state::{AppState, CourseNode},
-    views::{assignment::AssignmentView, review::ReviewView},
+    views::{assignment::AssignmentView, review::ReviewView, setup::SetupView},
 };
 
 pub struct Shell {
@@ -23,6 +23,8 @@ pub struct Shell {
     state: Entity<AppState>,
     assignment: Entity<AssignmentView>,
     review: Entity<ReviewView>,
+    /// Created on first open (it needs the window for its text fields).
+    setup: Option<Entity<SetupView>>,
 }
 
 impl Shell {
@@ -35,6 +37,7 @@ impl Shell {
             state,
             assignment,
             review,
+            setup: None,
         }
     }
 
@@ -44,7 +47,11 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.state.read(cx).show_setup && self.setup.is_none() {
+            let state = self.state.clone();
+            self.setup = Some(cx.new(|cx| SetupView::new(state, window, cx)));
+        }
         let colors = &cx.theme().colors;
         let state = self.state.read(cx);
         let content = if let Some(error) = &state.error {
@@ -62,6 +69,8 @@ impl Render for Shell {
                     .body(error.clone()),
                 )
                 .into_any_element()
+        } else if let Some(setup) = self.setup.clone().filter(|_| state.show_setup) {
+            setup.into_any_element()
         } else if state.selected.is_some() && state.reviewing.is_some() {
             self.review.clone().into_any_element()
         } else if state.selected.is_some() {
@@ -137,7 +146,16 @@ fn sidebar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
     if s.courses.is_empty() && s.error.is_none() {
         column = column.child(div().px_2().child(Caption::new("No courses yet.")));
     }
-    column
+    let open = state.clone();
+    column.child(
+        div().mt_auto().child(
+            ely_core::buttons::Button::new("open-setup", "Setup & import")
+                .icon(IconName::Settings)
+                .variant(ely_core::buttons::ButtonVariant::Ghost)
+                .full_width()
+                .on_click(move |_, _, cx| open.update(cx, |s, cx| s.open_setup(true, cx))),
+        ),
+    )
 }
 
 fn course_section(

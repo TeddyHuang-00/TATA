@@ -41,6 +41,9 @@ fn main() {
             }
             ely_documents::bind_keys(cx);
             let state = state::init(cx);
+            if std::env::args().nth(1).as_deref() == Some("setup") {
+                state.update(cx, |s, cx| s.open_setup(true, cx));
+            }
             // `tata-gui <course>/<assignment>[/<student>]` opens that page.
             let target: Vec<u64> = std::env::args().nth(1).map_or_else(Vec::new, |arg| {
                 arg.split('/').filter_map(|p| p.parse().ok()).collect()
