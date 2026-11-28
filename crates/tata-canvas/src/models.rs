@@ -24,6 +24,28 @@ pub struct Course {
     pub course_code: String,
     #[serde(default)]
     pub term: Option<Term>,
+    /// The current user's roles in this course.
+    #[serde(default)]
+    pub enrollments: Vec<Enrollment>,
+}
+
+impl Course {
+    /// Whether the user grades in this course (TA, teacher, or designer).
+    pub fn is_teaching(&self) -> bool {
+        self.enrollments.iter().any(|e| {
+            matches!(
+                e.kind.as_str(),
+                "ta" | "teacher" | "designer" | "TaEnrollment" | "TeacherEnrollment"
+            )
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Enrollment {
+    /// `ta`, `teacher`, `student`, `observer`, or `designer`.
+    #[serde(rename = "type", default)]
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -116,5 +138,24 @@ impl Submission {
         self.body.as_deref().is_some_and(|b| !b.trim().is_empty())
             || self.url.as_deref().is_some_and(|u| !u.trim().is_empty())
             || !self.attachments.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn teaching_roles() {
+        let course: Course = serde_json::from_value(serde_json::json!({
+            "id": 1, "enrollments": [{"type": "student"}, {"type": "ta"}]
+        }))
+        .unwrap();
+        assert!(course.is_teaching());
+        let student: Course = serde_json::from_value(serde_json::json!({
+            "id": 2, "enrollments": [{"type": "student"}]
+        }))
+        .unwrap();
+        assert!(!student.is_teaching());
     }
 }

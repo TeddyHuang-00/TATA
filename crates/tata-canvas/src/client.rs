@@ -107,7 +107,8 @@ impl CanvasClient {
         self.get_one("users/self", &[]).await
     }
 
-    /// Courses the user is actively enrolled in (as TA, teacher, or student).
+    /// Courses the user is actively enrolled in, in any role; see
+    /// [`Course::is_teaching`](crate::models::Course::is_teaching).
     pub async fn courses(&self) -> Result<Vec<Course>, CanvasError> {
         self.get_all(
             "courses",
