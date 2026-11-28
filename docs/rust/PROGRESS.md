@@ -10,8 +10,8 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 | 3 | tata-convert: ipynb/html/office/pdf → md, screenshots | ✅ done |
 | 4 | tata-llm + tata-pipeline + CLI | ✅ done |
 | 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | ✅ core done (polish items below) |
-| 5.5 | tata-service + CLI `--json` + `tata mcp` (local stdio), change sources | next |
-| 6 | tata-plagiarism + view | not started |
+| 5.5 | tata-service + CLI `--json` + `tata mcp` (local stdio), change sources | ✅ done |
+| 6 | tata-plagiarism + view | next |
 | 7 | exam, publish, analyze, rubric gen, library editors | not started |
 | 8 | packaging (cargo-dist), docs, remove Python | not started |
 
@@ -103,6 +103,16 @@ Findings while checking against real data:
 - Launch args: `tata-gui setup`, `tata-gui <course>/<assignment>[/<student>]`; `TATA_WORKSPACE` honored.
 
 Polish backlog: editing feedback text in review; keyboard shortcuts (J/K, ⌘K palette); dark-mode check; toasts on job completion; rubric/prompt editors (phase 7); app icon.
+
+## Phase 5.5 — done
+
+Usage guide: [AGENTS.md](AGENTS.md).
+
+- `crates/tata-service` (3 integration tests): typed operations with serde + schemars types; background jobs with ids; overrides record source.
+- Store migration 2: `grade_overrides.source` (gui/cli/mcp) + timestamp; `run_locks` with 20 s heartbeat / 90 s staleness; `data_version` for cross-process change detection.
+- `tata` CLI rebuilt on the service: `--json` everywhere; new `status`, `setup`, `submission`, `grade`, `override`, `rubric show|validate|save`; exit codes 0/1/2/3.
+- `tata mcp`: 17 tools (rmcp 3.12, stdio, no chrono), read-only/destructive/idempotent/open-world annotations, workflow instructions. Checked with a JSON-RPC client on the real workspace; `crates/tata-cli/tests/mcp.rs` covers it in CI.
+- App: overrides and review data via the service, "edited via MCP/CLI/app" badges, live refresh from other processes (verified with a CLI override while the review was open), "Running in MCP/CLI" when another front end holds the lock.
 
 ## Open risks / notes
 
