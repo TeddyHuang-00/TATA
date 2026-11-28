@@ -1,25 +1,29 @@
-//! `tata` — the command-line face of the grading pipeline.
+//! `tata` — the command-line face of TATA, for people and agents.
 //!
-//! Everything the desktop app does is available here for scripting. Secrets
-//! come from the environment (or a `.env` file in the workspace):
+//! Every command goes through `tata-service`. With `--json` the command
+//! prints the service's response as JSON, so scripts and agents can rely on
+//! its shape.
+//!
+//! Secrets come from the environment (or a `.env` file in the workspace):
 //! `CANVAS_ACCESS_TOKEN`, and provider keys via `${VAR}` placeholders or
 //! `TATA_<PROVIDER>_API_KEY`.
+//!
+//! Exit codes: 0 success, 1 error, 2 usage error, 3 some students failed.
 
 use std::{
     collections::HashMap,
     path::PathBuf,
+    process::ExitCode,
     sync::{Arc, Mutex},
 };
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
-use tata_core::{
-    edit::TomlFile,
-    store::Source,
-    workspace::{Assignment, Workspace},
-};
-use tata_pipeline::{EnvSecrets, Event, ItemStatus, Pipeline, Sink, Stage};
+use serde::Serialize;
+use tata_core::{edit::TomlFile, store::Source, workspace::Workspace};
+use tata_pipeline::{EnvSecrets, Event, ItemStatus, Sink};
+use tata_service::{AssignmentKey, OverrideRequest, Service, SettingsPatch, StageName, StageState};
 use tokio_util::sync::CancellationToken;
 
 // Doc comments here are `--help` text, not rustdoc.
@@ -31,6 +35,9 @@ struct Cli {
     /// is a workspace, else ~/TATA).
     #[arg(long, short = 'w', global = true, env = "TATA_WORKSPACE")]
     workspace: Option<PathBuf>,
+    /// Print machine-readable JSON instead of text.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -44,28 +51,78 @@ enum Command {
         #[arg(long)]
         canvas: Option<String>,
     },
-    /// List the Canvas courses you teach (with --all, every active course).
+    /// Show the workspace, or one assignment's students and grading state.
+    Status {
+        /// <course id>/<assignment id>
+        target: Option<AssignmentKey>,
+    },
+    /// List your Canvas courses (teaching ones; --all for every course).
     Courses {
         #[arg(long)]
         all: bool,
     },
     /// List a course's Canvas assignments.
     Assignments { course: u64 },
-    /// Add a Canvas course and some of its assignments to the workspace.
+    /// Import Canvas assignments, given as <course id>/<assignment id>.
     Import {
-        course: u64,
-        /// Assignment ids to import (none: only the course).
-        assignments: Vec<u64>,
+        #[arg(required = true)]
+        targets: Vec<AssignmentKey>,
     },
-    /// Run pipeline stages for an assignment (default: all of them).
+    /// Show or change an assignment's rubric, model, prompts, and options.
+    Setup {
+        target: AssignmentKey,
+        #[arg(long)]
+        rubric: Option<String>,
+        #[arg(long)]
+        provider: Option<String>,
+        /// Prompt names, comma separated, in order.
+        #[arg(long, value_delimiter = ',')]
+        prompts: Option<Vec<String>>,
+        #[arg(long)]
+        max_parallel: Option<u32>,
+        #[arg(long)]
+        visual: Option<bool>,
+    },
+    /// Run pipeline stages (default: fetch, convert, grade, score).
     Run {
-        /// <course id>/<assignment id>, e.g. 271218/3049812
-        target: String,
+        target: AssignmentKey,
         #[arg(long, short, value_delimiter = ',')]
         stages: Vec<StageArg>,
     },
-    /// Show each student's latest score for an assignment.
-    Scores { target: String },
+    /// Print a student's converted submission.
+    Submission { target: AssignmentKey, student: u64 },
+    /// Show a student's grade, criterion by criterion.
+    Grade { target: AssignmentKey, student: u64 },
+    /// Change one criterion of a student's grade (or --clear to restore the model's).
+    Override {
+        target: AssignmentKey,
+        student: u64,
+        /// Criterion id, as shown by `tata grade`.
+        criterion: String,
+        #[arg(long)]
+        rating: Option<String>,
+        #[arg(long)]
+        feedback: Option<String>,
+        #[arg(long, conflicts_with_all = ["rating", "feedback"])]
+        clear: bool,
+    },
+    /// Each student's score for an assignment.
+    Scores { target: AssignmentKey },
+    /// Inspect, check, or save library rubrics.
+    Rubric {
+        #[command(subcommand)]
+        action: RubricAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum RubricAction {
+    /// Print a rubric.
+    Show { name: String },
+    /// Check a rubric file and list every problem.
+    Validate { file: PathBuf },
+    /// Validate a rubric file and save it to the library under NAME.
+    Save { name: String, file: PathBuf },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -76,7 +133,7 @@ enum StageArg {
     Score,
 }
 
-impl From<StageArg> for Stage {
+impl From<StageArg> for StageName {
     fn from(s: StageArg) -> Self {
         match s {
             StageArg::Fetch => Self::Fetch,
@@ -98,54 +155,29 @@ fn workspace_root(cli: Option<PathBuf>) -> PathBuf {
     directories::UserDirs::new().map_or(cwd, |d| d.home_dir().join("TATA"))
 }
 
-fn open(root: &std::path::Path) -> Result<Pipeline> {
+/// Opens the workspace for `source`.
+fn open(root: &std::path::Path, source: Source) -> Result<Service> {
     let _ = dotenvy::from_path(root.join(".env"));
-    let ws = Workspace::open(root).with_context(|| {
-        format!(
+    if !root.join("tata.toml").is_file() {
+        anyhow::bail!(
             "run `tata init` first (or pass --workspace); looked in {}",
             root.display()
-        )
-    })?;
-    Ok(Pipeline::open(ws, Arc::new(EnvSecrets), Source::Cli)?)
+        );
+    }
+    Ok(Service::open(root, Arc::new(EnvSecrets), source)?)
 }
 
-fn canvas_client(ws: &Workspace) -> Result<tata_canvas::CanvasClient> {
-    let base = ws
-        .canvas()?
-        .base_url
-        .context("set [canvas] base_url in tata.toml (or `tata init --canvas <url>`)")?;
-    let token = std::env::var("CANVAS_ACCESS_TOKEN")
-        .context("set CANVAS_ACCESS_TOKEN (environment or the workspace .env file)")?;
-    Ok(tata_canvas::CanvasClient::new(&base, &token)?)
+/// Prints `value` as JSON, or as text via `human`.
+fn emit<T: Serialize>(json: bool, value: &T, human: impl FnOnce(&T)) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(value)?);
+    } else {
+        human(value);
+    }
+    Ok(())
 }
 
-fn find_assignment(ws: &Workspace, target: &str) -> Result<Assignment> {
-    let (course, assignment) = target
-        .split_once('/')
-        .context("expected <course id>/<assignment id>, e.g. 271218/3049812")?;
-    let course = ws.course(
-        course
-            .trim()
-            .parse()
-            .context("course id must be a number")?,
-    )?;
-    let id: u64 = assignment
-        .trim()
-        .parse()
-        .context("assignment id must be a number")?;
-    ws.assignments(&course)?
-        .into_iter()
-        .find(|a| a.id == id)
-        .with_context(|| {
-            format!(
-                "assignment {id} is not imported; run `tata import {} {id}`",
-                course.id
-            )
-        })
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
@@ -153,8 +185,94 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let cli = Cli::parse();
-    let root = workspace_root(cli.workspace);
+    let json = cli.json;
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(dispatch(cli)) {
+        Ok(code) => code,
+        Err(err) => {
+            if json {
+                println!("{}", serde_json::json!({"error": format!("{err:#}")}));
+            } else {
+                eprintln!("error: {err:#}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
 
+fn print_assignment(s: &tata_service::AssignmentStatus) {
+    println!("{} ({})", s.name, s.key);
+    let g = &s.grading;
+    println!(
+        "rubric {} · model {} · prompts {}",
+        g.rubric.as_deref().unwrap_or("—"),
+        g.provider.as_deref().unwrap_or("—"),
+        g.prompts.join("+")
+    );
+    if let Some(who) = &s.running_in {
+        println!("running now in: {who}");
+    }
+    let mark = |x: &StageState| match x {
+        StageState::Pending => "·",
+        StageState::Done { .. } => "✓",
+        StageState::Failed { .. } => "✗",
+    };
+    for st in &s.students {
+        println!(
+            "{:>9}  {:<30} {}  convert {}  grade {}  {}{}",
+            st.student_id,
+            st.name,
+            if !st.submitted {
+                "missing"
+            } else if st.late {
+                "late   "
+            } else {
+                "on time"
+            },
+            mark(&st.converted),
+            mark(&st.graded),
+            st.score
+                .map_or_else(|| "—".to_owned(), |v| format!("{v:.1}")),
+            if st.edited.is_empty() {
+                ""
+            } else {
+                " (edited)"
+            }
+        );
+    }
+}
+
+fn print_grade(g: &tata_service::GradeView) {
+    println!("{} — {:.1} / {:.1}", g.name, g.total, g.max);
+    for c in &g.criteria {
+        let edit = c
+            .edit
+            .as_ref()
+            .map_or_else(String::new, |e| format!("  (edited via {})", e.source));
+        println!(
+            "\n[{}] {}  {:.1}/{}  {}{edit}",
+            c.criterion,
+            c.name,
+            c.points,
+            tata_core::rubric::fmt_pts(c.max_points),
+            c.rating
+        );
+        if let Some(f) = &c.feedback {
+            println!("  feedback: {f}");
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines, reason = "one flat arm per subcommand")]
+async fn dispatch(cli: Cli) -> Result<ExitCode> {
+    let root = workspace_root(cli.workspace);
+    let json = cli.json;
     match cli.command {
         Command::Init { canvas } => {
             let ws = Workspace::init(&root)?;
@@ -163,66 +281,228 @@ async fn main() -> Result<()> {
                 file.set("canvas", "base_url", url.trim())?;
                 file.save()?;
             }
-            println!("Workspace ready at {}", ws.root().display());
+            let root = ws.root().display().to_string();
+            emit(json, &serde_json::json!({ "workspace": root }), |_| {
+                println!("Workspace ready at {root}");
+            })?;
+        }
+        Command::Status { target: None } => {
+            let status = open(&root, Source::Cli)?.workspace_status()?;
+            emit(json, &status, |s| {
+                println!("Workspace {}", s.root);
+                println!(
+                    "Canvas: {} (token {})",
+                    s.canvas_url.as_deref().unwrap_or("not set"),
+                    if s.canvas_token_set { "set" } else { "missing" }
+                );
+                for course in &s.courses {
+                    println!("{:>8}  {}", course.id, course.name);
+                    for a in &course.assignments {
+                        println!("          {}  {}", a.key, a.name);
+                    }
+                }
+            })?;
+        }
+        Command::Status {
+            target: Some(target),
+        } => {
+            let status = open(&root, Source::Cli)?.assignment_status(target)?;
+            emit(json, &status, print_assignment)?;
         }
         Command::Courses { all } => {
-            let pipeline = open(&root)?;
-            let client = canvas_client(&pipeline.workspace)?;
-            for course in client.courses().await? {
-                if all || course.is_teaching() {
-                    println!("{:>8}  {}", course.id, course.name);
+            let courses = open(&root, Source::Cli)?.canvas_courses(all).await?;
+            emit(json, &courses, |list| {
+                for c in list {
+                    let note = if c.teaching { "" } else { "  (student)" };
+                    println!("{:>8}  {}{note}", c.id, c.name);
                 }
-            }
+            })?;
         }
         Command::Assignments { course } => {
-            let pipeline = open(&root)?;
-            let client = canvas_client(&pipeline.workspace)?;
-            for a in client.assignments(course).await? {
-                let due = a.due_at.as_deref().unwrap_or("no due date");
-                println!("{:>8}  {}  ({due})", a.id, a.name);
-            }
+            let list = open(&root, Source::Cli)?.canvas_assignments(course).await?;
+            emit(json, &list, |list| {
+                for a in list {
+                    println!(
+                        "{:>8}  {}  ({}){}",
+                        a.id,
+                        a.name,
+                        a.due_at.as_deref().unwrap_or("no due date"),
+                        if a.imported { "  [imported]" } else { "" }
+                    );
+                }
+            })?;
         }
-        Command::Import {
-            course,
-            assignments,
-        } => {
-            let pipeline = open(&root)?;
-            let client = canvas_client(&pipeline.workspace)?;
-            let canvas_course = client
-                .courses()
-                .await?
-                .into_iter()
-                .find(|c| c.id == course)
-                .with_context(|| format!("course {course} is not among your active courses"))?;
-            let ws = &pipeline.workspace;
-            let local = ws.add_course(course, &canvas_course.name)?;
-            println!("Course {} — {}", local.id, local.name);
-            for id in assignments {
-                let a = client.assignment(course, id).await?;
-                ws.add_assignment(&local, id, &a.name)?;
-                println!("  + {id} — {}", a.name);
+        Command::Import { targets } => {
+            let service = open(&root, Source::Cli)?;
+            let mut done = Vec::new();
+            for key in targets {
+                done.push(service.import_assignment(key).await?);
             }
+            emit(json, &done, |list| {
+                for a in list {
+                    println!("+ {}  {}", a.key, a.name);
+                }
+            })?;
+        }
+        Command::Setup {
+            target,
+            rubric,
+            provider,
+            prompts,
+            max_parallel,
+            visual,
+        } => {
+            let service = open(&root, Source::Cli)?;
+            let patch = SettingsPatch {
+                rubric,
+                provider,
+                prompts,
+                max_parallel,
+                visual_evaluation: visual,
+            };
+            let changed = patch.rubric.is_some()
+                || patch.provider.is_some()
+                || patch.prompts.is_some()
+                || patch.max_parallel.is_some()
+                || patch.visual_evaluation.is_some();
+            let setup = if changed {
+                service.set_grading_setup(target, &patch)?
+            } else {
+                service.grading_setup(target)?
+            };
+            emit(json, &setup, |g| {
+                println!("rubric:      {}", g.rubric.as_deref().unwrap_or("—"));
+                println!("model:       {}", g.provider.as_deref().unwrap_or("—"));
+                println!("prompts:     {}", g.prompts.join(", "));
+                println!("parallel:    {}", g.max_parallel);
+                println!("visual eval: {}", g.visual_evaluation);
+                if !g.missing.is_empty() {
+                    println!("still needed: {}", g.missing.join(", "));
+                }
+            })?;
         }
         Command::Run { target, stages } => {
-            let pipeline = open(&root)?;
-            let assignment = find_assignment(&pipeline.workspace, &target)?;
-            let stages: Vec<Stage> = if stages.is_empty() {
-                Stage::ALL.to_vec()
-            } else {
-                stages.into_iter().map(Into::into).collect()
+            let service = open(&root, Source::Cli)?;
+            let stages: Vec<StageName> = stages.into_iter().map(Into::into).collect();
+            let summaries = run(&service, target, &stages, json).await?;
+            let failed = summaries.iter().any(|s| s.failed > 0);
+            emit(json, &summaries, |_| {
+                if failed {
+                    eprintln!("Some students failed; run again to retry only those.");
+                }
+            })?;
+            if failed {
+                return Ok(ExitCode::from(3));
+            }
+        }
+        Command::Submission { target, student } => {
+            let view = open(&root, Source::Cli)?.submission(target, student)?;
+            emit(json, &view, |v| println!("{}", v.markdown))?;
+        }
+        Command::Grade { target, student } => {
+            let view = open(&root, Source::Cli)?.grade(target, student)?;
+            emit(json, &view, print_grade)?;
+        }
+        Command::Override {
+            target,
+            student,
+            criterion,
+            rating,
+            feedback,
+            clear,
+        } => {
+            let request = OverrideRequest {
+                criterion,
+                rating,
+                feedback,
+                clear,
             };
-            run(&pipeline, &assignment, &stages).await?;
+            let view = open(&root, Source::Cli)?.set_override(target, student, &request)?;
+            emit(json, &view, |g| {
+                println!("{} — now {:.1} / {:.1}", g.name, g.total, g.max);
+            })?;
         }
         Command::Scores { target } => {
-            let pipeline = open(&root)?;
-            let assignment = find_assignment(&pipeline.workspace, &target)?;
-            scores(&pipeline, &assignment)?;
+            let status = open(&root, Source::Cli)?.assignment_status(target)?;
+            let scored: Vec<_> = status
+                .students
+                .iter()
+                .filter(|s| s.score.is_some())
+                .collect();
+            let rows: Vec<_> = scored
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "student_id": s.student_id, "name": s.name, "score": s.score,
+                        "max": s.max_score, "edited": !s.edited.is_empty(),
+                    })
+                })
+                .collect();
+            emit(json, &rows, |_| {
+                for s in &scored {
+                    println!(
+                        "{:>6.1} / {:<6.1} {}{}",
+                        s.score.unwrap_or_default(),
+                        s.max_score.unwrap_or_default(),
+                        s.name,
+                        if s.edited.is_empty() {
+                            ""
+                        } else {
+                            "  (edited)"
+                        }
+                    );
+                }
+            })?;
         }
+        Command::Rubric { action } => return rubric(&root, json, action),
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-async fn run(pipeline: &Pipeline, assignment: &Assignment, stages: &[Stage]) -> Result<()> {
+fn rubric(root: &std::path::Path, json: bool, action: RubricAction) -> Result<ExitCode> {
+    match action {
+        RubricAction::Show { name } => {
+            let view = open(root, Source::Cli)?.rubric(&name)?;
+            emit(json, &view, |v| print!("{}", v.toml))?;
+        }
+        RubricAction::Validate { file } => {
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("cannot read {}", file.display()))?;
+            let problems = Service::validate_rubric(&text);
+            let ok = problems.is_empty();
+            let report = serde_json::json!({"valid": ok, "problems": problems});
+            emit(json, &report, |_| {
+                if ok {
+                    println!("valid");
+                }
+                for p in &problems {
+                    println!("- {p}");
+                }
+            })?;
+            if !ok {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        RubricAction::Save { name, file } => {
+            let text = std::fs::read_to_string(&file)
+                .with_context(|| format!("cannot read {}", file.display()))?;
+            let view = open(root, Source::Cli)?.save_rubric(&name, &text)?;
+            emit(json, &view, |v| {
+                println!("saved rubric '{}' ({} pts)", v.name, v.max_points);
+            })?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Runs stages with live progress: bars on a terminal, plain lines on
+/// stderr otherwise, and no progress at all with `--json`.
+async fn run(
+    service: &Service,
+    target: AssignmentKey,
+    stages: &[StageName],
+    json: bool,
+) -> Result<Vec<tata_service::StageSummary>> {
     let cancel = CancellationToken::new();
     {
         let cancel = cancel.clone();
@@ -233,9 +513,10 @@ async fn run(pipeline: &Pipeline, assignment: &Assignment, stages: &[Stage]) -> 
             }
         });
     }
-    let names: HashMap<u64, String> = pipeline
+    let names: HashMap<u64, String> = service
+        .pipeline()
         .store
-        .students(assignment.course_id)?
+        .students(target.course_id)?
         .into_iter()
         .map(|s| (s.id, s.display_name().to_owned()))
         .collect();
@@ -247,11 +528,11 @@ async fn run(pipeline: &Pipeline, assignment: &Assignment, stages: &[Stage]) -> 
     let sink: Sink = {
         let current = Arc::clone(&current);
         let bars = bars.clone();
-        // Without a terminal the bars are hidden; print plain lines instead.
         let say = {
             let bars = bars.clone();
             move |line: String| {
-                if bars.is_hidden() {
+                if json {
+                } else if bars.is_hidden() {
                     eprintln!("{line}");
                 } else {
                     let _ = bars.println(line);
@@ -263,6 +544,9 @@ async fn run(pipeline: &Pipeline, assignment: &Assignment, stages: &[Stage]) -> 
             match event {
                 Event::StageStarted { stage, total } => {
                     let b = bars.add(ProgressBar::new(total as u64));
+                    if json {
+                        b.set_draw_target(indicatif::ProgressDrawTarget::hidden());
+                    }
                     b.set_style(style.clone());
                     b.set_prefix(stage.label());
                     *bar = Some(b);
@@ -285,9 +569,7 @@ async fn run(pipeline: &Pipeline, assignment: &Assignment, stages: &[Stage]) -> 
                         }
                     }
                 }
-                Event::Notice { message, .. } => {
-                    say(format!("  • {message}"));
-                }
+                Event::Notice { message, .. } => say(format!("  • {message}")),
                 Event::StageFinished { stage, summary } => {
                     let line = format!(
                         "{} done, {} unchanged, {} skipped, {} failed{}",
@@ -298,57 +580,12 @@ async fn run(pipeline: &Pipeline, assignment: &Assignment, stages: &[Stage]) -> 
                         if summary.cancelled { " (stopped)" } else { "" }
                     );
                     match bar.take() {
-                        Some(b) if !bars.is_hidden() => b.finish_with_message(line),
+                        Some(b) if !bars.is_hidden() && !json => b.finish_with_message(line),
                         _ => say(format!("{:>8}: {line}", stage.label())),
                     }
                 }
             }
         })
     };
-    let results = pipeline
-        .run_stages(stages, assignment, &cancel, &sink)
-        .await?;
-    if results.iter().any(|(_, s)| s.failed > 0) {
-        bail!("some students failed; rerun to retry only those");
-    }
-    Ok(())
-}
-
-fn scores(pipeline: &Pipeline, assignment: &Assignment) -> Result<()> {
-    let settings = pipeline.workspace.settings(assignment)?;
-    let rubric = pipeline.workspace.rubric(
-        settings
-            .grading
-            .rubric
-            .as_deref()
-            .context("no rubric chosen")?,
-    )?;
-    let students = pipeline.store.students(assignment.course_id)?;
-    let grades = tata_pipeline::load_grades(pipeline, assignment.id)?;
-    for student in &students {
-        let Some((_, record)) = grades.iter().find(|(id, _)| *id == student.id) else {
-            continue;
-        };
-        match tata_pipeline::score_student(
-            &pipeline.store,
-            &rubric,
-            assignment.id,
-            student.id,
-            &record.response,
-        )? {
-            Ok(s) => println!(
-                "{:>6.1} / {:<6.1} {}{}",
-                s.report.total,
-                s.report.max,
-                student.display_name(),
-                if s.overridden.is_empty() {
-                    ""
-                } else {
-                    "  (edited)"
-                }
-            ),
-            Err(e) => println!("{:>15} {}: {e}", "—", student.display_name()),
-        }
-    }
-    Ok(())
+    Ok(service.run(target, stages, &cancel, &sink).await?)
 }
