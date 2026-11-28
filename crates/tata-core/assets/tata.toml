@@ -1,0 +1,6 @@
+# TATA workspace settings. Every section here is the default for all
+# courses; course.toml and assignment.toml override it key by key.
+
+[grading]
+provider = "ollama"
+prompts = ["system"]

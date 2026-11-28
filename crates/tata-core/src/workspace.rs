@@ -1,0 +1,561 @@
+//! The on-disk workspace: where courses, assignments, and the shared library
+//! live.
+//!
+//! ```text
+//! <root>/
+//!   tata.toml                          workspace defaults (+ [canvas])
+//!   library/rubrics/<name>.toml
+//!   library/prompts/<name>.md
+//!   library/providers/<name>.toml
+//!   courses/<course id>/course.toml    [course] id, name (+ settings)
+//!   courses/<course id>/<assignment id>/
+//!     assignment.toml                  [assignment] id, name (+ settings)
+//!     raw/  processed/  screenshots/
+//!   .tata/                             machine state (database, caches)
+//! ```
+//!
+//! People edit the TOML files (directly or through the app); everything the
+//! pipeline produces lives under `.tata/` or the per-assignment folders.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    provider::{Provider, ProviderError},
+    rubric::{Rubric, RubricError},
+    settings::{self, Settings},
+};
+
+const WORKSPACE_FILE: &str = "tata.toml";
+const COURSE_FILE: &str = "course.toml";
+const ASSIGNMENT_FILE: &str = "assignment.toml";
+
+/// Files a new workspace starts with: `(path relative to root, contents)`.
+const SEED: &[(&str, &str)] = &[
+    (WORKSPACE_FILE, include_str!("../assets/tata.toml")),
+    (
+        "library/prompts/system.md",
+        include_str!("../assets/prompts/system.md"),
+    ),
+    (
+        "library/prompts/lab.md",
+        include_str!("../assets/prompts/lab.md"),
+    ),
+    (
+        "library/prompts/exam.md",
+        include_str!("../assets/prompts/exam.md"),
+    ),
+    (
+        "library/rubrics/example.toml",
+        include_str!("../assets/rubrics/example.toml"),
+    ),
+    (
+        "library/providers/ollama.toml",
+        include_str!("../assets/providers/ollama.toml"),
+    ),
+];
+
+/// Kinds of reusable library items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LibraryKind {
+    Rubric,
+    Prompt,
+    Provider,
+}
+
+impl LibraryKind {
+    fn dir(self) -> &'static str {
+        match self {
+            Self::Rubric => "library/rubrics",
+            Self::Prompt => "library/prompts",
+            Self::Provider => "library/providers",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Rubric | Self::Provider => "toml",
+            Self::Prompt => "md",
+        }
+    }
+}
+
+/// Canvas connection details. The token itself is kept in the OS keyring by
+/// the app, never in this file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CanvasConfig {
+    /// e.g. `https://your-school.instructure.com`
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CourseHeader {
+    id: u64,
+    name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssignmentHeader {
+    id: u64,
+    name: String,
+}
+
+/// A course folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Course {
+    /// Canvas course id.
+    pub id: u64,
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+/// An assignment folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assignment {
+    /// Canvas assignment id.
+    pub id: u64,
+    pub course_id: u64,
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+impl Assignment {
+    /// Downloaded submissions, one file or folder per student.
+    pub fn raw_dir(&self) -> PathBuf {
+        self.dir.join("raw")
+    }
+
+    /// Markdown produced from each submission.
+    pub fn processed_dir(&self) -> PathBuf {
+        self.dir.join("processed")
+    }
+
+    /// Rendered pages and figures for visual evaluation.
+    pub fn screenshots_dir(&self) -> PathBuf {
+        self.dir.join("screenshots")
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.dir.join(ASSIGNMENT_FILE)
+    }
+}
+
+/// An opened workspace.
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    root: PathBuf,
+}
+
+impl Workspace {
+    /// Opens an existing workspace (a folder with `tata.toml`).
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, WorkspaceError> {
+        let root = root.into();
+        if !root.join(WORKSPACE_FILE).is_file() {
+            return Err(WorkspaceError::NotAWorkspace(root));
+        }
+        Ok(Self { root })
+    }
+
+    /// Creates a workspace with the bundled prompts, example rubric, and a
+    /// local Ollama provider. Existing files are never overwritten, so this is
+    /// also safe on a folder that is already a workspace.
+    pub fn init(root: impl Into<PathBuf>) -> Result<Self, WorkspaceError> {
+        let root = root.into();
+        for (rel, contents) in SEED {
+            let path = root.join(rel);
+            if path.exists() {
+                continue;
+            }
+            write_new(&path, contents)?;
+        }
+        fs::create_dir_all(root.join("courses")).map_err(io_at(&root))?;
+        fs::create_dir_all(root.join(".tata")).map_err(io_at(&root))?;
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Folder for machine-managed state (database, caches, logs).
+    pub fn state_dir(&self) -> PathBuf {
+        self.root.join(".tata")
+    }
+
+    /// Canvas settings from `tata.toml`.
+    pub fn canvas(&self) -> Result<CanvasConfig, WorkspaceError> {
+        let table = read_table(&self.root.join(WORKSPACE_FILE))?;
+        match table.get("canvas") {
+            Some(value) => {
+                value
+                    .clone()
+                    .try_into()
+                    .map_err(|e: toml::de::Error| WorkspaceError::Toml {
+                        path: self.root.join(WORKSPACE_FILE),
+                        message: e.message().to_owned(),
+                    })
+            }
+            None => Ok(CanvasConfig::default()),
+        }
+    }
+
+    // ----- courses and assignments -----
+
+    /// All courses, sorted by name.
+    pub fn courses(&self) -> Result<Vec<Course>, WorkspaceError> {
+        let mut courses = Vec::new();
+        for dir in subdirs(&self.root.join("courses"))? {
+            let file = dir.join(COURSE_FILE);
+            if !file.is_file() {
+                continue;
+            }
+            let header: CourseHeader = read_header(&file, "course")?;
+            courses.push(Course {
+                id: header.id,
+                name: header.name,
+                dir,
+            });
+        }
+        courses.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(courses)
+    }
+
+    pub fn course(&self, id: u64) -> Result<Course, WorkspaceError> {
+        self.courses()?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or(WorkspaceError::UnknownCourse(id))
+    }
+
+    /// Adds a course folder, or returns the existing one with that id.
+    pub fn add_course(&self, id: u64, name: &str) -> Result<Course, WorkspaceError> {
+        if let Ok(existing) = self.course(id) {
+            return Ok(existing);
+        }
+        let dir = self.root.join("courses").join(id.to_string());
+        let header = CourseHeader {
+            id,
+            name: name.to_owned(),
+        };
+        write_new(&dir.join(COURSE_FILE), &header_toml("course", &header))?;
+        Ok(Course {
+            id,
+            name: name.to_owned(),
+            dir,
+        })
+    }
+
+    /// Assignments of a course, sorted by name.
+    pub fn assignments(&self, course: &Course) -> Result<Vec<Assignment>, WorkspaceError> {
+        let mut out = Vec::new();
+        for dir in subdirs(&course.dir)? {
+            let file = dir.join(ASSIGNMENT_FILE);
+            if !file.is_file() {
+                continue;
+            }
+            let header: AssignmentHeader = read_header(&file, "assignment")?;
+            out.push(Assignment {
+                id: header.id,
+                course_id: course.id,
+                name: header.name,
+                dir,
+            });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    /// Adds an assignment folder, or returns the existing one with that id.
+    pub fn add_assignment(
+        &self,
+        course: &Course,
+        id: u64,
+        name: &str,
+    ) -> Result<Assignment, WorkspaceError> {
+        if let Some(existing) = self.assignments(course)?.into_iter().find(|a| a.id == id) {
+            return Ok(existing);
+        }
+        let dir = course.dir.join(id.to_string());
+        let header = AssignmentHeader {
+            id,
+            name: name.to_owned(),
+        };
+        write_new(
+            &dir.join(ASSIGNMENT_FILE),
+            &header_toml("assignment", &header),
+        )?;
+        Ok(Assignment {
+            id,
+            course_id: course.id,
+            name: name.to_owned(),
+            dir,
+        })
+    }
+
+    /// Effective settings for an assignment (workspace < course < assignment).
+    pub fn settings(&self, assignment: &Assignment) -> Result<Settings, WorkspaceError> {
+        let course_file = assignment
+            .dir
+            .parent()
+            .map_or_else(PathBuf::new, |p| p.join(COURSE_FILE));
+        let paths = [
+            self.root.join(WORKSPACE_FILE),
+            course_file,
+            assignment.config_path(),
+        ];
+        let mut layers = Vec::with_capacity(paths.len());
+        for path in &paths {
+            if path.is_file() {
+                layers.push(read_table(path)?);
+            }
+        }
+        settings::resolve(&layers).map_err(|e| WorkspaceError::Toml {
+            path: assignment.config_path(),
+            message: e.message().to_owned(),
+        })
+    }
+
+    // ----- library -----
+
+    /// Names (file stems) of library items of `kind`, sorted.
+    pub fn library_names(&self, kind: LibraryKind) -> Result<Vec<String>, WorkspaceError> {
+        let dir = self.root.join(kind.dir());
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(io_at(&dir)(e)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(io_at(&dir))?.path();
+            if path.extension().and_then(|e| e.to_str()) == Some(kind.extension())
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            {
+                names.push(stem.to_owned());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// Path of a library item (it may not exist yet).
+    pub fn library_path(&self, kind: LibraryKind, name: &str) -> PathBuf {
+        self.root
+            .join(kind.dir())
+            .join(format!("{name}.{}", kind.extension()))
+    }
+
+    pub fn rubric(&self, name: &str) -> Result<Rubric, WorkspaceError> {
+        Ok(Rubric::load(&self.library_path(LibraryKind::Rubric, name))?)
+    }
+
+    pub fn prompt(&self, name: &str) -> Result<String, WorkspaceError> {
+        let path = self.library_path(LibraryKind::Prompt, name);
+        fs::read_to_string(&path).map_err(io_at(&path))
+    }
+
+    pub fn provider(&self, name: &str) -> Result<Provider, WorkspaceError> {
+        Ok(Provider::load(
+            &self.library_path(LibraryKind::Provider, name),
+        )?)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkspaceError {
+    #[error("{0} is not a TATA workspace (no tata.toml)")]
+    NotAWorkspace(PathBuf),
+    #[error("no course with id {0} in this workspace")]
+    UnknownCourse(u64),
+    #[error("{path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+    #[error("{path}: {message}")]
+    Toml { path: PathBuf, message: String },
+    #[error(transparent)]
+    Rubric(#[from] RubricError),
+    #[error(transparent)]
+    Provider(#[from] ProviderError),
+}
+
+fn io_at(path: &Path) -> impl Fn(io::Error) -> WorkspaceError + '_ {
+    move |source| WorkspaceError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+fn read_table(path: &Path) -> Result<toml::Table, WorkspaceError> {
+    let text = fs::read_to_string(path).map_err(io_at(path))?;
+    text.parse()
+        .map_err(|e: toml::de::Error| WorkspaceError::Toml {
+            path: path.to_owned(),
+            message: e.message().to_owned(),
+        })
+}
+
+fn read_header<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    section: &str,
+) -> Result<T, WorkspaceError> {
+    let table = read_table(path)?;
+    let value = table
+        .get(section)
+        .cloned()
+        .ok_or_else(|| WorkspaceError::Toml {
+            path: path.to_owned(),
+            message: format!("missing [{section}] section"),
+        })?;
+    value
+        .try_into()
+        .map_err(|e: toml::de::Error| WorkspaceError::Toml {
+            path: path.to_owned(),
+            message: format!("[{section}]: {}", e.message()),
+        })
+}
+
+fn header_toml<T: Serialize>(section: &str, header: &T) -> String {
+    let mut table = toml::Table::new();
+    table.insert(
+        section.to_owned(),
+        toml::Value::try_from(header).expect("header serializes"),
+    );
+    toml::to_string(&table).expect("header table serializes")
+}
+
+/// Writes a new file atomically (temp file + rename), creating parent folders.
+fn write_new(path: &Path, contents: &str) -> Result<(), WorkspaceError> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(io_at(parent))?;
+    let tmp = path.with_extension("tmp~");
+    fs::write(&tmp, contents).map_err(io_at(&tmp))?;
+    fs::rename(&tmp, path).map_err(io_at(path))
+}
+
+fn subdirs(dir: &Path) -> Result<Vec<PathBuf>, WorkspaceError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_at(dir)(e)),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_at(dir))?;
+        if entry.file_type().map_err(io_at(dir))?.is_dir() {
+            out.push(entry.path());
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn init_seeds_a_usable_library() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        assert_eq!(
+            ws.library_names(LibraryKind::Prompt).unwrap(),
+            ["exam", "lab", "system"]
+        );
+        assert_eq!(ws.rubric("example").unwrap().criteria.len(), 2);
+        let ollama = ws.provider("ollama").unwrap();
+        assert!(ollama.is_local());
+        assert!(ws.prompt("system").unwrap().contains("Feedback Principles"));
+        assert!(Workspace::open(tmp.path()).is_ok());
+    }
+
+    #[test]
+    fn init_never_overwrites() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let prompt = ws.library_path(LibraryKind::Prompt, "system");
+        fs::write(&prompt, "mine").unwrap();
+        Workspace::init(tmp.path()).unwrap();
+        assert_eq!(fs::read_to_string(prompt).unwrap(), "mine");
+    }
+
+    #[test]
+    fn open_rejects_plain_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            Workspace::open(tmp.path()),
+            Err(WorkspaceError::NotAWorkspace(_))
+        ));
+    }
+
+    #[test]
+    fn courses_and_assignments_round_trip_and_layer_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let course = ws.add_course(271_218, "ITCS 5153 — Applied AI").unwrap();
+        // Adding twice returns the same course.
+        assert_eq!(ws.add_course(271_218, "ignored").unwrap(), course);
+        let lab = ws.add_assignment(&course, 42, "Lab 1").unwrap();
+        ws.add_assignment(&course, 7, "Exam").unwrap();
+
+        assert_eq!(ws.courses().unwrap(), vec![course.clone()]);
+        let names: Vec<_> = ws
+            .assignments(&course)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(names, ["Exam", "Lab 1"]);
+
+        // Workspace says ollama; course overrides; assignment adds the rubric.
+        fs::write(
+            course.dir.join(COURSE_FILE),
+            "[course]\nid = 271218\nname = 'ITCS 5153'\n[grading]\nmax_parallel = 3\n",
+        )
+        .unwrap();
+        fs::write(
+            lab.config_path(),
+            "[assignment]\nid = 42\nname = 'Lab 1'\n[grading]\nrubric = 'example'\n",
+        )
+        .unwrap();
+        let s = ws.settings(&lab).unwrap();
+        assert_eq!(s.grading.provider.as_deref(), Some("ollama"));
+        assert_eq!(s.grading.max_parallel, 3);
+        assert_eq!(s.grading.rubric.as_deref(), Some("example"));
+        assert_eq!(s.missing_for_grading(), Vec::<&str>::new());
+        assert_eq!(lab.raw_dir(), lab.dir.join("raw"));
+    }
+
+    #[test]
+    fn broken_files_name_the_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let course = ws.add_course(1, "C").unwrap();
+        fs::write(course.dir.join(COURSE_FILE), "[course]\nid = 'x'\n").unwrap();
+        let err = ws.courses().unwrap_err().to_string();
+        assert!(err.contains("course.toml"), "{err}");
+    }
+
+    #[test]
+    fn canvas_section_is_optional() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        assert_eq!(ws.canvas().unwrap(), CanvasConfig::default());
+        fs::write(
+            tmp.path().join(WORKSPACE_FILE),
+            "[canvas]\nbase_url = 'https://x.instructure.com'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ws.canvas().unwrap().base_url.as_deref(),
+            Some("https://x.instructure.com")
+        );
+    }
+}
