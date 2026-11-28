@@ -7,14 +7,18 @@ use ely_core::{
     layout::Page,
     motion::ProgressBar,
     primitives::IconName,
-    theme::{ActiveTheme, Radius, TextSize},
+    theme::{ActiveTheme, ControlSize, Radius, TextSize},
     typography::Caption,
 };
 use gpui_kit::{
     App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use tata_core::{store::Stage as StoreStage, workspace::Assignment};
+use tata_core::{
+    edit::TomlFile,
+    store::Stage as StoreStage,
+    workspace::{Assignment, LibraryKind},
+};
 use tata_pipeline::{ConvertRecord, ItemStatus, Stage};
 
 use crate::{state::AppState, views::shell::short_course_name};
@@ -253,7 +257,11 @@ impl Render for AssignmentView {
             .id("assignment-scroll")
             .size_full()
             .overflow_y_scroll()
-            .child(page.child(status).child(table(&self.state, &self.rows, cx)))
+            .child(
+                page.child(grading_setup(&self.state, &assignment, cx))
+                    .child(status)
+                    .child(table(&self.state, &self.rows, cx)),
+            )
             .into_any_element()
     }
 }
@@ -305,6 +313,102 @@ fn header(
     }
 
     page
+}
+
+/// "Grading with" chips: pick the rubric and model for this assignment.
+fn grading_setup(state: &Entity<AppState>, assignment: &Assignment, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let s = state.read(cx);
+    let Some(pipeline) = &s.pipeline else {
+        return div();
+    };
+    let ws = &pipeline.workspace;
+    let settings = ws.settings(assignment).ok();
+    let current_rubric = settings.as_ref().and_then(|s| s.grading.rubric.clone());
+    let current_provider = settings.as_ref().and_then(|s| s.grading.provider.clone());
+    let missing = current_rubric.is_none() || current_provider.is_none();
+
+    let chips = |kind: LibraryKind, key: &'static str, current: Option<&str>| {
+        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        for name in ws.library_names(kind).unwrap_or_default() {
+            let chosen = current == Some(name.as_str());
+            let path = assignment.config_path();
+            let state = state.clone();
+            let value = name.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("{key}-{name}")), name)
+                    .size(ControlSize::Sm)
+                    .variant(if chosen {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    })
+                    .on_click(move |_, _, cx| {
+                        let saved = TomlFile::open(&path).and_then(|mut f| {
+                            f.set("grading", key, value.as_str())?;
+                            f.save()
+                        });
+                        state.update(cx, |s, cx| {
+                            if let Err(e) = saved {
+                                s.error = Some(e.to_string());
+                            }
+                            s.revision += 1;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        row
+    };
+    let label = |text: &'static str| {
+        div()
+            .w(px(72.))
+            .text_size(theme.text_size(TextSize::Sm))
+            .text_color(theme.colors.fg_muted)
+            .child(text)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(if missing {
+            theme.colors.warning
+        } else {
+            theme.colors.border
+        })
+        .when(missing, |d| {
+            d.bg(theme.colors.warning_subtle).child(
+                div()
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Choose a rubric and a model to grade this assignment."),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(label("Rubric"))
+                .child(chips(
+                    LibraryKind::Rubric,
+                    "rubric",
+                    current_rubric.as_deref(),
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(label("Model"))
+                .child(chips(
+                    LibraryKind::Provider,
+                    "provider",
+                    current_provider.as_deref(),
+                )),
+        )
 }
 
 fn stat(label: &'static str, value: String, cx: &App) -> impl IntoElement {
