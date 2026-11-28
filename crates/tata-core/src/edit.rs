@@ -10,6 +10,9 @@ use std::{
 
 use toml_edit::{DocumentMut, Item, Table, Value};
 
+/// A TOML array value, for list settings such as prompts.
+pub use toml_edit::Array;
+
 /// An open TOML file being edited. Call [`TomlFile::save`] to write it back.
 #[derive(Debug, Clone)]
 pub struct TomlFile {
@@ -103,6 +106,17 @@ impl TomlFile {
             self.doc.remove(section);
         }
         removed
+    }
+
+    /// Replaces the whole document with `text` (validated as TOML first).
+    pub fn replace_all(&mut self, text: &str) -> Result<(), EditError> {
+        self.doc = text
+            .parse()
+            .map_err(|e: toml_edit::TomlError| EditError::Parse {
+                path: self.path.clone(),
+                message: e.message().to_owned(),
+            })?;
+        Ok(())
     }
 
     /// The document as text.
