@@ -8768,6 +8768,7 @@ dependencies = [
  "tata-core",
  "tata-llm",
  "tata-pipeline",
+ "tata-service",
  "tokio",
  "tokio-util",
  "toml 1.2.3+spec-1.1.0",

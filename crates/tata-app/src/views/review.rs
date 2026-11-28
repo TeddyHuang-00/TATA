@@ -14,8 +14,8 @@ use gpui_kit::{
     App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
-use tata_core::{rubric::Rubric, workspace::Assignment};
-use tata_pipeline::{GradeRecord, StudentScore};
+use tata_core::workspace::Assignment;
+use tata_service::{AssignmentKey, GradeView};
 
 use crate::state::AppState;
 
@@ -24,9 +24,8 @@ struct Loaded {
     key: (u64, u64, u64),
     name: String,
     markdown: SharedString,
-    rubric: Option<Rubric>,
-    record: Option<GradeRecord>,
-    score: Option<StudentScore>,
+    /// The grade as the service reports it (same view as CLI and MCP).
+    grade: Option<GradeView>,
     /// Students in review order, for previous/next.
     order: Vec<u64>,
 }
@@ -90,32 +89,18 @@ fn load(
             .unwrap_or_else(|_| {
                 "*This submission has not been converted yet. Run Convert first.*".to_owned()
             });
-    let rubric = pipeline
-        .workspace
-        .settings(assignment)
-        .ok()
-        .and_then(|s| s.grading.rubric)
-        .and_then(|r| pipeline.workspace.rubric(&r).ok());
-    let record = tata_pipeline::load_grades(pipeline, assignment.id)
-        .ok()?
-        .into_iter()
-        .find(|(id, _)| *id == student_id)
-        .map(|(_, r)| r);
-    let scored = match (&rubric, &record) {
-        (Some(rubric), Some(record)) => {
-            tata_pipeline::score_student(store, rubric, assignment.id, student_id, &record.response)
-                .ok()
-                .and_then(Result::ok)
-        }
-        _ => None,
-    };
+    let grade = state.service.as_ref().and_then(|service| {
+        let key = AssignmentKey {
+            course_id: assignment.course_id,
+            assignment_id: assignment.id,
+        };
+        service.grade(key, student_id).ok()
+    });
     Some(Loaded {
         key,
         name,
         markdown: markdown.into(),
-        rubric,
-        record,
-        score: scored,
+        grade,
         order: order.iter().map(|s| s.id).collect(),
     })
 }
@@ -154,9 +139,9 @@ impl Render for ReviewView {
                 .size(ControlSize::Sm)
                 .on_click(move |_, _, cx| state.update(cx, |s, cx| s.review(None, cx)))
         };
-        let total = loaded.score.as_ref().map_or_else(
+        let total = loaded.grade.as_ref().map_or_else(
             || "not graded".to_owned(),
-            |s| format!("{:.1} / {:.1}", s.report.total, s.report.max),
+            |g| format!("{:.1} / {:.1}", g.total, g.max),
         );
 
         let header = div()
@@ -250,35 +235,25 @@ impl Render for ReviewView {
 
 fn criteria_panel(state: &Entity<AppState>, loaded: &Loaded, cx: &App) -> gpui_kit::AnyElement {
     let theme = cx.theme();
-    let (Some(rubric), Some(record), Some(score)) = (&loaded.rubric, &loaded.record, &loaded.score)
-    else {
+    let Some(grade) = &loaded.grade else {
         return EmptyState::new("not-graded", IconName::Hourglass, "Not graded yet")
             .body("Run Grade for this assignment, then come back to review.")
             .into_any_element();
     };
     let student_id = loaded.key.1;
     let mut column = div().flex().flex_col().gap_3();
-    for (criterion, row) in rubric.criteria.iter().zip(&score.report.rows) {
-        let edited = score.overridden.contains(&row.slug);
-        let model_rating = record.response.get(&row.slug).map(|g| g.rating.clone());
-        let reasoning = record
-            .response
-            .get(&row.slug)
-            .and_then(|g| g.chain_of_thought.clone());
+    for c in &grade.criteria {
         let mut levels = div().flex().flex_wrap().gap_1();
-        for level in criterion.rating.levels().iter().rev() {
-            let chosen = level.label.eq_ignore_ascii_case(&row.rating);
+        for level in &c.levels {
+            let chosen = level.eq_ignore_ascii_case(&c.rating);
             let state = state.clone();
-            let slug = row.slug.clone();
-            // Clicking the model's own rating clears the override.
-            let value = (!model_rating
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case(level.label)))
-            .then(|| level.label.to_owned());
+            let criterion = c.criterion.clone();
+            // Clicking the model's own rating restores it.
+            let value = (!level.eq_ignore_ascii_case(&c.model_rating)).then(|| level.clone());
             levels = levels.child(
                 Button::new(
-                    SharedString::from(format!("rate-{}-{}", row.slug, level.label)),
-                    level.label,
+                    SharedString::from(format!("rate-{}-{level}", c.criterion)),
+                    level.clone(),
                 )
                 .size(ControlSize::Sm)
                 .variant(if chosen {
@@ -288,17 +263,21 @@ fn criteria_panel(state: &Entity<AppState>, loaded: &Loaded, cx: &App) -> gpui_k
                 })
                 .on_click(move |_, _, cx| {
                     let value = value.clone();
-                    state.update(cx, |s, cx| s.set_rating(student_id, &slug, value, cx));
+                    state.update(cx, |s, cx| s.set_rating(student_id, &criterion, value, cx));
                 }),
             );
         }
-        let points_tone = if row.is_full_marks() {
+        let points_tone = if c.points >= c.max_points {
             Tone::Success
-        } else if row.points <= 0.0 {
+        } else if c.points <= 0.0 {
             Tone::Danger
         } else {
             Tone::Warning
         };
+        let edited_via = c.edit.as_ref().map(|e| {
+            let source = tata_core::store::Source::parse(&e.source);
+            format!("edited via {}", source.label())
+        });
         column = column.child(
             div()
                 .flex()
@@ -307,7 +286,7 @@ fn criteria_panel(state: &Entity<AppState>, loaded: &Loaded, cx: &App) -> gpui_k
                 .p_3()
                 .rounded(theme.radius(Radius::Lg))
                 .border_1()
-                .border_color(if edited {
+                .border_color(if edited_via.is_some() {
                     theme.colors.accent
                 } else {
                     theme.colors.border
@@ -323,18 +302,20 @@ fn criteria_panel(state: &Entity<AppState>, loaded: &Loaded, cx: &App) -> gpui_k
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_size(theme.text_size(TextSize::Sm))
-                                .child(row.name.clone()),
+                                .child(c.name.clone()),
                         )
                         .child(
                             div()
                                 .flex()
                                 .gap_1()
-                                .when(edited, |d| d.child(Badge::new("edited").tone(Tone::Accent)))
+                                .when_some(edited_via, |d, label| {
+                                    d.child(Badge::new(label).tone(Tone::Accent))
+                                })
                                 .child(
                                     Badge::new(format!(
                                         "{:.1} / {}",
-                                        row.points,
-                                        tata_core::rubric::fmt_pts(row.max_points)
+                                        c.points,
+                                        tata_core::rubric::fmt_pts(c.max_points)
                                     ))
                                     .tone(points_tone),
                                 ),
@@ -342,10 +323,10 @@ fn criteria_panel(state: &Entity<AppState>, loaded: &Loaded, cx: &App) -> gpui_k
                 )
                 .child(levels)
                 .when_some(
-                    row.feedback.clone().filter(|f| !f.trim().is_empty()),
+                    c.feedback.clone().filter(|f| !f.trim().is_empty()),
                     |d, f| d.child(div().text_size(theme.text_size(TextSize::Sm)).child(f)),
                 )
-                .when_some(reasoning, |d, r| {
+                .when_some(c.model_reasoning.clone(), |d, r| {
                     d.child(
                         div()
                             .text_size(theme.text_size(TextSize::Xs))

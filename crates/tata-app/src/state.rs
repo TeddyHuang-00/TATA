@@ -12,6 +12,7 @@ use gpui_kit::{App, AppContext, Context, Entity, Global};
 use serde::{Deserialize, Serialize};
 use tata_core::workspace::{Assignment, Course, Workspace};
 use tata_pipeline::{Event, ItemStatus, Pipeline, Stage, Summary};
+use tata_service::{AssignmentKey, OverrideRequest, Service};
 use tokio_util::sync::CancellationToken;
 
 use crate::secrets::KeyringSecrets;
@@ -141,6 +142,8 @@ enum Update {
 /// The app's model.
 pub struct AppState {
     pub pipeline: Option<Pipeline>,
+    /// The shared operations layer (same calls as the CLI and MCP server).
+    pub service: Option<Service>,
     pub courses: Vec<CourseNode>,
     /// `(course id, assignment id)` of the open assignment.
     pub selected: Option<(u64, u64)>,
@@ -153,6 +156,8 @@ pub struct AppState {
     pub revision: u64,
     /// The setup screen (Canvas, model, import) is open.
     pub show_setup: bool,
+    /// Last seen store change counter, to notice CLI/MCP edits.
+    data_version: i64,
 }
 
 impl AppState {
@@ -161,6 +166,7 @@ impl AppState {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut state = Self {
             pipeline: None,
+            service: None,
             courses: Vec::new(),
             selected: None,
             jobs: BTreeMap::new(),
@@ -168,6 +174,7 @@ impl AppState {
             error: None,
             revision: 0,
             show_setup: false,
+            data_version: 0,
         };
         // TATA_WORKSPACE (shared with the CLI) wins over the remembered folder.
         let from_env = std::env::var_os("TATA_WORKSPACE").map(PathBuf::from);
@@ -179,7 +186,52 @@ impl AppState {
         state.open_workspace(root, cx);
         // First run: nothing imported yet, so start in setup.
         state.show_setup = state.courses.is_empty();
+        Self::watch_store(cx);
         state
+    }
+
+    /// Polls the store's change counter so edits and runs from the CLI or an
+    /// MCP agent show up here within a second.
+    fn watch_store(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let alive = this.update(cx, |state, cx| {
+                    let Some(version) = state
+                        .pipeline
+                        .as_ref()
+                        .and_then(|p| p.store.data_version().ok())
+                    else {
+                        return;
+                    };
+                    if version != state.data_version {
+                        state.data_version = version;
+                        state.revision += 1;
+                        state.reload(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The front end running this assignment, when it is not this window.
+    pub fn running_elsewhere(&self, assignment_id: u64) -> Option<tata_core::store::Source> {
+        if self.is_running(assignment_id) {
+            return None;
+        }
+        self.pipeline
+            .as_ref()?
+            .store
+            .run_lock(assignment_id)
+            .ok()
+            .flatten()
+            .map(|lock| lock.source)
     }
 
     pub fn open_setup(&mut self, open: bool, cx: &mut Context<Self>) {
@@ -221,6 +273,7 @@ impl AppState {
                     }
                     .save();
                 }
+                self.service = Some(Service::new(pipeline.clone()));
                 self.pipeline = Some(pipeline);
                 self.error = None;
                 self.reload(cx);
@@ -277,8 +330,8 @@ impl AppState {
         cx.notify();
     }
 
-    /// Sets the TA's rating for one criterion (`None` restores the model's),
-    /// keeping any feedback edit.
+    /// Sets the TA's rating for one criterion; `None` restores the model's
+    /// verdict for it.
     pub fn set_rating(
         &mut self,
         student_id: u64,
@@ -286,28 +339,21 @@ impl AppState {
         rating: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let (Some(pipeline), Some(assignment)) = (&self.pipeline, self.selected_assignment())
+        let (Some(service), Some((course_id, assignment_id))) = (&self.service, self.selected)
         else {
             return;
         };
-        let store = &pipeline.store;
-        let feedback = store
-            .overrides(assignment.id, student_id)
-            .ok()
-            .and_then(|all| all.into_iter().find(|o| o.criterion == criterion))
-            .and_then(|o| o.feedback);
-        let result = store.set_override(
-            assignment.id,
-            student_id,
-            &tata_core::store::GradeOverride {
-                criterion: criterion.to_owned(),
-                rating,
-                feedback,
-                source: tata_core::store::Source::Gui,
-                updated_at: 0,
-            },
-        );
-        if let Err(e) = result {
+        let key = AssignmentKey {
+            course_id,
+            assignment_id,
+        };
+        let request = OverrideRequest {
+            criterion: criterion.to_owned(),
+            clear: rating.is_none(),
+            rating,
+            feedback: None,
+        };
+        if let Err(e) = service.set_override(key, student_id, &request) {
             self.error = Some(e.to_string());
         }
         self.revision += 1;

@@ -204,7 +204,8 @@ impl Render for AssignmentView {
         let running = job.is_some_and(|j| j.running);
         let theme = cx.theme();
 
-        let page = header(&self.state, &assignment, course, running);
+        let elsewhere = state.running_elsewhere(assignment.id);
+        let page = header(&self.state, &assignment, course, running, elsewhere);
 
         let submitted = self.rows.iter().filter(|r| r.submitted).count();
         let graded = self.rows.iter().filter(|r| r.score.is_some()).count();
@@ -272,10 +273,20 @@ fn header(
     assignment: &Assignment,
     course: String,
     running: bool,
+    elsewhere: Option<tata_core::store::Source>,
 ) -> Page {
     let app_state = state.clone();
     let target = assignment.clone();
-    let primary = if running {
+    let primary = if let Some(source) = elsewhere {
+        // Another front end (the CLI or an MCP agent) holds the run lock.
+        Button::new(
+            "running-elsewhere",
+            format!("Running in {}", source.label()),
+        )
+        .icon(IconName::Hourglass)
+        .variant(ButtonVariant::Outline)
+        .disabled(true)
+    } else if running {
         let state = app_state.clone();
         let id = assignment.id;
         Button::new("stop", "Stop")
@@ -304,7 +315,7 @@ fn header(
                 stage.label(),
             )
             .variant(ButtonVariant::Ghost)
-            .disabled(running)
+            .disabled(running || elsewhere.is_some())
             .on_click(move |_, _, cx| {
                 let target = target.clone();
                 state.update(cx, |s, cx| s.run(&target, vec![stage], cx));
