@@ -100,6 +100,18 @@ Guiding idea: **one window, one main button per screen, nothing that needs a ter
 - Golden outputs (converted Markdown, scores, plagiarism pairs) are produced with the Python version and committed as `insta` snapshots.
 - Every logical change is its own commit; progress is logged in `docs/rust/PROGRESS.md`.
 
+### Phase 5.5 — programmatic access (agreed 2026-11-28)
+
+Humans and agents use the same pipeline. One typed operations layer serves three front ends:
+
+- **`crates/tata-service`**: every operation is one function with `serde` + `schemars` request/response types (workspace/course/assignment status, import, settings, run/cancel/job status, submission, grade, scores, overrides, rubrics, and later publish/plagiarism/exam). GUI, CLI, and MCP call only this layer.
+- **CLI**: `tata --json …` prints the response type as JSON; stable exit codes.
+- **MCP**: `tata mcp` serves the operations as tools over **stdio, local only** (`rmcp`). Tools carry read-only/destructive annotations.
+- **Change source**: every write records its channel — `gui`, `cli`, or `mcp` — never a guessed identity. Shown in the review UI (e.g. "edited via MCP").
+- **Publishing**: agents may publish to Canvas. Outward actions are dry-run by default and need `confirm: true` / `--yes`.
+- **Concurrency**: SQLite WAL across processes; a per-assignment run lock in the store so two front ends never run the same assignment at once; the GUI watches the store and refreshes on outside changes.
+- **Long jobs**: `run_stages` returns a job id; `job_status` polls; stages resume where they stopped, so no daemon is needed.
+
 ## Phases (each ends green: `cargo fmt --check`, `clippy -D warnings`, `cargo test`, `cargo deny check`)
 
 0. **Scaffold + GUI spike.** Set up the workspace, CI (GitHub Actions on Linux/Windows/macOS), `deny.toml`, and justfile. Pin the Ely git rev together with gpui-component 0.11 and open a themed window with a sidebar. This phase settles early whether Ely and GPUI Kit build together on Arch/Wayland, which is the main risk.
