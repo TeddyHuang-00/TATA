@@ -16,6 +16,8 @@ use crate::schema::{self, TOOL_NAME};
 const MAX_REASKS: usize = 2;
 /// Retries after rate limits, server errors, and network failures.
 const MAX_HTTP_RETRIES: u32 = 4;
+/// Longest a single model reply may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 /// Images sent per request at most; extra ones are dropped (pages first kept).
 pub const MAX_IMAGES: usize = 24;
 
@@ -72,6 +74,10 @@ pub enum GradeError {
     Unauthorized(u16),
     #[error("the provider does not know model '{0}' — check the model name")]
     UnknownModel(String),
+    #[error(
+        "the model took longer than {0} minutes to answer; for a local model, lower max_parallel (it queues requests)"
+    )]
+    Timeout(u64),
     #[error("the provider answered HTTP {status}: {message}")]
     Http { status: u16, message: String },
     #[error("the model's reply did not follow the rubric format after {tries} tries: {problems}")]
@@ -113,7 +119,7 @@ impl Grader {
         Self {
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
-                .timeout(Duration::from_secs(600))
+                .timeout(REQUEST_TIMEOUT)
                 .build()
                 .expect("HTTP client builds"),
             api_key: api_key.filter(|k| !k.trim().is_empty()),
@@ -280,7 +286,7 @@ impl Grader {
                         .and_then(|v| v.parse::<u64>().ok())
                         .map(Duration::from_secs),
                 ),
-                Err(e) if e.is_timeout() || e.is_connect() => Some(None),
+                Err(e) if e.is_connect() && !e.is_timeout() => Some(None),
                 _ => None,
             };
             match retry_after {
@@ -291,9 +297,15 @@ impl Grader {
                     tokio::time::sleep(delay).await;
                 }
                 _ => {
-                    break result.map_err(|source| GradeError::Network {
-                        url: url.clone(),
-                        source,
+                    break result.map_err(|source| {
+                        if source.is_timeout() {
+                            GradeError::Timeout(REQUEST_TIMEOUT.as_secs() / 60)
+                        } else {
+                            GradeError::Network {
+                                url: url.clone(),
+                                source,
+                            }
+                        }
                     })?;
                 }
             }
