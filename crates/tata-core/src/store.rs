@@ -16,8 +16,9 @@ use rusqlite_migration::{M, Migrations};
 use serde::{Serialize, de::DeserializeOwned};
 
 /// Schema history. Append new migrations; never edit old ones.
-const MIGRATIONS: &[M<'static>] = &[M::up(
-    "
+const MIGRATIONS: &[M<'static>] = &[
+    M::up(
+        "
     CREATE TABLE students (
         course_id     INTEGER NOT NULL,
         student_id    INTEGER NOT NULL,
@@ -60,7 +61,72 @@ const MIGRATIONS: &[M<'static>] = &[M::up(
         PRIMARY KEY (assignment_id, student_id, criterion)
     ) STRICT;
     ",
-)];
+    ),
+    M::up(
+        "
+    ALTER TABLE grade_overrides ADD COLUMN source TEXT NOT NULL DEFAULT 'gui';
+
+    CREATE TABLE run_locks (
+        assignment_id INTEGER PRIMARY KEY,
+        source        TEXT    NOT NULL,
+        pid           INTEGER NOT NULL,
+        acquired_at   INTEGER NOT NULL,
+        heartbeat     INTEGER NOT NULL
+    ) STRICT;
+    ",
+    ),
+];
+
+/// A lock whose holder has not sent a heartbeat for this long is abandoned
+/// (the process crashed) and may be taken over.
+pub const RUN_LOCK_STALE_SECS: i64 = 90;
+
+/// Which front end made a change. Records the channel only, never a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Gui,
+    Cli,
+    Mcp,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gui => "gui",
+            Self::Cli => "cli",
+            Self::Mcp => "mcp",
+        }
+    }
+
+    /// Unknown values (from a newer version) read as `Gui`, the original default.
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "cli" => Self::Cli,
+            "mcp" => Self::Mcp,
+            _ => Self::Gui,
+        }
+    }
+
+    /// Short human label, e.g. for "edited via MCP".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gui => "app",
+            Self::Cli => "CLI",
+            Self::Mcp => "MCP",
+        }
+    }
+}
+
+/// Who currently runs an assignment's pipeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunLock {
+    pub source: Source,
+    pub pid: u32,
+    /// Unix seconds.
+    pub acquired_at: i64,
+    pub heartbeat: i64,
+}
 
 /// Pipeline stages whose per-student results are cached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -137,6 +203,10 @@ pub struct GradeOverride {
     pub rating: Option<String>,
     /// Replacement feedback, if changed.
     pub feedback: Option<String>,
+    /// Front end that made the change.
+    pub source: Source,
+    /// Unix seconds of the last change (set by the store; ignored on write).
+    pub updated_at: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -147,6 +217,8 @@ pub enum StoreError {
     Migration(#[from] rusqlite_migration::Error),
     #[error("stored JSON is invalid: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("{} is already running this assignment (since {}); wait for it or stop it there", .0.source.label(), .0.acquired_at)]
+    Locked(RunLock),
     #[error("cannot create {path}: {source}")]
     Io {
         path: std::path::PathBuf,
@@ -481,18 +553,19 @@ impl Store {
         }
         conn.execute(
             "INSERT INTO grade_overrides
-               (assignment_id, student_id, criterion, rating, feedback, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+               (assignment_id, student_id, criterion, rating, feedback, updated_at, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (assignment_id, student_id, criterion) DO UPDATE SET
                rating = excluded.rating, feedback = excluded.feedback,
-               updated_at = excluded.updated_at",
+               updated_at = excluded.updated_at, source = excluded.source",
             params![
                 sql_id(assignment_id),
                 sql_id(student_id),
                 value.criterion,
                 value.rating,
                 value.feedback,
-                now()
+                now(),
+                value.source.as_str()
             ],
         )?;
         Ok(())
@@ -506,7 +579,7 @@ impl Store {
     ) -> Result<Vec<GradeOverride>, StoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT criterion, rating, feedback FROM grade_overrides
+            "SELECT criterion, rating, feedback, source, updated_at FROM grade_overrides
              WHERE assignment_id = ?1 AND student_id = ?2 ORDER BY criterion",
         )?;
         let rows = stmt.query_map(params![sql_id(assignment_id), sql_id(student_id)], |row| {
@@ -514,9 +587,85 @@ impl Store {
                 criterion: row.get(0)?,
                 rating: row.get(1)?,
                 feedback: row.get(2)?,
+                source: Source::parse(&row.get::<_, String>(3)?),
+                updated_at: row.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // ----- run locks -----
+
+    /// Takes the run lock for an assignment, or reports who holds it. A lock
+    /// whose heartbeat is older than [`RUN_LOCK_STALE_SECS`] is taken over;
+    /// re-locking from the same process succeeds.
+    pub fn lock_run(&self, assignment_id: u64, source: Source, pid: u32) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = now();
+        if let Some(holder) = Self::read_lock(&tx, assignment_id)?
+            && holder.pid != pid
+            && now - holder.heartbeat < RUN_LOCK_STALE_SECS
+        {
+            return Err(StoreError::Locked(holder));
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO run_locks (assignment_id, source, pid, acquired_at, heartbeat)
+             VALUES (?1, ?2, ?3, ?4, ?4)",
+            params![sql_id(assignment_id), source.as_str(), pid, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Refreshes a held lock so others do not consider it abandoned.
+    pub fn heartbeat_run(&self, assignment_id: u64, pid: u32) -> Result<(), StoreError> {
+        self.conn().execute(
+            "UPDATE run_locks SET heartbeat = ?3 WHERE assignment_id = ?1 AND pid = ?2",
+            params![sql_id(assignment_id), pid, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Releases the lock if this process holds it.
+    pub fn unlock_run(&self, assignment_id: u64, pid: u32) -> Result<(), StoreError> {
+        self.conn().execute(
+            "DELETE FROM run_locks WHERE assignment_id = ?1 AND pid = ?2",
+            params![sql_id(assignment_id), pid],
+        )?;
+        Ok(())
+    }
+
+    /// The live (non-stale) holder of an assignment's run lock.
+    pub fn run_lock(&self, assignment_id: u64) -> Result<Option<RunLock>, StoreError> {
+        let conn = self.conn();
+        Ok(Self::read_lock(&conn, assignment_id)?
+            .filter(|l| now() - l.heartbeat < RUN_LOCK_STALE_SECS))
+    }
+
+    fn read_lock(conn: &Connection, assignment_id: u64) -> Result<Option<RunLock>, StoreError> {
+        Ok(conn
+            .query_row(
+                "SELECT source, pid, acquired_at, heartbeat FROM run_locks WHERE assignment_id = ?1",
+                [sql_id(assignment_id)],
+                |row| {
+                    Ok(RunLock {
+                        source: Source::parse(&row.get::<_, String>(0)?),
+                        pid: row.get(1)?,
+                        acquired_at: row.get(2)?,
+                        heartbeat: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Changes whenever another connection (another process) commits, so a
+    /// viewer can poll it cheaply to notice outside edits.
+    pub fn data_version(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn()
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?)
     }
 }
 
@@ -646,11 +795,16 @@ mod tests {
             criterion: "q1".into(),
             rating: Some("partial".into()),
             feedback: None,
+            source: Source::Mcp,
+            updated_at: 0,
         };
         store.set_override(5, 10, &value).unwrap();
         value.feedback = Some("Close — check the edge case.".into());
         store.set_override(5, 10, &value).unwrap();
-        assert_eq!(store.overrides(5, 10).unwrap(), vec![value]);
+        let stored = store.overrides(5, 10).unwrap();
+        assert!(stored[0].updated_at > 0);
+        value.updated_at = stored[0].updated_at;
+        assert_eq!(stored, vec![value]);
         store
             .set_override(
                 5,
@@ -659,10 +813,53 @@ mod tests {
                     criterion: "q1".into(),
                     rating: None,
                     feedback: None,
+                    source: Source::Gui,
+                    updated_at: 0,
                 },
             )
             .unwrap();
         assert_eq!(store.overrides(5, 10).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn run_lock_excludes_others_until_released_or_stale() {
+        let store = Store::in_memory().unwrap();
+        store.lock_run(5, Source::Gui, 100).unwrap();
+        store.lock_run(5, Source::Gui, 100).unwrap(); // same process: fine
+        let Err(StoreError::Locked(holder)) = store.lock_run(5, Source::Mcp, 200) else {
+            panic!("second process must be refused");
+        };
+        assert_eq!(holder.source, Source::Gui);
+        assert!(
+            store.lock_run(6, Source::Mcp, 200).is_ok(),
+            "other assignment"
+        );
+        store.unlock_run(5, 200).unwrap(); // not the holder: no effect
+        assert!(store.run_lock(5).unwrap().is_some());
+        store.unlock_run(5, 100).unwrap();
+        assert_eq!(store.run_lock(5).unwrap(), None);
+        store.lock_run(5, Source::Mcp, 200).unwrap();
+
+        // A crashed holder's lock goes stale and can be taken over.
+        store
+            .conn()
+            .execute("UPDATE run_locks SET heartbeat = heartbeat - 1000", [])
+            .unwrap();
+        assert_eq!(store.run_lock(5).unwrap(), None);
+        store.lock_run(5, Source::Cli, 300).unwrap();
+        store.heartbeat_run(5, 300).unwrap();
+        assert_eq!(store.run_lock(5).unwrap().unwrap().source, Source::Cli);
+    }
+
+    #[test]
+    fn data_version_tracks_other_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let viewer = Store::open(&path).unwrap();
+        let writer = Store::open(&path).unwrap();
+        let before = viewer.data_version().unwrap();
+        writer.record_ok(1, 1, Stage::Fetch, "h", &true).unwrap();
+        assert_ne!(viewer.data_version().unwrap(), before);
     }
 
     #[test]
