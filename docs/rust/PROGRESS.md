@@ -5,8 +5,8 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Workspace scaffold, CI, GUI spike (Ely + GPUI Kit on gpui-pre 0.3.14) | ✅ done |
-| 1 | tata-core: config, rubric, aliases, scoring, SQLite store | in progress |
-| 2 | tata-canvas: client + fetch | not started |
+| 1 | tata-core: config, rubric, aliases, scoring, SQLite store | ✅ done |
+| 2 | tata-canvas: client + fetch | next |
 | 3 | tata-convert: ipynb/html/office/pdf → md, screenshots | not started |
 | 4 | tata-llm + tata-pipeline + CLI | not started |
 | 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | not started |
@@ -21,7 +21,29 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 - 2026-11-28 — Workspace + `tata-app` spike (`tata-gui` binary). **Ely (git rev `0f9d1c7`) + GPUI Kit 0.11 build together on gpui-pre 0.3.14** and render on Linux/niri/Vulkan. Depend on individual Ely crates (`ely-core` now), not the `ely-gpui-component` umbrella, which drags in ~30 crates. Debug profile builds deps at `opt-level = 2` (gpui is too slow unoptimized). Clean debug build ≈ 1.5 min.
 - 2026-11-28 — Plan approved; docs/rust/ created.
 
-## Phase 1
+## Phase 1 — done
+
+`crates/tata-core`, 47 tests, no GUI deps.
+
+| Module | Replaces (Python) | Notes |
+|---|---|---|
+| `rubric` | `rubric.py`, criterion math in `scoring.py` | Rating levels are typed indices (lowest first) with per-level guidance text for the grading schema. Validation lists every problem, incl. duplicate slugs. |
+| `score` | `scoring.py` `score_submission` | Structured `ScoreRow`s for the review UI + Markdown/plain/HTML rendering, slim detail, exam blank-question collapse. |
+| `provider` | `provider.py` | Modes `tool_call` / `json_schema` / `json` (instructor names accepted as aliases). Optional api_key; `${VAR}` placeholders. |
+| `settings` | section models of `assignment_config.py` | Layered workspace < course < assignment; per-field `Issue`s for inline display; missing rubric/provider = "not ready", not an error. |
+| `workspace` | path discovery in `assignment_config.py`, `fetch_pipeline.py` | Explicit layout (`tata.toml`, `library/`, `courses/<id>/<id>/`); `init` seeds bundled prompts/rubric/Ollama provider (`crates/tata-core/assets/`). |
+| `hash` | `caching.py` digests | blake3, length-prefixed parts, memoized file digests. |
+| `store` | `.cache/*.json`, student half of `aliases.py` | SQLite `.tata/state.db`: roster (+aliases), submissions, stage results keyed by input hash, TA grade overrides. |
+| `edit` | `config_edit.py` | toml_edit, comments preserved, atomic save. |
+
+### Intentional behavior changes
+- `grading = "strict"` awards the top level of *any* scale (Python compared to `"correct"`, so likert top marks scored 0 under strict).
+- Unknown rating labels are scoring errors (Python silently scored 0 for non-custom schemes).
+- Twelve `strip_html_*`/`convert_html_tables` toggles collapse into `processing.clean_html`; nbconvert template and copydetect path knobs are gone.
+- Course/assignment display names come from Canvas (stored in `course.toml`/`assignment.toml`); student aliases live in the store.
+- `grading.max_parallel` range widened to 1–64 (Python capped at 10).
+
+## Phase 2
 
 ## Open risks / notes
 
