@@ -1,6 +1,9 @@
 //! `tata mcp` speaks MCP over stdio: initialize, list tools, call them.
 
-#![allow(clippy::needless_pass_by_value, reason = "json! literals read best passed inline")]
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "json! literals read best passed inline"
+)]
 
 use std::{
     io::{BufRead, BufReader, Write},
