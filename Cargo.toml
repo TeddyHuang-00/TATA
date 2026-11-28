@@ -15,8 +15,10 @@ tata-convert = { path = "crates/tata-convert" }
 tata-core = { path = "crates/tata-core" }
 tata-llm = { path = "crates/tata-llm" }
 tata-pipeline = { path = "crates/tata-pipeline" }
+tata-service = { path = "crates/tata-service" }
 
 # Data
+schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 toml_edit = "0.25"
