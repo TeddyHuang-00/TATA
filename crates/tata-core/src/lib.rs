@@ -6,6 +6,7 @@
 //! ([`settings`]), the on-disk workspace ([`workspace`]), and machine state
 //! ([`store`], [`hash`]).
 
+pub mod edit;
 pub mod hash;
 pub mod provider;
 pub mod rubric;
