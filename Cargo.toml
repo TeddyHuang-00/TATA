@@ -18,7 +18,7 @@ toml = "1"
 toml_edit = "0.25"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9"
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 blake3 = { version = "1.8", features = ["mmap"] }
 
 # Async / HTTP
