@@ -5,6 +5,13 @@ all-features = false
 yanked = "deny"
 # gpui pulls several unmaintained transitive crates we cannot replace; only flag our direct deps.
 unmaintained = "workspace"
+ignore = [
+  # calamine 0.37 (via anytomd 1.3, which pins it) can panic/OOM on crafted
+  # OLE2 (.xls/.xlsb) input. tata-convert only passes files with a ZIP
+  # signature to anytomd and catches panics, so the CFB parser is unreachable.
+  # Remove once anytomd depends on calamine >= 0.38.
+  { id = "RUSTSEC-2026-0436", reason = "OLE2 input rejected before calamine; see crates/tata-convert/src/office.rs" },
+]
 
 [licenses]
 confidence-threshold = 0.9
