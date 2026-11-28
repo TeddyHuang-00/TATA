@@ -8,7 +8,11 @@
 //! `CANVAS_ACCESS_TOKEN`, and provider keys via `${VAR}` placeholders or
 //! `TATA_<PROVIDER>_API_KEY`.
 //!
+//! `tata mcp` serves the same operations to MCP clients over stdio.
+//!
 //! Exit codes: 0 success, 1 error, 2 usage error, 3 some students failed.
+
+mod mcp;
 
 use std::{
     collections::HashMap,
@@ -113,6 +117,8 @@ enum Command {
         #[command(subcommand)]
         action: RubricAction,
     },
+    /// Serve TATA's operations to an MCP client (e.g. Claude Code) over stdio.
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -455,6 +461,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             })?;
         }
         Command::Rubric { action } => return rubric(&root, json, action),
+        Command::Mcp => mcp::serve(open(&root, Source::Mcp)?).await?,
     }
     Ok(ExitCode::SUCCESS)
 }

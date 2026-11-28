@@ -1,0 +1,393 @@
+//! `tata mcp`: TATA's operations as MCP tools over stdio (local only).
+//!
+//! Each tool calls the same `tata-service` method as the CLI and the app, and
+//! returns its typed response. Changes are recorded with source `mcp`.
+
+// rmcp's tool macros generate async trait methods without awaits.
+#![allow(clippy::unused_async_trait_impl)]
+
+use rmcp::{
+    Json, ServerHandler, ServiceExt,
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
+    model::{Implementation, ServerCapabilities, ServerConfig},
+    schemars::{self, JsonSchema},
+    tool, tool_handler, tool_router,
+    transport::stdio,
+};
+use serde::{Deserialize, Serialize};
+use tata_service::{
+    AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse, GradeView,
+    GradingSetup, JobStatus, OverrideRequest, RubricView, Service, SettingsPatch, StageName,
+    SubmissionView, WorkspaceStatus,
+};
+
+const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
+
+Typical flow: workspace_status → (list_canvas_courses / list_canvas_assignments → import_assignment) \
+→ get_grading_setup / set_grading_setup (rubric and provider must be chosen) → run_stages \
+(returns a job; poll job_status until it is no longer running) → assignment_status → get_grade / \
+get_submission → set_override to correct a criterion.
+
+Stages: fetch (download from Canvas), convert (to Markdown), grade (LLM), score (apply rubric + \
+overrides). Stages skip students whose inputs are unchanged, so rerunning is cheap and resumes \
+after interruptions. Grading with a local model can take minutes per student.
+
+Assignments are identified by course_id + assignment_id (Canvas ids); students by student_id.";
+
+/// An imported assignment.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct Target {
+    /// Canvas course id.
+    course_id: u64,
+    /// Canvas assignment id.
+    assignment_id: u64,
+}
+
+impl Target {
+    fn key(&self) -> AssignmentKey {
+        AssignmentKey {
+            course_id: self.course_id,
+            assignment_id: self.assignment_id,
+        }
+    }
+}
+
+#[allow(
+    clippy::struct_field_names,
+    reason = "field names are the tool's public contract"
+)]
+#[derive(Debug, Deserialize, JsonSchema)]
+struct StudentTarget {
+    course_id: u64,
+    assignment_id: u64,
+    /// Canvas user id of the student.
+    student_id: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CoursesParams {
+    /// Include courses where you are not a TA or teacher.
+    #[serde(default)]
+    all: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CourseParams {
+    course_id: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SetupParams {
+    course_id: u64,
+    assignment_id: u64,
+    #[serde(flatten)]
+    patch: SettingsPatch,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RunParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// Stages to run in order; empty or absent means all four.
+    #[serde(default)]
+    stages: Vec<StageName>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct JobParams {
+    job_id: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct OverrideParams {
+    course_id: u64,
+    assignment_id: u64,
+    student_id: u64,
+    #[serde(flatten)]
+    request: OverrideRequest,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RubricName {
+    /// Library rubric name (without .toml).
+    name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RubricText {
+    /// Rubric TOML: [[criterion]] tables with name, desc, pts, rating, and optional grading.
+    toml: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SaveRubricParams {
+    name: String,
+    toml: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Courses {
+    courses: Vec<CanvasCourse>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Assignments {
+    assignments: Vec<CanvasAssignment>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Jobs {
+    jobs: Vec<JobStatus>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Validation {
+    valid: bool,
+    problems: Vec<String>,
+}
+
+type ToolResult<T> = Result<Json<T>, String>;
+
+fn ok<T>(result: tata_service::Result<T>) -> ToolResult<T> {
+    result.map(Json).map_err(|e| e.to_string())
+}
+
+#[derive(Clone)]
+pub(crate) struct TataMcp {
+    service: Service,
+    tool_router: ToolRouter<Self>,
+}
+
+#[tool_router(router = tool_router)]
+impl TataMcp {
+    fn new(service: Service) -> Self {
+        Self {
+            service,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        description = "Workspace overview: Canvas connection, library rubrics/prompts/providers, imported courses and assignments.",
+        annotations(read_only_hint = true)
+    )]
+    async fn workspace_status(&self) -> ToolResult<WorkspaceStatus> {
+        ok(self.service.workspace_status())
+    }
+
+    #[tool(
+        description = "List active Canvas courses (teaching courses unless all=true).",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_canvas_courses(
+        &self,
+        Parameters(p): Parameters<CoursesParams>,
+    ) -> ToolResult<Courses> {
+        ok(self
+            .service
+            .canvas_courses(p.all)
+            .await
+            .map(|courses| Courses { courses }))
+    }
+
+    #[tool(
+        description = "List a Canvas course's assignments, marking those already imported.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_canvas_assignments(
+        &self,
+        Parameters(p): Parameters<CourseParams>,
+    ) -> ToolResult<Assignments> {
+        ok(self
+            .service
+            .canvas_assignments(p.course_id)
+            .await
+            .map(|assignments| Assignments { assignments }))
+    }
+
+    #[tool(
+        description = "Import a Canvas assignment (and its course) into the workspace.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn import_assignment(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<AssignmentInfo> {
+        ok(self.service.import_assignment(t.key()).await)
+    }
+
+    #[tool(
+        description = "Show an assignment's rubric, provider, prompts, and options, and what is still missing before grading.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_grading_setup(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<GradingSetup> {
+        ok(self.service.grading_setup(t.key()))
+    }
+
+    #[tool(
+        description = "Change an assignment's rubric, provider, prompts, max_parallel, or visual_evaluation. Omitted fields stay unchanged; names must exist in the library.",
+        annotations(destructive_hint = false, idempotent_hint = true)
+    )]
+    async fn set_grading_setup(
+        &self,
+        Parameters(p): Parameters<SetupParams>,
+    ) -> ToolResult<GradingSetup> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.set_grading_setup(key, &p.patch))
+    }
+
+    #[tool(
+        description = "Every student of an assignment: submission state (late/missing), convert and grade state with errors, score, and hand edits with their source.",
+        annotations(read_only_hint = true)
+    )]
+    async fn assignment_status(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<AssignmentStatus> {
+        ok(self.service.assignment_status(t.key()))
+    }
+
+    #[tool(
+        description = "A student's submission as the Markdown the model grades, plus original file and image names.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_submission(
+        &self,
+        Parameters(s): Parameters<StudentTarget>,
+    ) -> ToolResult<SubmissionView> {
+        let key = AssignmentKey {
+            course_id: s.course_id,
+            assignment_id: s.assignment_id,
+        };
+        ok(self.service.submission(key, s.student_id))
+    }
+
+    #[tool(
+        description = "A student's grade per criterion: allowed levels, effective and model rating, feedback, the model's reasoning, points, and any hand edit.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_grade(&self, Parameters(s): Parameters<StudentTarget>) -> ToolResult<GradeView> {
+        let key = AssignmentKey {
+            course_id: s.course_id,
+            assignment_id: s.assignment_id,
+        };
+        ok(self.service.grade(key, s.student_id))
+    }
+
+    #[tool(
+        description = "Correct one criterion of a student's grade: set rating and/or feedback, or clear=true to restore the model's verdict. Returns the updated grade. Recorded as an MCP edit.",
+        annotations(destructive_hint = false, idempotent_hint = true)
+    )]
+    async fn set_override(
+        &self,
+        Parameters(p): Parameters<OverrideParams>,
+    ) -> ToolResult<GradeView> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.set_override(key, p.student_id, &p.request))
+    }
+
+    #[tool(
+        description = "Start pipeline stages (fetch, convert, grade, score) for an assignment in the background. Returns a job; poll job_status until state is not 'running'.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn run_stages(&self, Parameters(p): Parameters<RunParams>) -> ToolResult<JobStatus> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.start_run(key, p.stages))
+    }
+
+    #[tool(
+        description = "Progress of a job started by run_stages: current stage, counts, per-student failures, notices.",
+        annotations(read_only_hint = true)
+    )]
+    async fn job_status(&self, Parameters(p): Parameters<JobParams>) -> ToolResult<JobStatus> {
+        ok(self.service.job_status(p.job_id))
+    }
+
+    #[tool(
+        description = "All jobs started in this session.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_jobs(&self) -> ToolResult<Jobs> {
+        Ok(Json(Jobs {
+            jobs: self.service.jobs(),
+        }))
+    }
+
+    #[tool(
+        description = "Stop a job after the students in progress; finished work is kept.",
+        annotations(destructive_hint = false)
+    )]
+    async fn cancel_job(&self, Parameters(p): Parameters<JobParams>) -> ToolResult<JobStatus> {
+        ok(self.service.cancel_job(p.job_id))
+    }
+
+    #[tool(
+        description = "A library rubric: criteria with ids, points, scales, grading schemes, and the TOML text.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_rubric(&self, Parameters(p): Parameters<RubricName>) -> ToolResult<RubricView> {
+        ok(self.service.rubric(&p.name))
+    }
+
+    #[tool(
+        description = "Check rubric TOML and list every problem without saving.",
+        annotations(read_only_hint = true)
+    )]
+    async fn validate_rubric(
+        &self,
+        Parameters(p): Parameters<RubricText>,
+    ) -> ToolResult<Validation> {
+        let problems = Service::validate_rubric(&p.toml);
+        Ok(Json(Validation {
+            valid: problems.is_empty(),
+            problems,
+        }))
+    }
+
+    #[tool(
+        description = "Validate and save a rubric to the library under a name, replacing any rubric with that name.",
+        annotations(destructive_hint = true, idempotent_hint = true)
+    )]
+    async fn save_rubric(
+        &self,
+        Parameters(p): Parameters<SaveRubricParams>,
+    ) -> ToolResult<RubricView> {
+        ok(self.service.save_rubric(&p.name, &p.toml))
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for TataMcp {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("tata", env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+}
+
+/// Serves until the client disconnects.
+pub(crate) async fn serve(service: Service) -> anyhow::Result<()> {
+    let running = TataMcp::new(service).serve(stdio()).await?;
+    running.waiting().await?;
+    Ok(())
+}
