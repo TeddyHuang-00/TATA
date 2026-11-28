@@ -1,0 +1,235 @@
+//! The window frame: course sidebar on the left, the open assignment on the right.
+
+use ely_core::{
+    feedback::EmptyState,
+    layout::Sidebar,
+    primitives::{FocusScope, Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
+    typography::Caption,
+};
+use gpui_kit::{
+    App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
+};
+
+use crate::{
+    state::{AppState, CourseNode},
+    views::assignment::AssignmentView,
+};
+
+pub struct Shell {
+    focus: FocusHandle,
+    state: Entity<AppState>,
+    assignment: Entity<AssignmentView>,
+}
+
+impl Shell {
+    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let assignment = cx.new(|cx| AssignmentView::new(state.clone(), cx));
+        Self {
+            focus: cx.focus_handle(),
+            state,
+            assignment,
+        }
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = &cx.theme().colors;
+        let state = self.state.read(cx);
+        let content = if let Some(error) = &state.error {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    EmptyState::new(
+                        "open-error",
+                        IconName::OctagonAlert,
+                        "Workspace unavailable",
+                    )
+                    .body(error.clone()),
+                )
+                .into_any_element()
+        } else if state.selected.is_some() {
+            self.assignment.clone().into_any_element()
+        } else {
+            welcome(state.courses.is_empty()).into_any_element()
+        };
+
+        FocusScope::new(&self.focus)
+            .root()
+            .size_full()
+            .flex()
+            .bg(colors.bg)
+            .text_color(colors.fg)
+            .child(Sidebar::new("courses", false).child(sidebar(&self.state, cx)))
+            .child(div().flex_1().h_full().min_w_0().child(content))
+    }
+}
+
+fn welcome(no_courses: bool) -> impl IntoElement {
+    let (title, body) = if no_courses {
+        (
+            "Welcome to TATA",
+            "Import a course from Canvas to get started. Its assignments will appear on the left.",
+        )
+    } else {
+        (
+            "Pick an assignment",
+            "Choose an assignment on the left to fetch, grade, and review submissions.",
+        )
+    };
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(EmptyState::new("welcome", IconName::NotebookPen, title).body(body))
+}
+
+fn sidebar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let s = state.read(cx);
+    let mut column = div()
+        .id("course-list")
+        .size_full()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .p_3()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .pt_1()
+                .child(
+                    Icon::new(IconName::NotebookPen)
+                        .size(IconSize::Md)
+                        .color(theme.colors.accent),
+                )
+                .child(
+                    div()
+                        .text_size(theme.text_size(TextSize::Lg))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("TATA"),
+                ),
+        );
+    for node in &s.courses {
+        column = column.child(course_section(state, node, s.selected, cx));
+    }
+    if s.courses.is_empty() && s.error.is_none() {
+        column = column.child(div().px_2().child(Caption::new("No courses yet.")));
+    }
+    column
+}
+
+fn course_section(
+    state: &Entity<AppState>,
+    node: &CourseNode,
+    selected: Option<(u64, u64)>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let s = state.read(cx);
+    let mut section = div().flex().flex_col().gap_0p5().child(
+        div()
+            .px_2()
+            .pb_1()
+            .text_size(theme.text_size(TextSize::Xs))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.colors.fg_subtle)
+            .child(short_course_name(&node.course.name)),
+    );
+    for assignment in &node.assignments {
+        let is_selected = selected == Some((node.course.id, assignment.id));
+        let running = s.is_running(assignment.id);
+        let course_id = node.course.id;
+        let assignment_id = assignment.id;
+        let state = state.clone();
+        section = section.child(
+            div()
+                .id(SharedString::from(format!("assignment-{assignment_id}")))
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(theme.control_height(ControlSize::Md))
+                .px_2()
+                .rounded(theme.radius(Radius::Md))
+                .text_size(theme.text_size(TextSize::Sm))
+                .cursor_pointer()
+                .when(is_selected, |row| {
+                    row.bg(theme.colors.selection).text_color(theme.colors.fg)
+                })
+                .when(!is_selected, |row| {
+                    row.text_color(theme.colors.fg_muted)
+                        .hover(|style| style.bg(theme.colors.hover))
+                })
+                .child(
+                    Icon::new(if running {
+                        IconName::Hourglass
+                    } else {
+                        IconName::FileText
+                    })
+                    .size(IconSize::Sm)
+                    .color(if running {
+                        theme.colors.accent
+                    } else {
+                        theme.colors.fg_subtle
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(assignment.name.clone()),
+                )
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| s.select(course_id, assignment_id, cx));
+                }),
+        );
+    }
+    section.max_w(px(260.))
+}
+
+/// Canvas course names are long ("202680-Fall 2026-ITCS-5153-051:…");
+/// keep the part a person would say.
+pub fn short_course_name(name: &str) -> String {
+    let parts: Vec<&str> = name.split('-').collect();
+    if parts.len() >= 5 && parts[0].chars().all(|c| c.is_ascii_digit()) {
+        let code = format!("{} {}", parts[2], parts[3]);
+        let term = parts[1];
+        format!("{code} · {term}")
+    } else {
+        name.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_course_name;
+
+    #[test]
+    fn course_names_are_shortened() {
+        assert_eq!(
+            short_course_name("202680-Fall 2026-ITCS-5153-051:ITCS-5153-081_Combined"),
+            "ITCS 5153 · Fall 2026"
+        );
+        assert_eq!(
+            short_course_name("Sandbox Course-nhuang1"),
+            "Sandbox Course-nhuang1"
+        );
+    }
+}

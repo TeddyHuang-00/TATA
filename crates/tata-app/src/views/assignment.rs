@@ -1,0 +1,420 @@
+//! One assignment: a single "Run all" action, live stage progress, and a
+//! table of students with their status and score.
+
+use ely_core::{
+    buttons::{Button, ButtonVariant},
+    data_display::{Badge, Tone},
+    layout::Page,
+    motion::ProgressBar,
+    primitives::IconName,
+    theme::{ActiveTheme, Radius, TextSize},
+    typography::Caption,
+};
+use gpui_kit::{
+    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+};
+use tata_core::{store::Stage as StoreStage, workspace::Assignment};
+use tata_pipeline::{ConvertRecord, ItemStatus, Stage};
+
+use crate::{state::AppState, views::shell::short_course_name};
+
+/// One table row, rebuilt from the store and the live job.
+#[derive(Debug, Clone, PartialEq)]
+struct StudentRow {
+    id: u64,
+    name: String,
+    submitted: bool,
+    late: bool,
+    converted: Cell,
+    graded: Cell,
+    score: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Cell {
+    Empty,
+    Working,
+    Ok(Option<String>),
+    Failed(String),
+}
+
+pub struct AssignmentView {
+    state: Entity<AppState>,
+    rows: Vec<StudentRow>,
+    /// What `rows` were built from, so unchanged state skips the rebuild.
+    built_for: Option<(u64, usize, bool)>,
+}
+
+impl AssignmentView {
+    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&state, |this, _, cx| {
+            this.refresh(cx);
+            cx.notify();
+        })
+        .detach();
+        let mut view = Self {
+            state,
+            rows: Vec::new(),
+            built_for: None,
+        };
+        view.refresh(cx);
+        view
+    }
+
+    fn refresh(&mut self, cx: &App) {
+        let state = self.state.read(cx);
+        let Some(assignment) = state.selected_assignment() else {
+            self.rows.clear();
+            self.built_for = None;
+            return;
+        };
+        let job = state.jobs.get(&assignment.id);
+        let key = (
+            assignment.id,
+            job.map_or(0, |j| j.done + j.summaries.len() * 10_000),
+            job.is_some_and(|j| j.running),
+        );
+        if self.built_for == Some(key) {
+            return;
+        }
+        self.built_for = Some(key);
+        self.rows = build_rows(state, assignment).unwrap_or_default();
+    }
+}
+
+fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<StudentRow>> {
+    let Some(pipeline) = &state.pipeline else {
+        return Ok(Vec::new());
+    };
+    let store = &pipeline.store;
+    let roster = store.students(assignment.course_id)?;
+    let submission_meta = store.submissions(assignment.id)?;
+    let convert_results = store.stage_results(assignment.id, StoreStage::Convert)?;
+    let grade_results = store.stage_results(assignment.id, StoreStage::Grade)?;
+    let rubric = pipeline
+        .workspace
+        .settings(assignment)
+        .ok()
+        .and_then(|s| s.grading.rubric)
+        .and_then(|name| pipeline.workspace.rubric(&name).ok());
+    let job = state.jobs.get(&assignment.id);
+
+    let mut rows: Vec<StudentRow> = roster
+        .iter()
+        .filter_map(|student| {
+            let sub = submission_meta
+                .iter()
+                .find(|s| s.student_id == student.id)?;
+            let submitted = sub.submitted_at.is_some();
+            let converted = match convert_results.iter().find(|r| r.student_id == student.id) {
+                Some(r) => match &r.outcome {
+                    Ok(v) => {
+                        let rec: Option<ConvertRecord> = serde_json::from_value(v.clone()).ok();
+                        Cell::Ok(rec.and_then(|r| {
+                            (!r.warnings.is_empty())
+                                .then(|| format!("{} warning(s)", r.warnings.len()))
+                        }))
+                    }
+                    Err(e) => Cell::Failed(e.clone()),
+                },
+                None => Cell::Empty,
+            };
+            let mut score_text = None;
+            let graded = match grade_results.iter().find(|r| r.student_id == student.id) {
+                Some(r) => match &r.outcome {
+                    Ok(v) => {
+                        if let (Some(rubric), Ok(record)) = (
+                            &rubric,
+                            serde_json::from_value::<tata_pipeline::GradeRecord>(v.clone()),
+                        ) && let Ok(Ok(scored)) = tata_pipeline::score_student(
+                            store,
+                            rubric,
+                            assignment.id,
+                            student.id,
+                            &record.response,
+                        ) {
+                            score_text = Some(format!(
+                                "{:.1} / {:.1}",
+                                scored.report.total, scored.report.max
+                            ));
+                        }
+                        Cell::Ok(None)
+                    }
+                    Err(e) => Cell::Failed(e.clone()),
+                },
+                None => Cell::Empty,
+            };
+            Some(StudentRow {
+                id: student.id,
+                name: student.display_name().to_owned(),
+                submitted,
+                late: sub.late,
+                converted,
+                graded,
+                score: score_text,
+            })
+        })
+        .collect();
+
+    // Live progress wins over stored results while a job runs.
+    if let Some(job) = job.filter(|j| j.running) {
+        let current = job.stage;
+        for row in &mut rows {
+            let progress = job.students.get(&row.id);
+            for (stage, cell) in [
+                (Stage::Convert, &mut row.converted),
+                (Stage::Grade, &mut row.graded),
+            ] {
+                if current == Some(stage) {
+                    match progress.filter(|p| p.stage == stage) {
+                        Some(p) => {
+                            if let ItemStatus::Failed(m) = &p.status {
+                                *cell = Cell::Failed(m.clone());
+                            }
+                        }
+                        None if row.submitted => *cell = Cell::Working,
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+    rows.sort_by(|a, b| b.submitted.cmp(&a.submitted).then(a.name.cmp(&b.name)));
+    Ok(rows)
+}
+
+impl Render for AssignmentView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.state.read(cx);
+        let Some(assignment) = state.selected_assignment().cloned() else {
+            return div().into_any_element();
+        };
+        let course = state
+            .courses
+            .iter()
+            .find(|c| c.course.id == assignment.course_id)
+            .map_or_else(String::new, |c| short_course_name(&c.course.name));
+        let job = state.jobs.get(&assignment.id);
+        let running = job.is_some_and(|j| j.running);
+        let theme = cx.theme();
+
+        let page = header(&self.state, &assignment, course, running);
+
+        let submitted = self.rows.iter().filter(|r| r.submitted).count();
+        let graded = self.rows.iter().filter(|r| r.score.is_some()).count();
+        let mut status = div().flex().flex_col().gap_2().child(
+            div()
+                .flex()
+                .gap_6()
+                .child(stat("Students", self.rows.len().to_string(), cx))
+                .child(stat("Submitted", submitted.to_string(), cx))
+                .child(stat("Graded", graded.to_string(), cx)),
+        );
+        if let Some(job) = job {
+            let label = match (job.running, job.stage) {
+                (true, Some(current)) => {
+                    format!("{} · {}/{}", current.label(), job.done, job.total)
+                }
+                (true, None) => "Starting…".to_owned(),
+                (false, _) => match &job.error {
+                    Some(e) => format!("Stopped: {e}"),
+                    None if job.cancel.is_cancelled() => "Stopped".to_owned(),
+                    None => "Finished".to_owned(),
+                },
+            };
+            status = status
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().w(px(320.)).child(if job.running {
+                            ProgressBar::new("job-progress", job.fraction())
+                        } else {
+                            ProgressBar::new("job-progress", 1.0)
+                        }))
+                        .child(
+                            div()
+                                .text_size(theme.text_size(TextSize::Sm))
+                                .text_color(if job.error.is_some() {
+                                    theme.colors.danger
+                                } else {
+                                    theme.colors.fg_muted
+                                })
+                                .child(label),
+                        ),
+                )
+                .children(job.notices.iter().map(|n| Caption::new(n.clone())));
+        }
+
+        div()
+            .id("assignment-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .child(page.child(status).child(table(&self.rows, cx)))
+            .into_any_element()
+    }
+}
+
+/// Title, course, and the run controls.
+fn header(
+    state: &Entity<AppState>,
+    assignment: &Assignment,
+    course: String,
+    running: bool,
+) -> Page {
+    let app_state = state.clone();
+    let target = assignment.clone();
+    let primary = if running {
+        let state = app_state.clone();
+        let id = assignment.id;
+        Button::new("stop", "Stop")
+            .icon(IconName::Pause)
+            .variant(ButtonVariant::Outline)
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.cancel(id, cx)))
+    } else {
+        Button::new("run-all", "Run all")
+            .icon(IconName::Play)
+            .variant(ButtonVariant::Primary)
+            .on_click(move |_, _, cx| {
+                let target = target.clone();
+                app_state.update(cx, |s, cx| s.run(&target, Stage::ALL.to_vec(), cx));
+            })
+    };
+
+    let mut page = Page::new(assignment.name.clone())
+        .subtitle(course)
+        .action(primary);
+    for stage in Stage::ALL {
+        let state = state.clone();
+        let target = assignment.clone();
+        page = page.action(
+            Button::new(
+                SharedString::from(format!("stage-{}", stage.label())),
+                stage.label(),
+            )
+            .variant(ButtonVariant::Ghost)
+            .disabled(running)
+            .on_click(move |_, _, cx| {
+                let target = target.clone();
+                state.update(cx, |s, cx| s.run(&target, vec![stage], cx));
+            }),
+        );
+    }
+
+    page
+}
+
+fn stat(label: &'static str, value: String, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .text_size(theme.text_size(TextSize::Xl))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(value),
+        )
+        .child(Caption::new(label))
+}
+
+fn cell(cell: &Cell) -> impl IntoElement {
+    // Wrapped so the badge keeps its natural width inside the grid column.
+    div().flex().child(match cell {
+        Cell::Empty => Badge::new("—").tone(Tone::Neutral),
+        Cell::Working => Badge::new("working…").tone(Tone::Info),
+        Cell::Ok(None) => Badge::new("done").tone(Tone::Success),
+        Cell::Ok(Some(note)) => Badge::new(note.clone()).tone(Tone::Warning),
+        Cell::Failed(_) => Badge::new("failed").tone(Tone::Danger),
+    })
+}
+
+fn table(rows: &[StudentRow], cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let header = |label: &'static str| {
+        div()
+            .text_size(theme.text_size(TextSize::Xs))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.colors.fg_subtle)
+            .child(label)
+    };
+    let row_frame = || {
+        div()
+            .grid()
+            .grid_cols(5)
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+    };
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border)
+        .child(
+            row_frame()
+                .bg(theme.colors.sunken)
+                .rounded_t(theme.radius(Radius::Lg))
+                .child(header("Student"))
+                .child(header("Submission"))
+                .child(header("Converted"))
+                .child(header("Graded"))
+                .child(header("Score")),
+        );
+    if rows.is_empty() {
+        body = body.child(div().p_6().child(Caption::new(
+            "No students yet — press Run all to fetch submissions from Canvas.",
+        )));
+    }
+    for row in rows {
+        let error = match (&row.converted, &row.graded) {
+            (Cell::Failed(e), _) | (_, Cell::Failed(e)) => Some(e.clone()),
+            _ => None,
+        };
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(theme.colors.border)
+                .when(!row.submitted, |r| r.text_color(theme.colors.fg_subtle))
+                .child(
+                    row_frame()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(theme.text_size(TextSize::Sm))
+                                .child(row.name.clone()),
+                        )
+                        .child(div().flex().child(match (row.submitted, row.late) {
+                            (false, _) => Badge::new("missing").tone(Tone::Neutral),
+                            (true, true) => Badge::new("late").tone(Tone::Warning),
+                            (true, false) => Badge::new("on time").tone(Tone::Success),
+                        }))
+                        .child(cell(&row.converted))
+                        .child(cell(&row.graded))
+                        .child(
+                            div()
+                                .text_size(theme.text_size(TextSize::Sm))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(row.score.clone().unwrap_or_else(|| "—".to_owned())),
+                        ),
+                )
+                .when_some(error, |r, e| {
+                    r.child(
+                        div()
+                            .px_3()
+                            .pb_2()
+                            .text_size(theme.text_size(TextSize::Xs))
+                            .text_color(theme.colors.danger)
+                            .child(e),
+                    )
+                }),
+        );
+    }
+    body
+}
