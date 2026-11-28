@@ -5,6 +5,7 @@
 //! ([`score`]), LLM endpoints ([`provider`]), and layered settings
 //! ([`settings`]), and the on-disk workspace ([`workspace`]).
 
+pub mod hash;
 pub mod provider;
 pub mod rubric;
 pub mod score;
