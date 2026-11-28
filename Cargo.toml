@@ -20,6 +20,12 @@ rusqlite_migration = "2.9"
 serde_json = "1"
 blake3 = { version = "1.8", features = ["mmap"] }
 
+# Async / HTTP
+futures = "0.3"
+reqwest = { version = "0.13", features = ["json", "query", "stream", "gzip"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "fs", "time", "sync"] }
+url = "2.5"
+
 # GUI: one gpui snapshot shared by GPUI Kit 0.11 and Ely (git, pinned — Ely has no stable API yet)
 gpui-kit = "0.11"
 ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "0f9d1c7e3430573ab4ded61881aec956bf65dde6", default-features = false, features = ["fonts", "runtime_shaders"] }
@@ -32,6 +38,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Testing
 pretty_assertions = "1"
 tempfile = "3"
+wiremock = "0.6"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1,0 +1,474 @@
+//! HTTP access to the Canvas REST API.
+
+use std::{path::Path, time::Duration};
+
+use futures::TryStreamExt;
+use reqwest::{Response, StatusCode, header};
+use serde::de::DeserializeOwned;
+use tokio::io::AsyncWriteExt;
+use url::Url;
+
+use crate::models::{Assignment, Course, Profile, Submission};
+
+const PER_PAGE: &str = "100";
+const MAX_RETRIES: u32 = 5;
+
+/// Errors worded for the person using the app.
+#[derive(Debug, thiserror::Error)]
+pub enum CanvasError {
+    #[error("'{0}' is not a valid Canvas address (expected e.g. https://school.instructure.com)")]
+    BadBaseUrl(String),
+    #[error("Canvas rejected the access token — it may be mistyped, expired, or revoked")]
+    Unauthorized,
+    #[error("your Canvas account cannot access this ({0})")]
+    Forbidden(String),
+    #[error("Canvas could not find {0}")]
+    NotFound(String),
+    #[error("Canvas answered {status} for {path}: {message}")]
+    Http {
+        status: StatusCode,
+        path: String,
+        message: String,
+    },
+    #[error("cannot reach Canvas: {0}")]
+    Network(#[from] reqwest::Error),
+    #[error("unexpected response from Canvas for {path}: {message}")]
+    Decode { path: String, message: String },
+    #[error("cannot write {path}: {source}")]
+    Io {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+}
+
+/// A Canvas API client bound to one site and one token.
+#[derive(Clone)]
+pub struct CanvasClient {
+    http: reqwest::Client,
+    api: Url,
+    token: String,
+    /// Base delay for retries; shortened in tests.
+    backoff: Duration,
+}
+
+impl std::fmt::Debug for CanvasClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CanvasClient")
+            .field("api", &self.api.as_str())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CanvasClient {
+    /// `base_url` is the site address (`https://school.instructure.com`);
+    /// a trailing path such as `/courses/123` copied from the browser is ignored.
+    pub fn new(base_url: &str, token: &str) -> Result<Self, CanvasError> {
+        let trimmed = base_url.trim();
+        let with_scheme = if trimmed.contains("://") {
+            trimmed.to_owned()
+        } else {
+            format!("https://{trimmed}")
+        };
+        let mut api = Url::parse(&with_scheme)
+            .ok()
+            .filter(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
+            .ok_or_else(|| CanvasError::BadBaseUrl(base_url.to_owned()))?;
+        api.set_path("/api/v1/");
+        api.set_query(None);
+        api.set_fragment(None);
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("TATA/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120))
+            .build()?;
+        Ok(Self {
+            http,
+            api,
+            token: token.trim().to_owned(),
+            backoff: Duration::from_millis(500),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_backoff(mut self, backoff: Duration) -> Self {
+        self.backoff = backoff;
+        self
+    }
+
+    /// The site address this client talks to, e.g. `https://school.instructure.com/`.
+    pub fn site(&self) -> String {
+        let mut site = self.api.clone();
+        site.set_path("/");
+        site.to_string()
+    }
+
+    /// Who the token belongs to. Doubles as a connection test.
+    pub async fn profile(&self) -> Result<Profile, CanvasError> {
+        self.get_one("users/self", &[]).await
+    }
+
+    /// Courses the user is actively enrolled in (as TA, teacher, or student).
+    pub async fn courses(&self) -> Result<Vec<Course>, CanvasError> {
+        self.get_all(
+            "courses",
+            &[("enrollment_state", "active"), ("include[]", "term")],
+        )
+        .await
+    }
+
+    pub async fn assignments(&self, course_id: u64) -> Result<Vec<Assignment>, CanvasError> {
+        self.get_all(
+            &format!("courses/{course_id}/assignments"),
+            &[("order_by", "due_at")],
+        )
+        .await
+    }
+
+    pub async fn assignment(
+        &self,
+        course_id: u64,
+        assignment_id: u64,
+    ) -> Result<Assignment, CanvasError> {
+        self.get_one(
+            &format!("courses/{course_id}/assignments/{assignment_id}"),
+            &[],
+        )
+        .await
+    }
+
+    /// Every student's current submission, with user names and attachments.
+    pub async fn submissions(
+        &self,
+        course_id: u64,
+        assignment_id: u64,
+    ) -> Result<Vec<Submission>, CanvasError> {
+        self.get_all(
+            &format!("courses/{course_id}/assignments/{assignment_id}/submissions"),
+            &[("include[]", "user")],
+        )
+        .await
+    }
+
+    /// Streams a file (e.g. an attachment URL) to `dest`, atomically.
+    pub async fn download(&self, url: &str, dest: &Path) -> Result<u64, CanvasError> {
+        let response = self.send(url, &[]).await?;
+        let io_err = |path: &Path| {
+            let path = path.to_owned();
+            move |source| CanvasError::Io { path, source }
+        };
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(io_err(parent))?;
+        }
+        let tmp = dest.with_extension("part~");
+        let mut file = tokio::fs::File::create(&tmp).await.map_err(io_err(&tmp))?;
+        let mut stream = response.bytes_stream();
+        let mut written = 0u64;
+        let result: Result<(), CanvasError> = async {
+            while let Some(chunk) = stream.try_next().await? {
+                file.write_all(&chunk).await.map_err(io_err(&tmp))?;
+                written += chunk.len() as u64;
+            }
+            file.flush().await.map_err(io_err(&tmp))?;
+            Ok(())
+        }
+        .await;
+        drop(file);
+        if let Err(err) = result {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(err);
+        }
+        tokio::fs::rename(&tmp, dest).await.map_err(io_err(dest))?;
+        Ok(written)
+    }
+
+    // ----- plumbing -----
+
+    fn endpoint(&self, path: &str) -> Result<Url, CanvasError> {
+        self.api
+            .join(path)
+            .map_err(|_| CanvasError::BadBaseUrl(path.to_owned()))
+    }
+
+    async fn get_one<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, CanvasError> {
+        let url = self.endpoint(path)?;
+        let response = self.send(url.as_str(), query).await?;
+        decode(path, response).await
+    }
+
+    /// Follows `Link: <…>; rel="next"` until the last page.
+    async fn get_all<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Vec<T>, CanvasError> {
+        let mut query = query.to_vec();
+        query.push(("per_page", PER_PAGE));
+        let first = self.endpoint(path)?;
+        let mut items = Vec::new();
+        let mut next = Some((first.to_string(), true));
+        while let Some((url, is_first)) = next.take() {
+            // The `next` links already carry the query string.
+            let params: &[(&str, &str)] = if is_first { &query } else { &[] };
+            let response = self.send(&url, params).await?;
+            next = next_link(response.headers()).map(|u| (u, false));
+            let page: Vec<T> = decode(path, response).await?;
+            items.extend(page);
+        }
+        Ok(items)
+    }
+
+    /// Sends a GET with auth, retrying rate limits and server errors.
+    async fn send(&self, url: &str, query: &[(&str, &str)]) -> Result<Response, CanvasError> {
+        let mut attempt = 0;
+        loop {
+            let result = self
+                .http
+                .get(url)
+                .bearer_auth(&self.token)
+                .query(query)
+                .send()
+                .await;
+            let retryable = match &result {
+                Ok(r) => is_retryable(r),
+                Err(e) => e.is_timeout() || e.is_connect(),
+            };
+            if retryable && attempt < MAX_RETRIES {
+                attempt += 1;
+                let delay = self.backoff * 2u32.pow(attempt - 1);
+                tracing::warn!(url, attempt, ?delay, "Canvas busy; retrying");
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            return check(url, result?).await;
+        }
+    }
+}
+
+fn is_retryable(response: &Response) -> bool {
+    let status = response.status();
+    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        return true;
+    }
+    // Canvas signals throttling with 403 and an exhausted rate-limit budget.
+    status == StatusCode::FORBIDDEN
+        && response
+            .headers()
+            .get("x-rate-limit-remaining")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<f64>().ok())
+            .is_some_and(|remaining| remaining <= 0.0)
+}
+
+async fn check(url: &str, response: Response) -> Result<Response, CanvasError> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let path = Url::parse(url).map_or_else(|_| url.to_owned(), |u| u.path().to_owned());
+    let body = response.text().await.unwrap_or_default();
+    let message = canvas_message(&body).unwrap_or_else(|| body.chars().take(200).collect());
+    Err(match status {
+        StatusCode::UNAUTHORIZED => CanvasError::Unauthorized,
+        StatusCode::FORBIDDEN => CanvasError::Forbidden(path),
+        StatusCode::NOT_FOUND => CanvasError::NotFound(path),
+        _ => CanvasError::Http {
+            status,
+            path,
+            message,
+        },
+    })
+}
+
+/// Canvas errors look like `{"errors":[{"message":"…"}]}`.
+fn canvas_message(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let messages: Vec<&str> = value
+        .get("errors")?
+        .as_array()?
+        .iter()
+        .filter_map(|e| e.get("message")?.as_str())
+        .collect();
+    (!messages.is_empty()).then(|| messages.join("; "))
+}
+
+async fn decode<T: DeserializeOwned>(path: &str, response: Response) -> Result<T, CanvasError> {
+    let bytes = response.bytes().await?;
+    serde_json::from_slice(&bytes).map_err(|e| CanvasError::Decode {
+        path: path.to_owned(),
+        message: e.to_string(),
+    })
+}
+
+/// Extracts the `rel="next"` URL from a `Link` header.
+fn next_link(headers: &header::HeaderMap) -> Option<String> {
+    let link = headers.get(header::LINK)?.to_str().ok()?;
+    link.split(',').find_map(|part| {
+        let (target, params) = part.split_once(';')?;
+        let is_next = params
+            .split(';')
+            .any(|p| p.trim().replace(' ', "") == "rel=\"next\"");
+        is_next.then(|| {
+            target
+                .trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .to_owned()
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header, method, path, query_param},
+    };
+
+    use super::*;
+
+    fn client(server: &MockServer) -> CanvasClient {
+        CanvasClient::new(&server.uri(), "tok")
+            .unwrap()
+            .with_backoff(Duration::from_millis(1))
+    }
+
+    #[test]
+    fn base_url_is_normalized() {
+        let c = CanvasClient::new("school.instructure.com/courses/12?x=1", "t").unwrap();
+        assert_eq!(c.api.as_str(), "https://school.instructure.com/api/v1/");
+        assert_eq!(c.site(), "https://school.instructure.com/");
+        assert!(CanvasClient::new("not a url", "t").is_err());
+        assert!(CanvasClient::new("ftp://x.edu", "t").is_err());
+    }
+
+    #[test]
+    fn link_header_parsing() {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(
+            header::LINK,
+            "<https://x/api/v1/courses?page=1>; rel=\"current\",\
+             <https://x/api/v1/courses?page=2&per_page=100>; rel=\"next\""
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            next_link(&headers).as_deref(),
+            Some("https://x/api/v1/courses?page=2&per_page=100")
+        );
+        headers.insert(header::LINK, "<https://x/a>; rel=\"last\"".parse().unwrap());
+        assert_eq!(next_link(&headers), None);
+    }
+
+    #[tokio::test]
+    async fn pagination_follows_next_links_with_auth() {
+        let server = MockServer::start().await;
+        let page2 = format!("{}/api/v1/courses?page=2&per_page=100", server.uri());
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses"))
+            .and(query_param("enrollment_state", "active"))
+            .and(header("authorization", "Bearer tok"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("link", format!("<{page2}>; rel=\"next\"").as_str())
+                    .set_body_json(serde_json::json!([{"id": 1, "name": "A"}])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses"))
+            .and(query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([{"id": 2}])))
+            .mount(&server)
+            .await;
+        let courses = client(&server).courses().await.unwrap();
+        let ids: Vec<_> = courses.iter().map(|c| c.id).collect();
+        assert_eq!(ids, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn unauthorized_is_friendly() {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v1/users/self"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(
+                serde_json::json!({"errors": [{"message": "Invalid access token."}]}),
+            ))
+            .mount(&server)
+            .await;
+        let err = client(&server).profile().await.unwrap_err();
+        assert!(matches!(err, CanvasError::Unauthorized));
+        assert!(err.to_string().contains("access token"));
+    }
+
+    #[tokio::test]
+    async fn rate_limits_and_server_errors_are_retried() {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v1/users/self"))
+            .respond_with(ResponseTemplate::new(403).insert_header("x-rate-limit-remaining", "0.0"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/v1/users/self"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/api/v1/users/self"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": 7, "name": "TA"})),
+            )
+            .mount(&server)
+            .await;
+        let me = client(&server).profile().await.unwrap();
+        assert_eq!(me.name, "TA");
+    }
+
+    #[tokio::test]
+    async fn plain_forbidden_is_not_retried() {
+        let server = MockServer::start().await;
+        Mock::given(path("/api/v1/courses/1/assignments/2"))
+            .respond_with(ResponseTemplate::new(403))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let err = client(&server).assignment(1, 2).await.unwrap_err();
+        assert!(matches!(err, CanvasError::Forbidden(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn download_is_atomic() {
+        let server = MockServer::start().await;
+        Mock::given(path("/files/1"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"hello".to_vec()))
+            .mount(&server)
+            .await;
+        Mock::given(path("/files/missing"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("a/b.txt");
+        let c = client(&server);
+        let n = c
+            .download(&format!("{}/files/1", server.uri()), &dest)
+            .await
+            .unwrap();
+        assert_eq!(n, 5);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+        let missing = dir.path().join("a/m.txt");
+        assert!(
+            c.download(&format!("{}/files/missing", server.uri()), &missing)
+                .await
+                .is_err()
+        );
+        assert!(!missing.exists());
+        assert!(!missing.with_extension("part~").exists());
+    }
+}
