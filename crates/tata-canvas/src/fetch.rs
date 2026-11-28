@@ -96,31 +96,34 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> FetchError + '_ {
 }
 
 /// What one student's folder should contain.
-struct Plan<'a> {
-    submission: &'a Submission,
+///
+/// Owns its data so the per-student download futures are `Send` without
+/// higher-ranked lifetimes (needed to spawn the pipeline on a runtime).
+struct Plan {
+    student_id: u64,
     name: String,
-    files: Vec<(String, Source<'a>)>,
+    files: Vec<(String, Source)>,
     hash: String,
 }
 
-enum Source<'a> {
-    Text(&'a str),
-    Download(&'a Attachment),
+enum Source {
+    Text(String),
+    Download(Attachment),
 }
 
-impl<'a> Plan<'a> {
-    fn new(submission: &'a Submission) -> Self {
+impl Plan {
+    fn new(submission: &Submission) -> Self {
         let mut files = Vec::new();
         let mut taken = HashSet::new();
         let mut hash = InputHash::new();
         if let Some(body) = submission.body.as_deref().filter(|b| !b.trim().is_empty()) {
             taken.insert(BODY_FILE.to_owned());
-            files.push((BODY_FILE.to_owned(), Source::Text(body)));
+            files.push((BODY_FILE.to_owned(), Source::Text(body.to_owned())));
             hash = hash.text("body").text(body);
         }
         if let Some(url) = submission.url.as_deref().filter(|u| !u.trim().is_empty()) {
             taken.insert(URL_FILE.to_owned());
-            files.push((URL_FILE.to_owned(), Source::Text(url)));
+            files.push((URL_FILE.to_owned(), Source::Text(url.to_owned())));
             hash = hash.text("url").text(url);
         }
         for attachment in &submission.attachments {
@@ -131,7 +134,7 @@ impl<'a> Plan<'a> {
                 .text(&name)
                 .text(attachment.updated_at.as_deref().unwrap_or_default())
                 .text(&attachment.size.to_string());
-            files.push((name, Source::Download(attachment)));
+            files.push((name, Source::Download(attachment.clone())));
         }
         let user = submission.user.as_ref();
         let name = user
@@ -139,7 +142,7 @@ impl<'a> Plan<'a> {
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("Student {}", submission.user_id));
         Self {
-            submission,
+            student_id: submission.user_id,
             name,
             files,
             hash: hash.finish(),
@@ -186,22 +189,31 @@ pub async fn fetch_assignment(
         return Ok(summary);
     }
 
-    let plans: Vec<Plan<'_>> = submissions.iter().map(Plan::new).collect();
-    let outcomes: Vec<(u64, StudentOutcome)> = futures::stream::iter(&plans)
-        .map(|plan| async {
+    let plans: Vec<Plan> = submissions.iter().map(Plan::new).collect();
+    // Students whose folders must survive the prune below.
+    let keep: HashSet<u64> = plans
+        .iter()
+        .filter(|p| !p.files.is_empty())
+        .map(|p| p.student_id)
+        .collect();
+    let on_event = &on_event;
+    // Plans move into their tasks by value: mapping over `&Plan` makes the
+    // future's lifetimes higher-ranked, which stops it from being `Send`.
+    let outcomes: Vec<(u64, StudentOutcome)> = futures::stream::iter(plans)
+        .map(move |plan| async move {
             let outcome = if cancel.is_cancelled() {
                 None
             } else {
-                Some(fetch_student(client, store, assignment, plan).await)
+                Some(fetch_student(client, store, assignment, &plan).await)
             };
             if let Some(outcome) = &outcome {
                 on_event(FetchEvent::Student {
-                    student_id: plan.submission.user_id,
+                    student_id: plan.student_id,
                     name: plan.name.clone(),
                     outcome: outcome.clone(),
                 });
             }
-            outcome.map(|o| (plan.submission.user_id, o))
+            outcome.map(|o| (plan.student_id, o))
         })
         .buffer_unordered(concurrency.max(1))
         .filter_map(|o| async move { o })
@@ -220,11 +232,6 @@ pub async fn fetch_assignment(
 
     if !summary.cancelled {
         // Remove folders of students with no current submission.
-        let keep: HashSet<u64> = plans
-            .iter()
-            .filter(|p| !p.files.is_empty())
-            .map(|p| p.submission.user_id)
-            .collect();
         for (student_id, dir) in student_dirs(&raw).await? {
             if !keep.contains(&student_id) {
                 tokio::fs::remove_dir_all(&dir)
@@ -242,12 +249,12 @@ async fn fetch_student(
     client: &CanvasClient,
     store: &Store,
     assignment: &Assignment,
-    plan: &Plan<'_>,
+    plan: &Plan,
 ) -> StudentOutcome {
     if plan.files.is_empty() {
         return StudentOutcome::NoSubmission;
     }
-    let student_id = plan.submission.user_id;
+    let student_id = plan.student_id;
     let dir = assignment.raw_dir().join(student_id.to_string());
     match download_plan(client, store, assignment, plan, &dir).await {
         Ok(outcome) => outcome,
@@ -269,10 +276,10 @@ async fn download_plan(
     client: &CanvasClient,
     store: &Store,
     assignment: &Assignment,
-    plan: &Plan<'_>,
+    plan: &Plan,
     dir: &Path,
 ) -> Result<StudentOutcome, FetchError> {
-    let student_id = plan.submission.user_id;
+    let student_id = plan.student_id;
     let names: BTreeSet<String> = plan.files.iter().map(|(n, _)| n.clone()).collect();
     let cached: Option<Vec<String>> =
         store.cached(assignment.id, student_id, Stage::Fetch, &plan.hash)?;
