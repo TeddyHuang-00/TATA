@@ -151,6 +151,8 @@ pub struct AppState {
     pub error: Option<String>,
     /// Bumped whenever grades change outside a job (TA overrides).
     pub revision: u64,
+    /// The setup screen (Canvas, model, import) is open.
+    pub show_setup: bool,
 }
 
 impl AppState {
@@ -165,6 +167,7 @@ impl AppState {
             reviewing: None,
             error: None,
             revision: 0,
+            show_setup: false,
         };
         // TATA_WORKSPACE (shared with the CLI) wins over the remembered folder.
         let from_env = std::env::var_os("TATA_WORKSPACE").map(PathBuf::from);
@@ -174,7 +177,29 @@ impl AppState {
                 .map_or_else(|| PathBuf::from("TATA"), |d| d.home_dir().join("TATA"))
         });
         state.open_workspace(root, cx);
+        // First run: nothing imported yet, so start in setup.
+        state.show_setup = state.courses.is_empty();
         state
+    }
+
+    pub fn open_setup(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.show_setup = open;
+        cx.notify();
+    }
+
+    /// Adds a Canvas course and one of its assignments to the workspace.
+    pub fn import(&mut self, course: (u64, &str), assignment: (u64, &str), cx: &mut Context<Self>) {
+        let Some(pipeline) = &self.pipeline else {
+            return;
+        };
+        let ws = &pipeline.workspace;
+        let result = ws
+            .add_course(course.0, course.1)
+            .and_then(|c| ws.add_assignment(&c, assignment.0, assignment.1));
+        if let Err(e) = result {
+            self.error = Some(e.to_string());
+        }
+        self.reload(cx);
     }
 
     /// Opens (creating if needed) a workspace and remembers it.
@@ -236,6 +261,7 @@ impl AppState {
     pub fn select(&mut self, course_id: u64, assignment_id: u64, cx: &mut Context<Self>) {
         self.selected = Some((course_id, assignment_id));
         self.reviewing = None;
+        self.show_setup = false;
         cx.notify();
     }
 
@@ -346,4 +372,27 @@ impl AppState {
 /// Creates the state entity.
 pub fn init(cx: &mut App) -> Entity<AppState> {
     cx.new(AppState::new)
+}
+
+/// Runs `work` on the tokio runtime and hands its result to `done` on the
+/// UI thread (if the view still exists).
+pub fn run_io<V, T, F>(
+    cx: &mut Context<V>,
+    work: F,
+    done: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
+) where
+    V: 'static,
+    T: Send + 'static,
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let (tx, rx) = futures::channel::oneshot::channel();
+    Runtime::handle(cx).spawn(async move {
+        let _ = tx.send(work.await);
+    });
+    cx.spawn(async move |this, cx| {
+        if let Ok(value) = rx.await {
+            let _ = this.update(cx, |view, cx| done(view, value, cx));
+        }
+    })
+    .detach();
 }
