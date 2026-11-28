@@ -7,8 +7,8 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 | 0 | Workspace scaffold, CI, GUI spike (Ely + GPUI Kit on gpui-pre 0.3.14) | ✅ done |
 | 1 | tata-core: config, rubric, aliases, scoring, SQLite store | ✅ done |
 | 2 | tata-canvas: client + fetch | ✅ done (publish moves to phase 7) |
-| 3 | tata-convert: ipynb/html/office/pdf → md, screenshots | next |
-| 4 | tata-llm + tata-pipeline + CLI | not started |
+| 3 | tata-convert: ipynb/html/office/pdf → md, screenshots | ✅ done |
+| 4 | tata-llm + tata-pipeline + CLI | next |
 | 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | not started |
 | 6 | tata-plagiarism + view | not started |
 | 7 | exam, publish, analyze, rubric gen, library editors | not started |
@@ -54,6 +54,30 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 - Raw layout is always `raw/<student id>/<original file name>` (Python: flat `<uid>{_LATE_i|_i}.<ext>` for single files, folders for multi-file — and ~60 lines of pruning between the two). Late/missing flags live in the store.
 - Text entry → `submission.html`, URL entry → `submission-url.txt`, instructions → `description.html` (converted in the convert stage, not at fetch time).
 - Course picker data distinguishes teaching vs. enrolled-as-student courses.
+
+## Phase 3 — done
+
+`crates/tata-convert`, 23 tests + examples `corpus` (bulk check), `convert_one`, `render_one`.
+**Real corpus (data/271218): all 2572 supported files convert, 0 failures, 5.8 s total** (notebooks/HTML/text ≈ 0.5 s; PDFs ≈ 11 ms each).
+
+| Format | Library | Python equivalent |
+|---|---|---|
+| ipynb | own (`notebook.rs`, serde) | nbconvert + 12 regex cleanups |
+| HTML | htmd + own table converter (scraper) | markitdown |
+| docx/pptx/xlsx | anytomd | firecrawl-anydoc → markitdown |
+| pdf | pdf_oxide (+ paragraph reflow) | firecrawl-anydoc (+ hosted OCR) |
+| page images | pdf_oxide rendering; LibreOffice for docx/pptx | soffice → pdftoppm |
+
+Findings while checking against real data:
+- htmd drops `<th>` row headers inside `<tbody>` (pandas index), shifting values under the wrong column → tables use our own converter.
+- One student uploaded a `.py` script named `.ipynb` → non-JSON notebooks fall back to code with a warning.
+- Notebook Markdown size within 1 % of the Python output; docx/pdf spot checks match or read better (lists preserved).
+
+### Intentional behavior changes
+- **No hosted OCR.** Scanned PDF pages get a warning and are graded from page images (visual evaluation) — student work no longer leaves the machine. 19/490 real PDFs have such pages.
+- Notebook outputs over 6000 chars are truncated with a note.
+- A student's files become **one** Markdown document with a `## <file>` heading per file; figures are numbered across files and replaced by `*[figure N — …]*` markers.
+- pdftoppm is no longer required; LibreOffice is optional (only for docx/pptx page images).
 
 ## Open risks / notes
 
