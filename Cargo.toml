@@ -26,6 +26,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Testing
 pretty_assertions = "1"
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
