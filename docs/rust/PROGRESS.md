@@ -114,6 +114,11 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - `tata mcp`: 17 tools (rmcp 3.12, stdio, no chrono), read-only/destructive/idempotent/open-world annotations, workflow instructions. Checked with a JSON-RPC client on the real workspace; `crates/tata-cli/tests/mcp.rs` covers it in CI.
 - App: overrides and review data via the service, "edited via MCP/CLI/app" badges, live refresh from other processes (verified with a CLI override while the review was open), "Running in MCP/CLI" when another front end holds the lock.
 
+## Real grading run results (2026-11-28, 3051819, local Ollama qwen3.8)
+
+- 56 submissions, `max_parallel = 8`: 46 graded, 10 timed out (requests queued behind Ollama's serial processing passed the 10-min client timeout). Fixed in `fix(llm)`: timeouts are reported as such and not retried. **Next: rerun to grade the remaining 10** (`tata run 271218/3051819 -s grade,score`; cached students are skipped), and default local providers to low parallelism.
+- Parity vs. Python on the 46: 29 identical, 12 lower (7 × −25, 5 × −12.5), 5 higher (+12.5); mean 91.8 vs 95.7. Likely cause: level guidance now reaches the model (stricter "partial"), plus run-to-run variance of a local model. **Next: review a few −25 cases in the review screen before trusting the stricter prompt.**
+
 ## Open risks / notes
 
 - Local 27B grading is model-bound (~7 min/submission with thinking). Consider defaulting `max_parallel` to Ollama's `OLLAMA_NUM_PARALLEL`, or suggesting a smaller/faster model in setup.
