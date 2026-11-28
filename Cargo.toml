@@ -10,7 +10,11 @@ license = "MIT"
 
 [workspace.dependencies]
 # Internal crates
+tata-canvas = { path = "crates/tata-canvas" }
+tata-convert = { path = "crates/tata-convert" }
 tata-core = { path = "crates/tata-core" }
+tata-llm = { path = "crates/tata-llm" }
+tata-pipeline = { path = "crates/tata-pipeline" }
 
 # Data
 serde = { version = "1", features = ["derive"] }

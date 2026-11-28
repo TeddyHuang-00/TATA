@@ -8322,6 +8322,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tata-pipeline"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tata-canvas",
+ "tata-convert",
+ "tata-core",
+ "tata-llm",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
 name = "tauri-winrt-notification"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8544,6 +8564,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

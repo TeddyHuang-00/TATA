@@ -1,0 +1,29 @@
+[package]
+name = "tata-pipeline"
+description = "TATA's grading pipeline: fetch, convert, grade, score — incremental, cancellable, observable."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tata-canvas.workspace = true
+tata-convert.workspace = true
+tata-core.workspace = true
+tata-llm.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true
