@@ -2,6 +2,8 @@
 
 // A binary crate: `pub` marks what views share, not a public API.
 #![allow(unreachable_pub)]
+// Declarative view builders read top to bottom; splitting them hurts more than length.
+#![allow(clippy::too_many_lines)]
 
 mod secrets;
 mod state;
@@ -37,15 +39,18 @@ fn main() {
                 cx.quit();
                 return;
             }
+            ely_documents::bind_keys(cx);
             let state = state::init(cx);
-            // `tata-gui <course id>/<assignment id>` opens that assignment.
-            if let Some((course, assignment)) = std::env::args()
-                .nth(1)
-                .as_deref()
-                .and_then(|arg| arg.split_once('/'))
-                .and_then(|(c, a)| Some((c.parse().ok()?, a.parse().ok()?)))
-            {
-                state.update(cx, |s, cx| s.select(course, assignment, cx));
+            // `tata-gui <course>/<assignment>[/<student>]` opens that page.
+            let target: Vec<u64> = std::env::args().nth(1).map_or_else(Vec::new, |arg| {
+                arg.split('/').filter_map(|p| p.parse().ok()).collect()
+            });
+            if let [course, assignment, ref rest @ ..] = target[..] {
+                let student = rest.first().copied();
+                state.update(cx, |s, cx| {
+                    s.select(course, assignment, cx);
+                    s.review(student, cx);
+                });
             }
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

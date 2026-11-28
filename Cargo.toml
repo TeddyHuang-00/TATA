@@ -35,6 +35,7 @@ url = "2.5"
 # GUI: one gpui snapshot shared by GPUI Kit 0.11 and Ely (git, pinned — Ely has no stable API yet)
 gpui-kit = "0.11"
 ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "0f9d1c7e3430573ab4ded61881aec956bf65dde6", default-features = false, features = ["fonts", "runtime_shaders"] }
+ely-documents = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "0f9d1c7e3430573ab4ded61881aec956bf65dde6" }
 
 # Errors / diagnostics
 anyhow = "1"

@@ -15,23 +15,26 @@ use gpui_kit::{
 
 use crate::{
     state::{AppState, CourseNode},
-    views::assignment::AssignmentView,
+    views::{assignment::AssignmentView, review::ReviewView},
 };
 
 pub struct Shell {
     focus: FocusHandle,
     state: Entity<AppState>,
     assignment: Entity<AssignmentView>,
+    review: Entity<ReviewView>,
 }
 
 impl Shell {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let assignment = cx.new(|cx| AssignmentView::new(state.clone(), cx));
+        let review = cx.new(|cx| ReviewView::new(state.clone(), cx));
         Self {
             focus: cx.focus_handle(),
             state,
             assignment,
+            review,
         }
     }
 
@@ -59,6 +62,8 @@ impl Render for Shell {
                     .body(error.clone()),
                 )
                 .into_any_element()
+        } else if state.selected.is_some() && state.reviewing.is_some() {
+            self.review.clone().into_any_element()
         } else if state.selected.is_some() {
             self.assignment.clone().into_any_element()
         } else {

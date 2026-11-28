@@ -43,7 +43,7 @@ pub struct AssignmentView {
     state: Entity<AppState>,
     rows: Vec<StudentRow>,
     /// What `rows` were built from, so unchanged state skips the rebuild.
-    built_for: Option<(u64, usize, bool)>,
+    built_for: Option<(u64, usize, bool, u64)>,
 }
 
 impl AssignmentView {
@@ -74,6 +74,7 @@ impl AssignmentView {
             assignment.id,
             job.map_or(0, |j| j.done + j.summaries.len() * 10_000),
             job.is_some_and(|j| j.running),
+            state.revision,
         );
         if self.built_for == Some(key) {
             return;
@@ -252,7 +253,7 @@ impl Render for AssignmentView {
             .id("assignment-scroll")
             .size_full()
             .overflow_y_scroll()
-            .child(page.child(status).child(table(&self.rows, cx)))
+            .child(page.child(status).child(table(&self.state, &self.rows, cx)))
             .into_any_element()
     }
 }
@@ -331,7 +332,7 @@ fn cell(cell: &Cell) -> impl IntoElement {
     })
 }
 
-fn table(rows: &[StudentRow], cx: &App) -> impl IntoElement {
+fn table(state: &Entity<AppState>, rows: &[StudentRow], cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let header = |label: &'static str| {
         div()
@@ -375,10 +376,20 @@ fn table(rows: &[StudentRow], cx: &App) -> impl IntoElement {
             (Cell::Failed(e), _) | (_, Cell::Failed(e)) => Some(e.clone()),
             _ => None,
         };
+        let open = state.clone();
+        let student_id = row.id;
         body = body.child(
             div()
+                .id(SharedString::from(format!("student-{student_id}")))
                 .flex()
                 .flex_col()
+                .when(row.submitted, |r| {
+                    r.cursor_pointer()
+                        .hover(|style| style.bg(theme.colors.hover))
+                        .on_click(move |_, _, cx| {
+                            open.update(cx, |s, cx| s.review(Some(student_id), cx));
+                        })
+                })
                 .border_t_1()
                 .border_color(theme.colors.border)
                 .when(!row.submitted, |r| r.text_color(theme.colors.fg_subtle))
