@@ -10,7 +10,8 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 | 3 | tata-convert: ipynb/html/office/pdf → md, screenshots | ✅ done |
 | 4 | tata-llm + tata-pipeline + CLI | ✅ done |
 | 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | ✅ core done (polish items below) |
-| 6 | tata-plagiarism + view | next |
+| 5.5 | tata-service + CLI `--json` + `tata mcp` (local stdio), change sources | next |
+| 6 | tata-plagiarism + view | not started |
 | 7 | exam, publish, analyze, rubric gen, library editors | not started |
 | 8 | packaging (cargo-dist), docs, remove Python | not started |
 
