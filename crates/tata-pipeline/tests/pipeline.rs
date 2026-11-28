@@ -1,0 +1,268 @@
+//! Convert → grade → score on a real workspace with a mocked LLM endpoint.
+
+use std::sync::{Arc, Mutex};
+
+use pretty_assertions::assert_eq;
+use serde_json::json;
+use tata_core::{
+    provider::Provider,
+    store::GradeOverride,
+    workspace::{Assignment, LibraryKind, Workspace},
+};
+use tata_pipeline::{Event, ItemStatus, Pipeline, Secrets, Sink, Stage, Summary};
+use tokio_util::sync::CancellationToken;
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate, matchers::path};
+
+struct NoSecrets;
+
+impl Secrets for NoSecrets {
+    fn canvas_token(&self) -> Option<String> {
+        None
+    }
+    fn provider_key(&self, _: &Provider) -> Option<String> {
+        None
+    }
+}
+
+/// Grades "correct" unless the student text contains "WRONG"; fails with
+/// HTTP 400 when it contains "BREAK".
+struct FakeModel {
+    calls: Arc<Mutex<usize>>,
+}
+
+impl Respond for FakeModel {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        *self.calls.lock().unwrap() += 1;
+        let body = String::from_utf8_lossy(&request.body);
+        if body.contains("BREAK") {
+            return ResponseTemplate::new(400)
+                .set_body_json(json!({"error": {"message": "bad input"}}));
+        }
+        let rating = if body.contains("WRONG") {
+            "incorrect"
+        } else {
+            "correct"
+        };
+        let reply = json!({
+            "q1": {"chain_of_thought": "checked", "rating": rating, "feedback": "Nice."},
+            "style": {"chain_of_thought": "checked", "rating": "partial", "feedback": null}
+        });
+        ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": reply.to_string()}}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20}
+        }))
+    }
+}
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    _server: MockServer,
+    calls: Arc<Mutex<usize>>,
+    pipeline: Pipeline,
+    assignment: Assignment,
+    events: Arc<Mutex<Vec<Event>>>,
+    sink: Sink,
+}
+
+async fn fixture() -> Fixture {
+    let server = MockServer::start().await;
+    let calls = Arc::new(Mutex::new(0));
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(FakeModel {
+            calls: Arc::clone(&calls),
+        })
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::init(dir.path()).unwrap();
+    std::fs::write(
+        ws.library_path(LibraryKind::Provider, "mock"),
+        format!(
+            "base_url = '{}/v1'\nmodel = 'm'\nmode = 'json'\n",
+            server.uri()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.library_path(LibraryKind::Rubric, "lab"),
+        "[[criterion]]\nname = 'Q1'\ndesc = 'Loads data'\nrating = 'binary'\npts = 6\n\
+         [[criterion]]\nname = 'Style'\ndesc = 'Readable'\nrating = 'ternary'\npts = 4\n",
+    )
+    .unwrap();
+    let course = ws.add_course(1, "Course").unwrap();
+    let assignment = ws.add_assignment(&course, 2, "Lab").unwrap();
+    std::fs::write(
+        assignment.config_path(),
+        "[assignment]\nid = 2\nname = 'Lab'\n[grading]\nrubric = 'lab'\nprovider = 'mock'\nmax_parallel = 2\n",
+    )
+    .unwrap();
+    for (student, text) in [(10, "print('ok')"), (11, "WRONG answer"), (12, "BREAK")] {
+        let raw = assignment.raw_dir().join(student.to_string());
+        std::fs::create_dir_all(&raw).unwrap();
+        std::fs::write(raw.join("lab.py"), text).unwrap();
+    }
+
+    let pipeline = Pipeline::open(ws, Arc::new(NoSecrets)).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink: Sink = {
+        let events = Arc::clone(&events);
+        Arc::new(move |e| events.lock().unwrap().push(e))
+    };
+    Fixture {
+        _dir: dir,
+        _server: server,
+        calls,
+        pipeline,
+        assignment,
+        events,
+        sink,
+    }
+}
+
+impl Fixture {
+    async fn run(&self, stages: &[Stage]) -> Vec<(Stage, Summary)> {
+        self.pipeline
+            .run_stages(
+                stages,
+                &self.assignment,
+                &CancellationToken::new(),
+                &self.sink,
+            )
+            .await
+            .unwrap()
+    }
+
+    fn statuses(&self, stage: Stage) -> Vec<(u64, ItemStatus)> {
+        let mut out: Vec<_> = self
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Item {
+                    stage: s,
+                    student_id,
+                    status,
+                } if *s == stage => Some((*student_id, status.clone())),
+                _ => None,
+            })
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+}
+
+#[tokio::test]
+async fn convert_grade_score_end_to_end() {
+    let f = fixture().await;
+    let results = f.run(&[Stage::Convert, Stage::Grade, Stage::Score]).await;
+    let summaries: Vec<_> = results
+        .iter()
+        .map(|(_, s)| (s.done, s.cached, s.failed))
+        .collect();
+    assert_eq!(summaries, [(3, 0, 0), (2, 0, 1), (2, 0, 0)]);
+
+    let processed = std::fs::read_to_string(f.assignment.processed_dir().join("10.md")).unwrap();
+    assert_eq!(processed, "```python\nprint('ok')\n```");
+
+    let grades = f.statuses(Stage::Grade);
+    // binary correct 6 + ternary partial 2 = 8; incorrect → 0 + 2 = 2.
+    assert_eq!(
+        grades[0].1,
+        ItemStatus::Done {
+            detail: Some("8.0/10.0".into())
+        }
+    );
+    assert_eq!(
+        grades[1].1,
+        ItemStatus::Done {
+            detail: Some("2.0/10.0".into())
+        }
+    );
+    assert!(
+        matches!(&grades[2].1, ItemStatus::Failed(m) if m.contains("bad input")),
+        "{grades:?}"
+    );
+
+    let report = std::fs::read_to_string(f.assignment.dir.join("scored/10.md")).unwrap();
+    assert!(report.contains("### Q1 (6.0/6 pts)"), "{report}");
+    assert!(report.ends_with("### Total Score: 8.0/10.0"));
+    assert!(!f.assignment.dir.join("scored/12.md").exists());
+
+    // Nothing changed: everything is cached, and the model is not called again
+    // except to retry the student that failed.
+    let calls_before = *f.calls.lock().unwrap();
+    let again = f.run(&[Stage::Convert, Stage::Grade]).await;
+    assert_eq!(
+        (again[0].1.cached, again[1].1.cached, again[1].1.failed),
+        (3, 2, 1)
+    );
+    assert_eq!(*f.calls.lock().unwrap(), calls_before + 1);
+}
+
+#[tokio::test]
+async fn prompt_edits_regrade_and_overrides_rescore() {
+    let f = fixture().await;
+    f.run(&[Stage::Convert, Stage::Grade]).await;
+
+    let prompt = f
+        .pipeline
+        .workspace
+        .library_path(LibraryKind::Prompt, "system");
+    std::fs::write(&prompt, "Be strict.").unwrap();
+    let regraded = f.run(&[Stage::Grade]).await;
+    assert_eq!((regraded[0].1.done, regraded[0].1.cached), (2, 0));
+
+    f.pipeline
+        .store
+        .set_override(
+            2,
+            11,
+            &GradeOverride {
+                criterion: "q1".into(),
+                rating: Some("correct".into()),
+                feedback: Some("Accepted on review.".into()),
+            },
+        )
+        .unwrap();
+    f.run(&[Stage::Score]).await;
+    let report = std::fs::read_to_string(f.assignment.dir.join("scored/11.md")).unwrap();
+    assert!(report.contains("Accepted on review."), "{report}");
+    assert!(report.ends_with("### Total Score: 8.0/10.0"), "{report}");
+}
+
+#[tokio::test]
+async fn grading_without_a_rubric_explains_what_is_missing() {
+    let f = fixture().await;
+    std::fs::write(
+        f.assignment.config_path(),
+        "[assignment]\nid = 2\nname = 'Lab'\n",
+    )
+    .unwrap();
+    let err = f
+        .pipeline
+        .run(
+            Stage::Grade,
+            &f.assignment,
+            &CancellationToken::new(),
+            &f.sink,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "choose a rubric before grading");
+}
+
+#[tokio::test]
+async fn cancelled_runs_do_no_work() {
+    let f = fixture().await;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let summary = f
+        .pipeline
+        .run(Stage::Convert, &f.assignment, &cancel, &f.sink)
+        .await
+        .unwrap();
+    assert!(summary.cancelled);
+    assert_eq!(summary.done, 0);
+}

@@ -1,0 +1,291 @@
+//! TATA's grading pipeline.
+//!
+//! Four stages run per assignment — [`Stage::Fetch`], [`Stage::Convert`],
+//! [`Stage::Grade`], [`Stage::Score`] — each incremental (unchanged students
+//! are skipped via input hashes in the store), cancellable between students,
+//! and observable through [`Event`]s that the desktop app and the CLI render.
+//!
+//! Files per assignment folder:
+//! `raw/<student>/…` (fetch) → `processed/<student>.md` and
+//! `screenshots/<student>/…` (convert) → grades in the store (grade) →
+//! `scored/<student>.<md|txt|html>` (score).
+
+mod convert;
+mod fetch;
+mod grade;
+pub mod hooks;
+mod score;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use tata_core::{
+    hash::FileDigests,
+    provider::Provider,
+    store::{Store, StoreError},
+    workspace::{Assignment, Workspace, WorkspaceError},
+};
+use tokio_util::sync::CancellationToken;
+
+pub use convert::ConvertRecord;
+pub use grade::{GradeRecord, load_grades};
+pub use score::{StudentScore, score_student};
+
+/// Pipeline stages, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Stage {
+    Fetch,
+    Convert,
+    Grade,
+    Score,
+}
+
+impl Stage {
+    pub const ALL: [Self; 4] = [Self::Fetch, Self::Convert, Self::Grade, Self::Score];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fetch => "Fetch",
+            Self::Convert => "Convert",
+            Self::Grade => "Grade",
+            Self::Score => "Score",
+        }
+    }
+}
+
+/// What happened to one student in a stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemStatus {
+    /// Work was done; `detail` is a short note (e.g. a score).
+    Done {
+        detail: Option<String>,
+    },
+    /// Inputs unchanged since the last run; nothing to do.
+    Cached,
+    /// Not applicable (e.g. no submission).
+    Skipped(String),
+    Failed(String),
+}
+
+/// Progress reported while a stage runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    StageStarted {
+        stage: Stage,
+        total: usize,
+    },
+    Item {
+        stage: Stage,
+        student_id: u64,
+        status: ItemStatus,
+    },
+    /// Something the TA should know that is not tied to one student.
+    Notice {
+        stage: Stage,
+        message: String,
+    },
+    StageFinished {
+        stage: Stage,
+        summary: Summary,
+    },
+}
+
+/// Counts for a finished stage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub done: usize,
+    pub cached: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub cancelled: bool,
+}
+
+impl Summary {
+    fn count(&mut self, status: &ItemStatus) {
+        match status {
+            ItemStatus::Done { .. } => self.done += 1,
+            ItemStatus::Cached => self.cached += 1,
+            ItemStatus::Skipped(_) => self.skipped += 1,
+            ItemStatus::Failed(_) => self.failed += 1,
+        }
+    }
+}
+
+/// Receives [`Event`]s; called from worker tasks.
+pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// Where secrets come from (OS keyring in the app, environment in the CLI).
+pub trait Secrets: Send + Sync {
+    fn canvas_token(&self) -> Option<String>;
+    /// API key for `provider`, if it needs one.
+    fn provider_key(&self, provider: &Provider) -> Option<String>;
+}
+
+/// Secrets from environment variables: `CANVAS_ACCESS_TOKEN`, and for each
+/// provider either its `${VAR}` placeholder or `TATA_<NAME>_API_KEY`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnvSecrets;
+
+impl Secrets for EnvSecrets {
+    fn canvas_token(&self) -> Option<String> {
+        std::env::var("CANVAS_ACCESS_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty())
+    }
+
+    fn provider_key(&self, provider: &Provider) -> Option<String> {
+        let var = format!(
+            "TATA_{}_API_KEY",
+            provider
+                .name
+                .to_uppercase()
+                .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        );
+        std::env::var(var)
+            .ok()
+            .or_else(|| provider.resolved_api_key(|name| std::env::var(name).ok()))
+            .filter(|k| !k.is_empty())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PipelineError {
+    #[error(transparent)]
+    Workspace(#[from] WorkspaceError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Canvas(#[from] tata_canvas::fetch::FetchError),
+    #[error(transparent)]
+    Hook(#[from] hooks::HookError),
+    #[error("choose a {} before grading", .0.join(" and a "))]
+    NotReady(Vec<&'static str>),
+    #[error("Canvas is not set up: {0}")]
+    CanvasSetup(String),
+    #[error("the reference answer could not be read: {0}")]
+    Reference(String),
+    #[error("cannot write {path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+pub(crate) fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> PipelineError + '_ {
+    move |source| PipelineError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// Shared handles for running stages.
+#[derive(Clone)]
+pub struct Pipeline {
+    pub workspace: Workspace,
+    pub store: Arc<Store>,
+    pub digests: Arc<FileDigests>,
+    pub secrets: Arc<dyn Secrets>,
+}
+
+impl Pipeline {
+    /// Opens the workspace's state database.
+    pub fn open(workspace: Workspace, secrets: Arc<dyn Secrets>) -> Result<Self, PipelineError> {
+        let store = Store::open(&workspace.state_dir().join("state.db"))?;
+        Ok(Self {
+            workspace,
+            store: Arc::new(store),
+            digests: Arc::new(FileDigests::new()),
+            secrets,
+        })
+    }
+
+    /// Runs one stage for an assignment.
+    pub async fn run(
+        &self,
+        stage: Stage,
+        assignment: &Assignment,
+        cancel: &CancellationToken,
+        sink: &Sink,
+    ) -> Result<Summary, PipelineError> {
+        match stage {
+            Stage::Fetch => fetch::run(self, assignment, cancel, sink).await,
+            Stage::Convert => convert::run(self, assignment, cancel, sink).await,
+            Stage::Grade => grade::run(self, assignment, cancel, sink).await,
+            Stage::Score => score::run(self, assignment, cancel, sink).await,
+        }
+    }
+
+    /// Runs `stages` in order, stopping at the first error or cancellation.
+    pub async fn run_stages(
+        &self,
+        stages: &[Stage],
+        assignment: &Assignment,
+        cancel: &CancellationToken,
+        sink: &Sink,
+    ) -> Result<Vec<(Stage, Summary)>, PipelineError> {
+        let mut out = Vec::new();
+        for &stage in stages {
+            let summary = self.run(stage, assignment, cancel, sink).await?;
+            out.push((stage, summary));
+            if summary.cancelled {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Numeric student folders under `dir` (e.g. `raw/<id>/`), sorted by id.
+pub(crate) fn student_dirs(dir: &Path) -> Vec<(u64, PathBuf)> {
+    let mut out: Vec<(u64, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| Some((e.file_name().to_str()?.parse().ok()?, e.path())))
+        .collect();
+    out.sort();
+    out
+}
+
+/// `processed/<id>.md` files, sorted by id.
+pub(crate) fn processed_files(assignment: &Assignment) -> Vec<(u64, PathBuf)> {
+    let mut out: Vec<(u64, PathBuf)> = std::fs::read_dir(assignment.processed_dir())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .filter_map(|p| Some((p.file_stem()?.to_str()?.parse().ok()?, p)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Writes a file atomically, creating parent folders.
+pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), PipelineError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(io_err(parent))?;
+    }
+    let tmp = path.with_extension("tmp~");
+    std::fs::write(&tmp, contents).map_err(io_err(&tmp))?;
+    std::fs::rename(&tmp, path).map_err(io_err(path))
+}
+
+/// Emits an item event and counts it.
+pub(crate) fn report(
+    sink: &Sink,
+    summary: &mut Summary,
+    stage: Stage,
+    student_id: u64,
+    status: ItemStatus,
+) {
+    summary.count(&status);
+    sink(Event::Item {
+        stage,
+        student_id,
+        status,
+    });
+}
