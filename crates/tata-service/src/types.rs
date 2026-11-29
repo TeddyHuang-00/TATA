@@ -412,3 +412,55 @@ pub struct CourseSimilarity {
     pub pairs: Vec<RepeatPair>,
     pub students: Vec<RepeatStudent>,
 }
+
+/// A criterion as students will see it on Canvas.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PublishedCriterion {
+    pub name: String,
+    pub points: f64,
+    /// (label shown to students, points), best first.
+    pub ratings: Vec<(String, f64)>,
+}
+
+/// One student's grade in a publish plan.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PublishRow {
+    pub student_id: u64,
+    pub name: String,
+    /// Score that will be posted, in Canvas points.
+    pub score: f64,
+    /// Score Canvas has now, if any.
+    pub current: Option<f64>,
+    pub changes: bool,
+}
+
+/// What publishing did (only when confirmed).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PublishOutcome {
+    pub rubric_id: u64,
+    pub created_rubric: bool,
+    pub posted: usize,
+    pub marked_missing: usize,
+    /// Rows that differ when Canvas is re-read afterwards; empty means verified.
+    pub mismatches: Vec<String>,
+}
+
+/// A publish plan, and its outcome when it was confirmed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PublishReport {
+    pub key: AssignmentKey,
+    /// True when nothing was sent to Canvas.
+    pub dry_run: bool,
+    pub points_possible: f64,
+    /// Rubric already on Canvas (reused), or `None` if one will be created.
+    pub existing_rubric: Option<u64>,
+    pub criteria: Vec<PublishedCriterion>,
+    pub grades: Vec<PublishRow>,
+    /// Graded here but not postable, with the reason.
+    pub skipped: Vec<(String, String)>,
+    /// Non-submitters to be marked missing so Canvas's missing policy applies.
+    pub mark_missing: Vec<String>,
+    /// Students with an existing late deduction on Canvas (kept on re-post).
+    pub late_deductions: Vec<String>,
+    pub outcome: Option<PublishOutcome>,
+}
