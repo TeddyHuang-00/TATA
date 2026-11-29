@@ -127,8 +127,8 @@ not modified, and running the command twice is safe.
 
 Not carried over: the Canvas token (paste it in Setup), v1 hook scripts,
 and exams. **Exam mode** (grading Canvas quiz exports per question) is not in
-TATA 2 yet; for exams, keep using v1 from the `python-v1` tag
-(`git checkout python-v1`, then follow its README).
+TATA 2 yet; for exams, keep using v1 from the `prototype` tag
+(`git checkout prototype`, then follow its README).
 
 Progress of the rewrite and every intentional change in behavior are in
 [docs/rust/PROGRESS.md](docs/rust/PROGRESS.md).
