@@ -16,7 +16,13 @@ use gpui_kit::{
 };
 use tata_service::{AssignmentKey, CompareSide, PairComparison, SimilarityReport};
 
-use crate::{state::AppState, views::layout::Width};
+use crate::{
+    state::AppState,
+    views::{
+        layout::Width,
+        widgets::{label, tag},
+    },
+};
 
 /// Pairs below this are not worth a TA's time.
 const LIST_FLOOR: f64 = 25.0;
@@ -149,15 +155,26 @@ fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) ->
         } else {
             Tone::Neutral
         };
-        let channels = [("code", pair.code), ("prose", pair.text)]
-            .iter()
-            .filter_map(|(name, v)| v.map(|(x, y)| format!("{name} {x:.0}/{y:.0} %")))
-            .collect::<Vec<_>>()
-            .join(" · ");
+        // Each channel's share of either side; empty channels are left out.
+        let mut channels = div().flex().flex_wrap().justify_end().gap_1();
+        for (icon, name, v) in [
+            (IconName::Code, "code", pair.code),
+            (IconName::Type, "prose", pair.text),
+        ] {
+            if let Some((x, y)) = v.filter(|(x, y)| *x >= 0.5 || *y >= 0.5) {
+                channels = channels.child(tag(
+                    icon,
+                    format!("{name} {x:.0} / {y:.0} %"),
+                    Tone::Neutral,
+                    cx,
+                ));
+            }
+        }
         list = list.child(
             div()
                 .id(SharedString::from(format!("pair-{a}-{b}")))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_4()
                 .px_4()
@@ -171,10 +188,11 @@ fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) ->
                 .child(
                     div()
                         .flex_1()
+                        .min_w(gpui_kit::px(200.))
                         .text_size(theme.text_size(TextSize::Sm))
                         .child(format!("{}  ↔  {}", pair.name_a, pair.name_b)),
                 )
-                .child(Caption::new(channels)),
+                .child(channels),
         );
     }
     if !report.pairs.is_empty() {
@@ -297,8 +315,10 @@ fn pair_view(
                 .gap_3()
                 .child(back)
                 .child(Badge::new(format!("{:.0} % similar", pair.score)).tone(Tone::Warning))
-                .child(Caption::new(
+                .child(label(
+                    IconName::Brush,
                     "Highlighted passages appear in both submissions.",
+                    cx,
                 )),
         )
         .child(
@@ -335,7 +355,11 @@ fn side(side: &CompareSide, id: &'static str, cx: &App) -> impl IntoElement {
         .gap_2()
         .child(
             div()
+                .flex()
+                .items_center()
+                .gap_1p5()
                 .font_weight(FontWeight::SEMIBOLD)
+                .child(Icon::new(IconName::User).size(IconSize::Sm))
                 .child(side.name.clone()),
         )
         .child(

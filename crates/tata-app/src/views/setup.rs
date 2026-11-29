@@ -411,6 +411,7 @@ impl Render for SetupView {
                         .child(div().w(px(360.)).child(Input::new(&self.provider_key)))
                         .child(
                             Button::new("save-key", "Save key")
+                                .icon(IconName::Key)
                                 .variant(ButtonVariant::Secondary)
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     let key = view.provider_key.read(cx).text().to_owned();
@@ -443,6 +444,7 @@ impl Render for SetupView {
                             SharedString::from(format!("course-{id}")),
                             short_course_name(&course.name),
                         )
+                        .icon(IconName::BookOpen)
                         .size(ControlSize::Sm)
                         .variant(if open {
                             ButtonVariant::Primary
@@ -549,6 +551,7 @@ impl Render for SetupView {
         let close = {
             let state = self.state.clone();
             Button::new("setup-done", "Done")
+                .icon(IconName::Check)
                 .variant(ButtonVariant::Primary)
                 .disabled(!has_courses)
                 .on_click(move |_, _, cx| state.update(cx, |s, cx| s.open_setup(false, cx)))

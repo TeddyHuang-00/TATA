@@ -7,8 +7,8 @@ use ely_core::{
     forms::{Choice, Select},
     layout::Page,
     motion::ProgressBar,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize, Radius, TextSize},
+    primitives::{Icon, IconName, Tooltip},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
     typography::Caption,
 };
 use gpui_kit::{
@@ -31,6 +31,7 @@ use crate::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
         similarity::SimilarityView,
+        widgets::{label, tag},
     },
 };
 
@@ -44,6 +45,8 @@ struct StudentRow {
     converted: Cell,
     graded: Cell,
     score: Option<String>,
+    /// What conversion noticed (unreadable files, skipped figures).
+    warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -144,15 +147,17 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
             let sub = submission_meta
                 .iter()
                 .find(|s| s.student_id == student.id)?;
+            let mut warnings = Vec::new();
             let submitted = sub.submitted_at.is_some();
             let converted = match convert_results.iter().find(|r| r.student_id == student.id) {
                 Some(r) => match &r.outcome {
                     Ok(v) => {
                         let rec: Option<ConvertRecord> = serde_json::from_value(v.clone()).ok();
-                        Cell::Ok(rec.and_then(|r| {
-                            (!r.warnings.is_empty())
-                                .then(|| format!("{} warning(s)", r.warnings.len()))
-                        }))
+                        warnings = rec.map_or_else(Vec::new, |r| r.warnings);
+                        Cell::Ok(
+                            (!warnings.is_empty())
+                                .then(|| format!("{} warning(s)", warnings.len())),
+                        )
                     }
                     Err(e) => Cell::Failed(e.clone()),
                 },
@@ -191,6 +196,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                 converted,
                 graded,
                 score: score_text,
+                warnings,
             })
         })
         .collect();
@@ -381,67 +387,105 @@ fn header(
                 }),
         )
         .action(primary);
-    // Narrow windows: the single stages move from the header (which does not
-    // wrap) to a row of their own.
-    let mut stages = Vec::new();
-    for stage in Stage::ALL {
+    // The single stages: icons with tooltips in the header, or labelled
+    // buttons on a row of their own on narrow windows.
+    let disabled = running || elsewhere.is_some();
+    let run_one = |stage: Stage| {
         let state = state.clone();
         let target = assignment.clone();
-        stages.push(
-            Button::new(
-                SharedString::from(format!("stage-{}", stage.label())),
-                stage.label(),
-            )
-            .variant(ButtonVariant::Ghost)
-            .disabled(running || elsewhere.is_some())
-            .on_click(move |_, _, cx| {
-                let target = target.clone();
-                state.update(cx, |s, cx| s.run(&target, vec![stage], cx));
-            }),
-        );
-    }
+        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            let target = target.clone();
+            state.update(cx, |s, cx| s.run(&target, vec![stage], cx));
+        }
+    };
     if compact {
-        page.child(div().flex().flex_wrap().gap_1().children(stages))
+        let mut row = div().flex().flex_wrap().gap_1();
+        for stage in Stage::ALL {
+            row = row.child(
+                Button::new(
+                    SharedString::from(format!("stage-{}", stage.label())),
+                    stage.label(),
+                )
+                .icon(stage_icon(stage))
+                .variant(ButtonVariant::Ghost)
+                .disabled(disabled)
+                .on_click(run_one(stage)),
+            );
+        }
+        page.child(row)
     } else {
-        stages.into_iter().fold(page, Page::action)
+        Stage::ALL.into_iter().fold(page, |page, stage| {
+            let key = match stage {
+                Stage::Fetch => "F",
+                Stage::Convert => "P",
+                Stage::Grade => "G",
+                Stage::Score => "S",
+            };
+            page.action(
+                IconButton::new(
+                    SharedString::from(format!("stage-{}", stage.label())),
+                    stage_icon(stage),
+                )
+                .tooltip(format!("{} only ({key})", stage.label()))
+                .variant(ButtonVariant::Ghost)
+                .disabled(disabled)
+                .on_click(run_one(stage)),
+            )
+        })
     }
 }
 
 /// Class results at a glance: spread and how each criterion went.
 fn insights(a: &tata_service::Analysis, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let bands: Vec<String> = a
-        .bands
-        .iter()
-        .filter(|(_, n)| *n > 0)
-        .map(|(b, n)| format!("{b}: {n}"))
-        .collect();
+    let mut bands = div().flex().flex_wrap().gap_1();
+    for (band, n) in a.bands.iter().filter(|(_, n)| *n > 0) {
+        bands = bands.child(tag(
+            IconName::ChartBar,
+            format!("{band}: {n}"),
+            Tone::Neutral,
+            cx,
+        ));
+    }
     let mut card = div()
         .flex()
         .flex_col()
-        .gap_2()
+        .gap_3()
         .p_4()
         .rounded(theme.radius(Radius::Lg))
         .border_1()
         .border_color(theme.colors.border)
+        .child(label(IconName::ChartColumn, "Class results", cx))
         .child(
             div()
                 .flex()
                 .flex_wrap()
+                .items_center()
                 .gap_6()
-                .text_size(theme.text_size(TextSize::Sm))
-                .child(format!(
-                    "Mean {:.1} / {}",
-                    a.mean,
-                    tata_core::rubric::fmt_pts(a.max_points)
+                .child(stat(
+                    "Mean",
+                    format!(
+                        "{:.1} / {}",
+                        a.mean,
+                        tata_core::rubric::fmt_pts(a.max_points)
+                    ),
+                    cx,
                 ))
-                .child(format!("Median {:.1}", a.median))
-                .child(format!("Range {:.0}–{:.0}", a.lowest, a.highest))
-                .child(Caption::new(bands.join(" · "))),
+                .child(stat("Median", format!("{:.1}", a.median), cx))
+                .child(stat(
+                    "Range",
+                    format!("{:.0}–{:.0}", a.lowest, a.highest),
+                    cx,
+                ))
+                .child(bands),
         );
     for c in &a.criteria {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let full = c.full_credit.clamp(0.0, 100.0) as u32;
+        let mut ratings = div().flex().flex_wrap().gap_1();
+        for (level, n) in &c.ratings {
+            ratings = ratings.child(Badge::new(format!("{level} {n}")).tone(Tone::Neutral));
+        }
         card = card.child(
             div()
                 .flex()
@@ -466,14 +510,10 @@ fn insights(a: &tata_service::Analysis, cx: &App) -> impl IntoElement {
                         ),
                 )
                 .child(Caption::new(format!(
-                    "{full} % full credit · avg {:.0} % · {}",
-                    c.mean_percent,
-                    c.ratings
-                        .iter()
-                        .map(|(l, n)| format!("{l} {n}"))
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                ))),
+                    "{full} % full credit · avg {:.0} %",
+                    c.mean_percent
+                )))
+                .child(ratings),
         );
     }
     card
@@ -613,14 +653,24 @@ fn stat(label: &'static str, value: String, cx: &App) -> impl IntoElement {
         .child(Caption::new(label))
 }
 
-fn cell(cell: &Cell) -> impl IntoElement {
+/// The icon of a pipeline stage, wherever it is shown.
+pub const fn stage_icon(stage: Stage) -> IconName {
+    match stage {
+        Stage::Fetch => IconName::Download,
+        Stage::Convert => IconName::FileCode,
+        Stage::Grade => IconName::Sparkles,
+        Stage::Score => IconName::SquareFunction,
+    }
+}
+
+fn cell(cell: &Cell, cx: &App) -> impl IntoElement {
     // Wrapped so the badge keeps its natural width inside the grid column.
     div().flex().child(match cell {
-        Cell::Empty => Badge::new("—").tone(Tone::Neutral),
-        Cell::Working => Badge::new("working…").tone(Tone::Info),
-        Cell::Ok(None) => Badge::new("done").tone(Tone::Success),
-        Cell::Ok(Some(note)) => Badge::new(note.clone()).tone(Tone::Warning),
-        Cell::Failed(_) => Badge::new("failed").tone(Tone::Danger),
+        Cell::Empty => tag(IconName::Minus, "not yet", Tone::Neutral, cx),
+        Cell::Working => tag(IconName::LoaderCircle, "working…", Tone::Info, cx),
+        Cell::Ok(None) => tag(IconName::Check, "done", Tone::Success, cx),
+        Cell::Ok(Some(note)) => tag(IconName::TriangleAlert, note.clone(), Tone::Warning, cx),
+        Cell::Failed(_) => tag(IconName::CircleX, "failed", Tone::Danger, cx),
     })
 }
 
@@ -694,12 +744,22 @@ fn table(state: &Entity<AppState>, rows: &[StudentRow], cx: &App) -> impl IntoEl
                                 .child(row.name.clone()),
                         )
                         .child(div().flex().child(match (row.submitted, row.late) {
-                            (false, _) => Badge::new("missing").tone(Tone::Neutral),
-                            (true, true) => Badge::new("late").tone(Tone::Warning),
-                            (true, false) => Badge::new("on time").tone(Tone::Success),
+                            (false, _) => tag(IconName::Ban, "missing", Tone::Neutral, cx),
+                            (true, true) => tag(IconName::Clock, "late", Tone::Warning, cx),
+                            (true, false) => {
+                                tag(IconName::CircleCheck, "on time", Tone::Success, cx)
+                            }
                         }))
-                        .child(cell(&row.converted))
-                        .child(cell(&row.graded))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("conv-{student_id}")))
+                                .flex()
+                                .when(!row.warnings.is_empty(), |d| {
+                                    d.tooltip(Tooltip::text(row.warnings.join("\n")))
+                                })
+                                .child(cell(&row.converted, cx)),
+                        )
+                        .child(cell(&row.graded, cx))
                         .child(
                             div()
                                 .text_size(theme.text_size(TextSize::Sm))
@@ -708,13 +768,20 @@ fn table(state: &Entity<AppState>, rows: &[StudentRow], cx: &App) -> impl IntoEl
                         ),
                 )
                 .when_some(error, |r, e| {
+                    // Long errors (a model's reply) fold to two lines.
                     r.child(
                         div()
+                            .id(SharedString::from(format!("err-{student_id}")))
+                            .flex()
+                            .items_start()
+                            .gap_1p5()
                             .px_3()
                             .pb_2()
                             .text_size(theme.text_size(TextSize::Xs))
                             .text_color(theme.colors.danger)
-                            .child(e),
+                            .tooltip(Tooltip::text(e.clone()))
+                            .child(Icon::new(IconName::OctagonAlert).size(IconSize::Xs))
+                            .child(div().flex_1().min_w_0().line_clamp(2).child(e)),
                     )
                 }),
         );

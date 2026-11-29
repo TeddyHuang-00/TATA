@@ -224,6 +224,7 @@ impl Render for SettingsForm {
                      shown: String,
                      cx: &mut Context<Self>| {
             Button::new(id, format!("Reset to {shown}"))
+                .icon(ely_core::primitives::IconName::RotateCcw)
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm)
                 .on_click(cx.listener(move |form, _, _, cx| form.write(section, key, None, cx)))
