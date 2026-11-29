@@ -2,7 +2,7 @@
 //! counts, failures, and timing. Used to check converters against real data.
 //!
 //! ```sh
-//! cargo run --release -p tata-convert --example corpus -- data/271218
+//! cargo run --release -p tata-convert --example corpus -- data/<course>
 //! ```
 
 #![expect(
