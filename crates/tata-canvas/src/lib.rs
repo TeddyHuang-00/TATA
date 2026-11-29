@@ -10,3 +10,4 @@ pub mod models;
 
 pub use client::{CanvasClient, CanvasError};
 pub mod fetch;
+pub mod publish;
