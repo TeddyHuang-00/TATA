@@ -41,7 +41,17 @@ pub struct Preferences {
     /// Courses folded in the sidebar.
     #[serde(default)]
     pub collapsed_courses: std::collections::BTreeSet<u64>,
+    /// Width of the course sidebar, in pixels (dragged by its edge).
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
+    /// Width of the grading panel beside a submission, in pixels.
+    #[serde(default)]
+    pub panel_width: Option<f32>,
 }
+
+/// Limits for the draggable widths.
+pub const SIDEBAR_WIDTH: (f32, f32, f32) = (180.0, 260.0, 520.0);
+pub const PANEL_WIDTH: (f32, f32, f32) = (300.0, 440.0, 900.0);
 
 const fn default_scale() -> f32 {
     1.0
@@ -275,6 +285,10 @@ pub struct AppState {
     pub settings: Option<SettingsSection>,
     /// Courses folded in the sidebar (saved in preferences).
     pub collapsed: std::collections::BTreeSet<u64>,
+    /// Course sidebar width (saved in preferences).
+    pub sidebar_width: f32,
+    /// Grading panel width (saved in preferences).
+    pub panel_width: f32,
     /// A newer release of TATA, when one was found at startup.
     pub update: Option<UpdateState>,
     pub pipeline: Option<Pipeline>,
@@ -325,6 +339,8 @@ impl AppState {
             density: prefs.density,
             settings: None,
             collapsed: prefs.collapsed_courses,
+            sidebar_width: prefs.sidebar_width.unwrap_or(SIDEBAR_WIDTH.1),
+            panel_width: prefs.panel_width.unwrap_or(PANEL_WIDTH.1),
             update: None,
             pipeline: None,
             service: None,
@@ -367,6 +383,30 @@ impl AppState {
         self.appearance = prefs.appearance;
         self.ui_scale = prefs.ui_scale;
         self.density = prefs.density;
+        cx.notify();
+    }
+
+    /// Sets the sidebar or panel width while dragging (clamped); `save`
+    /// remembers both once the drag ends.
+    pub fn set_widths(
+        &mut self,
+        sidebar: Option<f32>,
+        panel: Option<f32>,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(w) = sidebar {
+            self.sidebar_width = w.clamp(SIDEBAR_WIDTH.0, SIDEBAR_WIDTH.2);
+        }
+        if let Some(w) = panel {
+            self.panel_width = w.clamp(PANEL_WIDTH.0, PANEL_WIDTH.2);
+        }
+        if save {
+            let mut prefs = Preferences::load();
+            prefs.sidebar_width = Some(self.sidebar_width);
+            prefs.panel_width = Some(self.panel_width);
+            prefs.save();
+        }
         cx.notify();
     }
 
