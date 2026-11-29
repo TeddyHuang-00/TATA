@@ -19,6 +19,8 @@ targets = [
 ]
 # Where the installers put the binaries
 install-path = "CARGO_HOME"
+# Release builds use the latest stable Rust, like CI.
+github-build-setup = "../build-setup.yml"
 
 # System libraries the desktop app (gpui) links against on Linux.
 [dist.dependencies.apt]

@@ -107,7 +107,7 @@ just check                         # format, lint, test, licenses (as CI)
 ```
 
 On Linux the app needs the usual graphics headers (Wayland/X11, Vulkan,
-fontconfig); see `.github/workflows/rust.yml`.
+fontconfig); see `.github/actions/linux-deps`.
 
 ## Coming from TATA v1 (the Python version)
 
