@@ -8909,6 +8909,7 @@ dependencies = [
  "tata-convert",
  "tata-core",
  "tata-pipeline",
+ "tata-plagiarism",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

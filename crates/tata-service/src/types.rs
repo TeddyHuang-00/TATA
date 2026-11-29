@@ -319,3 +319,47 @@ pub struct StudentFailure {
     pub student_id: u64,
     pub error: String,
 }
+
+/// One pair of students whose submissions overlap.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SimilarPair {
+    pub student_a: u64,
+    pub name_a: String,
+    pub student_b: u64,
+    pub name_b: String,
+    /// Headline similarity in percent (0–100).
+    pub score: f64,
+    /// Percent of each side's code found in the other, when there was enough code.
+    pub code: Option<(f64, f64)>,
+    /// Percent of each side's prose found in the other, when there was enough prose.
+    pub text: Option<(f64, f64)>,
+}
+
+/// Similarity results for an assignment.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SimilarityReport {
+    pub key: AssignmentKey,
+    /// Unix seconds of the last check; `None` if never checked.
+    pub computed_at: Option<i64>,
+    /// Pairs at or above this percentage are listed.
+    pub threshold: f64,
+    pub pairs: Vec<SimilarPair>,
+}
+
+/// One side of a side-by-side comparison.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CompareSide {
+    pub student_id: u64,
+    pub name: String,
+    pub markdown: String,
+    /// Byte ranges of `markdown` that also appear in the other submission.
+    pub matches: Vec<(usize, usize)>,
+}
+
+/// Two submissions with their shared passages marked.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairComparison {
+    pub score: f64,
+    pub a: CompareSide,
+    pub b: CompareSide,
+}
