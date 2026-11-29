@@ -831,6 +831,37 @@ impl AppState {
         cx.notify();
     }
 
+    /// Checks similarity on every assignment of a course (milliseconds each).
+    pub fn check_course(&mut self, course_id: u64, cx: &mut Context<Self>) {
+        let Some(service) = &self.service else { return };
+        match service.check_course_similarity(course_id) {
+            Ok(report) => {
+                let checked = report.assignments.len();
+                let left = report.unchecked.len();
+                self.toast(
+                    Toast::new(format!("Checked {checked} assignment(s)"))
+                        .body(if left == 0 {
+                            "Every assignment is included.".to_owned()
+                        } else {
+                            format!("{left} could not be checked; see Not included.")
+                        })
+                        .severity(Severity::Success),
+                    cx,
+                );
+            }
+            Err(e) => self.fail(&e.to_string(), cx),
+        }
+        self.revision += 1;
+        cx.notify();
+    }
+
+    /// Opens an assignment's Similarity tab.
+    pub fn open_similarity(&mut self, course_id: u64, assignment_id: u64, cx: &mut Context<Self>) {
+        self.select(course_id, assignment_id, cx);
+        self.tab = AssignmentTab::Similarity;
+        cx.notify();
+    }
+
     /// Asks for a starter template file for the open assignment's
     /// similarity check.
     pub fn pick_template(cx: &Context<Self>) {
