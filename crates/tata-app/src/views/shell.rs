@@ -3,7 +3,7 @@
 
 use ely_core::{
     buttons::{ButtonVariant, IconButton},
-    feedback::EmptyState,
+    feedback::{EmptyState, ToastViewport},
     forms::TextInput,
     layout::{Sidebar, resize_handle},
     overlays::{Dialog, PromptDialog},
@@ -398,7 +398,8 @@ impl Render for Shell {
             })
             .child(div().flex_1().h_full().min_w_0().child(content))
             .children(rename)
-            .children(shortcuts);
+            .children(shortcuts)
+            .child(ToastViewport::new("toasts", &state.toaster));
         let resize = self.state.clone();
         let save = self.state.clone();
         Self::on_keys(div().size_full(), cx)

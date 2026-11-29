@@ -7,6 +7,10 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
+use ely_core::{
+    feedback::{Toast, Toaster},
+    primitives::Severity,
+};
 use futures::{StreamExt, channel::mpsc};
 use gpui_kit::{App, AppContext, Context, Entity, Global};
 use serde::{Deserialize, Serialize};
@@ -318,6 +322,8 @@ pub struct AppState {
     pub renaming: Option<RenameTarget>,
     /// Last seen store change counter, to notice CLI/MCP edits.
     data_version: i64,
+    /// Short messages in the window's corner (failed actions, finished runs).
+    pub toaster: Entity<Toaster>,
 }
 
 /// What the rename dialog renames.
@@ -357,6 +363,7 @@ impl AppState {
             show_setup: false,
             renaming: None,
             data_version: 0,
+            toaster: cx.new(|_| Toaster::default()),
         };
         // TATA_WORKSPACE (shared with the CLI) wins over the remembered folder.
         let from_env = std::env::var_os("TATA_WORKSPACE").map(PathBuf::from);
@@ -373,6 +380,22 @@ impl AppState {
             Self::check_for_update(cx);
         }
         state
+    }
+
+    /// Shows a failed action in a toast (the page stays as it is).
+    pub fn fail(&self, message: &str, cx: &mut Context<Self>) {
+        self.toast(
+            Toast::new("That did not work")
+                .body(message.to_owned())
+                .severity(Severity::Danger),
+            cx,
+        );
+    }
+
+    pub fn toast(&self, toast: Toast, cx: &mut Context<Self>) {
+        self.toaster.update(cx, |t, cx| {
+            t.push(toast, cx);
+        });
     }
 
     /// Changes display preferences and remembers them.
@@ -570,7 +593,7 @@ impl AppState {
             .add_course(course.0, course.1)
             .and_then(|c| ws.add_assignment(&c, assignment.0, assignment.1));
         if let Err(e) = result {
-            self.error = Some(e.to_string());
+            self.fail(&e.to_string(), cx);
         }
         self.reload(cx);
     }
@@ -714,7 +737,7 @@ impl AppState {
             ),
         };
         if let Err(e) = result {
-            self.error = Some(e.to_string());
+            self.fail(&e.to_string(), cx);
         }
         self.renaming = None;
         self.reload(cx);
@@ -802,7 +825,52 @@ impl AppState {
             course_id,
             assignment_id,
         }) {
-            self.error = Some(e.to_string());
+            self.fail(&e.to_string(), cx);
+        }
+        self.revision += 1;
+        cx.notify();
+    }
+
+    /// Asks for a starter template file for the open assignment's
+    /// similarity check.
+    pub fn pick_template(cx: &Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as template".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |s, cx| s.set_template(Some(&path), cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Sets (or with `None` removes) the open assignment's starter template.
+    pub fn set_template(&mut self, path: Option<&std::path::Path>, cx: &mut Context<Self>) {
+        let (Some(service), Some((course_id, assignment_id))) = (&self.service, self.selected)
+        else {
+            return;
+        };
+        let key = AssignmentKey {
+            course_id,
+            assignment_id,
+        };
+        match service.set_similarity_template(key, path) {
+            Ok(report) => self.toast(
+                match report.template {
+                    Some(t) => Toast::new("Template set")
+                        .body(format!("Text from {t} no longer counts as copying."))
+                        .severity(Severity::Success),
+                    None => Toast::new("Template removed"),
+                },
+                cx,
+            ),
+            Err(e) => self.fail(&e.to_string(), cx),
         }
         self.revision += 1;
         cx.notify();
@@ -864,7 +932,7 @@ impl AppState {
             assignment_id,
         };
         if let Err(e) = service.set_override(key, student_id, request) {
-            self.error = Some(e.to_string());
+            self.fail(&e.to_string(), cx);
         }
         self.revision += 1;
         cx.notify();
@@ -903,17 +971,32 @@ impl AppState {
         });
 
         let id = assignment.id;
+        let name = assignment.name.clone();
         cx.spawn(async move |this, cx| {
             while let Some(update) = rx.next().await {
                 let alive = this.update(cx, |state, cx| {
+                    let mut finished = None;
                     if let Some(job) = state.jobs.get_mut(&id) {
                         match update {
                             Update::Event(event) => job.apply(event),
                             Update::Finished(result) => {
                                 job.running = false;
                                 job.error = result.err();
+                                finished = Some((job.error.clone(), job.cancel.is_cancelled()));
                             }
                         }
+                    }
+                    if let Some((error, stopped)) = finished {
+                        let toast = match (error, stopped) {
+                            (Some(e), _) => Toast::new(format!("{name} stopped"))
+                                .body(e)
+                                .severity(Severity::Danger),
+                            (None, true) => Toast::new(format!("{name} stopped")),
+                            (None, false) => {
+                                Toast::new(format!("{name} is done")).severity(Severity::Success)
+                            }
+                        };
+                        state.toast(toast, cx);
                     }
                     cx.notify();
                 });
