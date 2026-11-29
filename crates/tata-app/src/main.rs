@@ -48,6 +48,9 @@ fn main() {
             let target: Vec<u64> = std::env::args().nth(1).map_or_else(Vec::new, |arg| {
                 arg.split('/').filter_map(|p| p.parse().ok()).collect()
             });
+            if let [course] = target[..] {
+                state.update(cx, |s, cx| s.open_course(course, cx));
+            }
             if let [course, assignment, ref rest @ ..] = target[..] {
                 state.update(cx, |s, cx| {
                     s.select(course, assignment, cx);
