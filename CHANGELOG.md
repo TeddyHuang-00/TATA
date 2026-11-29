@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.0] - 2026-11-29
+
+TATA 2.1 adds a dark theme, a rubric editor with one card per criterion, dropdowns for choosing rubrics and models, a new logo, and builds for ARM Linux and ARM Windows.
+
+### 🚀 Features
+
+- *(app)* Dark theme, following the system by default
+- *(app)* Dropdowns for rubric and model choices
+- *(app)* Edit rubrics as one card per criterion
+- *(app)* Logo redrawn after TATA from Arknights: Endfield
+- *(app)* Minimal logo: diamond body, yellow rear, cyan eyes
+- *(app)* Logo legs as outward-tilting triangles; larger mark
+- *(migrate)* Demo workspace example with made-up students
+
+### 💼 Other
+
+- Release and test on ARM Linux and ARM Windows
+
+### 📚 Documentation
+
+- README with banner, screenshots, and a social preview image
+
 ## [2.0.0] - 2026-11-29
 
 TATA 2 is a rewrite of TATA in Rust: one desktop app and one command-line tool, with nothing else to install.
