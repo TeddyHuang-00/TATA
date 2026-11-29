@@ -99,6 +99,7 @@ fn mcp_server_lists_and_calls_tools() {
         "run_stages",
         "set_override",
         "get_grade",
+        "set_similarity_template",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }

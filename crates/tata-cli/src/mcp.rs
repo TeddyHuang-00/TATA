@@ -158,6 +158,15 @@ struct PublishParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct TemplateParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// Path to the starter file (any format TATA converts: notebook,
+    /// script, Word, PDF…); omit or null to remove the template.
+    path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct SimilarityParams {
     course_id: u64,
     assignment_id: u64,
@@ -459,6 +468,23 @@ impl TataMcp {
         Parameters(p): Parameters<CourseParams>,
     ) -> ToolResult<CourseSimilarity> {
         ok(self.service.course_similarity(p.course_id))
+    }
+
+    #[tool(
+        description = "Set (path) or remove (no path) the starter template whose contents never count as copying; the file is converted to check it, copied into the assignment, and stored results are rechecked.",
+        annotations(destructive_hint = false, idempotent_hint = true)
+    )]
+    async fn set_similarity_template(
+        &self,
+        Parameters(p): Parameters<TemplateParams>,
+    ) -> ToolResult<SimilarityReport> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self
+            .service
+            .set_similarity_template(key, p.path.as_deref().map(std::path::Path::new)))
     }
 
     #[tool(

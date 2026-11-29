@@ -345,6 +345,8 @@ pub struct SimilarityReport {
     pub computed_at: Option<i64>,
     /// Pairs at or above this percentage are listed.
     pub threshold: f64,
+    /// File name of the starter template whose contents never count.
+    pub template: Option<String>,
     pub pairs: Vec<SimilarPair>,
 }
 

@@ -389,6 +389,26 @@ async fn similarity_flags_copied_work_but_not_the_instructions() {
         !marked.contains("own words"),
         "the prompt is not highlighted"
     );
+
+    // Text handed out as a template never counts; setting one rechecks.
+    let handout = dir.path().join("handout.md");
+    std::fs::write(&handout, format!("# Starter\n\n{copied}\n")).unwrap();
+    let with = service
+        .set_similarity_template(KEY, Some(&handout))
+        .unwrap();
+    assert_eq!(with.template.as_deref(), Some("handout.md"));
+    assert!(assignment.join("template/handout.md").exists());
+    assert!(with.pairs.is_empty(), "{:?}", with.pairs);
+    let unsupported = dir.path().join("notes.exe");
+    std::fs::write(&unsupported, b"MZ").unwrap();
+    assert!(
+        service
+            .set_similarity_template(KEY, Some(&unsupported))
+            .is_err()
+    );
+    let without = service.set_similarity_template(KEY, None).unwrap();
+    assert_eq!(without.template, None);
+    assert_eq!(without.pairs.len(), 1);
 }
 
 struct TokenSecrets;

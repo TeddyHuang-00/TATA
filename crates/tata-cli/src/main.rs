@@ -173,6 +173,13 @@ enum Command {
         /// threshold).
         #[arg(long)]
         min: Option<f64>,
+        /// Starter file handed to students (any format TATA converts); its
+        /// contents never count as copying.
+        #[arg(long, value_name = "FILE", conflicts_with = "no_template")]
+        template: Option<std::path::PathBuf>,
+        /// Remove the starter template.
+        #[arg(long)]
+        no_template: bool,
     },
     /// Pairs and students who overlap unusually across a course's checked
     /// assignments.
@@ -815,8 +822,17 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             })?;
         }
         Command::Rubric { action } => return rubric(&root, json, action).await,
-        Command::Similarity { target, check, min } => {
+        Command::Similarity {
+            target,
+            check,
+            min,
+            template,
+            no_template,
+        } => {
             let service = open(&root, Source::Cli)?;
+            if template.is_some() || no_template {
+                service.set_similarity_template(target, template.as_deref())?;
+            }
             if check {
                 service.check_similarity(target)?;
             }
@@ -825,6 +841,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 if r.computed_at.is_none() {
                     println!("Not checked yet; run with --check.");
                     return;
+                }
+                if let Some(t) = &r.template {
+                    println!("starter template: {t}");
                 }
                 println!("{} pair(s) at or above {:.0} %", r.pairs.len(), r.threshold);
                 for p in &r.pairs {
