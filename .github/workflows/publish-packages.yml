@@ -108,7 +108,9 @@ jobs:
 
   aur:
     needs: setup
-    if: inputs.aur != false
+    # Skipped only when a manual run turns it off (on workflow_run, inputs are
+    # empty, and an empty value compares equal to false).
+    if: github.event_name != 'workflow_dispatch' || inputs.aur
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -189,6 +191,12 @@ jobs:
             git checkout -q main
             git checkout -q -B "$1"
             git add "$2"
+            # Already on the tap (e.g. a re-run after the merge): nothing to do.
+            if git diff --cached --quiet main; then echo "$2 is up to date"; return; fi
+            # Already in an open pull request: leave it, so its bottles keep building.
+            if git fetch -q origin "$1" 2>/dev/null && git diff --cached --quiet FETCH_HEAD -- "$2"; then
+              echo "$1 already proposes this $2"; return
+            fi
             git commit -q -m "$3"
             git push -q --force origin "$1"
             gh pr create --repo "$TAP" --head "$1" --base main --title "$3" \
