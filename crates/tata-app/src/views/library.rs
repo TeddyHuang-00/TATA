@@ -1,8 +1,9 @@
-//! The library: rubrics, prompts, and providers shared by every assignment.
+//! The library: rubrics and grading prompts shared by every assignment.
+//! (Models are managed in Settings.)
 //!
-//! Each item is edited as text (rubric TOML, prompt Markdown, provider TOML)
-//! with live validation next to it, so mistakes show while typing and Save
-//! stays disabled until the item is valid.
+//! Rubrics are edited as cards, one per criterion; prompts are plain
+//! Markdown. Nothing is edited as a configuration file: a rubric file that
+//! cannot be read is explained, with a way to start over.
 
 use ely_core::{
     buttons::{Button, ButtonVariant},
@@ -14,11 +15,14 @@ use ely_core::{
     typography::Caption,
 };
 use gpui_kit::{
-    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
-    px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
-use tata_core::{provider::Provider, rubric::Rubric, workspace::LibraryKind};
+use tata_core::{
+    rubric::{Criterion, Grading, RatingScale, Rubric},
+    workspace::LibraryKind,
+};
 use tata_service::Service;
 
 use crate::{
@@ -26,33 +30,47 @@ use crate::{
     views::{layout::Width, rubric_editor::RubricEditor},
 };
 
-const NEW_RUBRIC: &str = "# One [[criterion]] table per thing you grade.\n\
-[[criterion]]\nname = \"First criterion\"\ndesc = \"What a correct answer does.\"\n\
-pts = 50\nrating = \"ternary\"      # binary | ternary | likert\ngrading = \"standard\"   # standard | strict | round up | half up | custom\n\n\
-[[criterion]]\nname = \"Second criterion\"\ndesc = \"What a correct answer does.\"\npts = 50\nrating = \"ternary\"\n";
 const NEW_PROMPT: &str =
     "# Grading instructions\n\nDescribe how to grade and how to word feedback.\n";
-const NEW_PROVIDER: &str = "# Any OpenAI-compatible server.\nbase_url = \"https://api.example.com/v1\"\n\
-model = \"model-name\"\nmode = \"tool_call\"        # tool_call | json_schema | json\n\
-temperature = 0.0\n# The API key goes in Setup (stored in the system keyring).\n";
+
+/// The starting point for a new rubric.
+fn starter_rubric() -> Rubric {
+    let criterion = |name: &str| Criterion {
+        name: name.to_owned(),
+        desc: "What a correct answer does, and what a partial one misses.".to_owned(),
+        pts: 50.0,
+        rating: RatingScale::Ternary,
+        grading: Grading::Standard,
+        custom_scale: None,
+    };
+    Rubric {
+        criteria: vec![criterion("First criterion"), criterion("Second criterion")],
+    }
+}
+
+/// What is open.
+enum Open {
+    Rubric {
+        cards: Entity<RubricEditor>,
+        /// As last saved (`None` for a new rubric).
+        saved: Option<Rubric>,
+    },
+    /// A rubric file that cannot be read.
+    Broken(String),
+    Prompt {
+        text: Entity<TextInput>,
+        saved: Option<String>,
+    },
+}
 
 pub struct LibraryView {
     state: Entity<AppState>,
     kind: LibraryKind,
-    /// Item being edited (its library name).
-    open: Option<String>,
-    editor: Option<Entity<TextInput>>,
-    /// Text as last saved, to show unsaved changes.
-    saved: String,
+    /// Library name of the open item, and what it is.
+    open: Option<(String, Open)>,
     message: Option<(bool, String)>,
     /// Rubric to open on first render (from the command line).
     pub initial: Option<String>,
-    /// The open rubric as one card per criterion.
-    cards: Option<Entity<RubricEditor>>,
-    /// Editing the cards (`true`) or the TOML text.
-    cards_on: bool,
-    /// The rubric as last saved, to tell edits from reformatting.
-    saved_rubric: Option<Rubric>,
 }
 
 impl LibraryView {
@@ -62,52 +80,8 @@ impl LibraryView {
             state,
             kind: LibraryKind::Rubric,
             open: None,
-            editor: None,
-            saved: String::new(),
             message: None,
             initial: None,
-            cards: None,
-            cards_on: false,
-            saved_rubric: None,
-        }
-    }
-
-    fn make_cards(&mut self, rubric: &Rubric, window: &mut Window, cx: &mut Context<Self>) {
-        let cards = cx.new(|cx| RubricEditor::new(rubric, window, cx));
-        cx.observe(&cards, |_, _, cx| cx.notify()).detach();
-        self.cards = Some(cards);
-        self.cards_on = true;
-    }
-
-    /// Switches between the cards and the TOML text, carrying the edits.
-    fn show_cards(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if on == self.cards_on {
-            return;
-        }
-        if on {
-            match self.text(cx).parse::<Rubric>() {
-                Ok(rubric) => self.make_cards(&rubric, window, cx),
-                Err(e) => {
-                    self.message = Some((false, format!("Fix the TOML first: {e}")));
-                }
-            }
-        } else {
-            let toml = self.text(cx);
-            if let Some(editor) = &self.editor {
-                editor.update(cx, |e, cx| e.set_text(toml, cx));
-            }
-            self.cards_on = false;
-        }
-        cx.notify();
-    }
-
-    /// Whether the open item differs from what is saved. Rubrics compare by
-    /// content, so switching views or reformatting is not an edit.
-    fn dirty(&self, text: &str) -> bool {
-        if self.kind == LibraryKind::Rubric {
-            text.parse::<Rubric>().ok() != self.saved_rubric || self.saved_rubric.is_none()
-        } else {
-            text != self.saved
         }
     }
 
@@ -121,49 +95,62 @@ impl LibraryView {
             .unwrap_or_default()
     }
 
-    fn open_item(&mut self, name: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = cx.new(|cx| {
-            let mut input = TextInput::new(window, cx).multi_line(24, 40);
-            input.set_text(text.clone(), cx);
+    fn rubric_cards(
+        rubric: &Rubric,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<RubricEditor> {
+        let cards = cx.new(|cx| RubricEditor::new(rubric, window, cx));
+        cx.observe(&cards, |_, _, cx| cx.notify()).detach();
+        cards
+    }
+
+    fn prompt_text(text: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextInput> {
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx).multi_line(16, 40);
+            input.set_text(text.to_owned(), cx);
             input
         });
-        cx.subscribe(&editor, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
             if *event == InputEvent::Changed {
                 cx.notify();
             }
         })
         .detach();
-        self.editor = Some(editor);
-        self.open = Some(name.to_owned());
-        self.cards = None;
-        self.cards_on = false;
-        self.saved_rubric = None;
-        if self.kind == LibraryKind::Rubric
-            && let Ok(rubric) = text.parse::<Rubric>()
-        {
-            self.make_cards(&rubric, window, cx);
-            self.saved_rubric = Some(rubric);
-        }
-        self.saved = text;
-        self.message = None;
-        cx.notify();
+        input
     }
 
     fn load(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(service) = self.service(cx) else {
             return;
         };
-        let path = service.pipeline().workspace.library_path(self.kind, name);
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        self.open_item(name, text, window, cx);
+        let text =
+            std::fs::read_to_string(service.pipeline().workspace.library_path(self.kind, name))
+                .unwrap_or_default();
+        let open = match self.kind {
+            LibraryKind::Rubric => match text.parse::<Rubric>() {
+                Ok(rubric) => Open::Rubric {
+                    cards: Self::rubric_cards(&rubric, window, cx),
+                    saved: Some(rubric),
+                },
+                Err(e) => Open::Broken(e.to_string()),
+            },
+            _ => Open::Prompt {
+                text: Self::prompt_text(&text, window, cx),
+                saved: Some(text),
+            },
+        };
+        self.open = Some((name.to_owned(), open));
+        self.message = None;
+        cx.notify();
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let names = self.names(cx);
-        let base = match self.kind {
-            LibraryKind::Rubric => "new-rubric",
-            LibraryKind::Prompt => "new-prompt",
-            LibraryKind::Provider => "new-provider",
+        let base = if self.kind == LibraryKind::Rubric {
+            "new-rubric"
+        } else {
+            "new-prompt"
         };
         let mut n = 1;
         let name = loop {
@@ -177,73 +164,174 @@ impl LibraryView {
             }
             n += 1;
         };
-        let template = match self.kind {
-            LibraryKind::Rubric => NEW_RUBRIC,
-            LibraryKind::Prompt => NEW_PROMPT,
-            LibraryKind::Provider => NEW_PROVIDER,
+        self.start_over(&name, window, cx);
+    }
+
+    /// A fresh item under `name` (unsaved until Save).
+    fn start_over(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let open = if self.kind == LibraryKind::Rubric {
+            Open::Rubric {
+                cards: Self::rubric_cards(&starter_rubric(), window, cx),
+                saved: None,
+            }
+        } else {
+            Open::Prompt {
+                text: Self::prompt_text(NEW_PROMPT, window, cx),
+                saved: None,
+            }
         };
-        self.open_item(&name, template.to_owned(), window, cx);
-        // Unsaved until Save.
-        self.saved = String::new();
-        self.saved_rubric = None;
+        self.open = Some((name.to_owned(), open));
+        self.message = None;
+        cx.notify();
     }
 
-    fn text(&self, cx: &App) -> String {
-        if self.cards_on
-            && let Some(cards) = &self.cards
-        {
-            return cards.read(cx).rubric(cx).to_toml();
-        }
-        self.editor
-            .as_ref()
-            .map_or_else(String::new, |e| e.read(cx).text().to_owned())
-    }
-
-    /// Problems with the current text (empty = valid).
-    fn problems(&self, text: &str) -> Vec<String> {
-        match self.kind {
-            LibraryKind::Rubric => Service::validate_rubric(text),
-            LibraryKind::Prompt => {
-                if text.trim().is_empty() {
+    /// The open item's file text, problems, and whether it differs from the
+    /// saved one. Rubrics compare by content, so reformatting is no edit.
+    fn status(&self, cx: &App) -> Option<(String, Vec<String>, bool)> {
+        let (_, open) = self.open.as_ref()?;
+        Some(match open {
+            Open::Rubric { cards, saved } => {
+                let rubric = cards.read(cx).rubric(cx);
+                let toml = rubric.to_toml();
+                let problems = Service::validate_rubric(&toml);
+                let dirty = saved.as_ref() != Some(&rubric);
+                (toml, problems, dirty)
+            }
+            Open::Prompt { text, saved } => {
+                let text = text.read(cx).text().to_owned();
+                let problems = if text.trim().is_empty() {
                     vec!["the prompt is empty".to_owned()]
                 } else {
                     Vec::new()
-                }
+                };
+                let dirty = saved.as_deref() != Some(text.as_str());
+                (text, problems, dirty)
             }
-            LibraryKind::Provider => match toml::from_str::<Provider>(text) {
-                Ok(p) => p.problems(),
-                Err(e) => vec![e.message().to_owned()],
-            },
-        }
+            Open::Broken(_) => return None,
+        })
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let (Some(service), Some(name)) = (self.service(cx), self.open.clone()) else {
+        let (Some(service), Some((text, _, _))) = (self.service(cx), self.status(cx)) else {
             return;
         };
-        let text = self.text(cx);
-        let result = match self.kind {
-            LibraryKind::Rubric => service
-                .save_rubric(&name, &text)
-                .map(|_| ())
+        let Some((name, open)) = &mut self.open else {
+            return;
+        };
+        let result = match open {
+            Open::Rubric { saved, .. } => service
+                .save_rubric(name, &text)
+                .map(|_| *saved = text.parse().ok())
                 .map_err(|e| e.to_string()),
-            LibraryKind::Prompt | LibraryKind::Provider => {
-                let path = service.pipeline().workspace.library_path(self.kind, &name);
-                std::fs::write(&path, &text).map_err(|e| e.to_string())
+            Open::Prompt { saved, .. } => {
+                let path = service
+                    .pipeline()
+                    .workspace
+                    .library_path(LibraryKind::Prompt, name);
+                std::fs::write(&path, &text)
+                    .map(|()| *saved = Some(text.clone()))
+                    .map_err(|e| e.to_string())
             }
+            Open::Broken(_) => return,
         };
         self.message = Some(match result {
-            Ok(()) => {
-                self.saved_rubric = text.parse().ok();
-                self.saved.clone_from(&text);
-                (true, format!("Saved '{name}'."))
-            }
+            Ok(()) => (true, format!("Saved '{name}'.")),
             Err(e) => (false, e),
         });
         self.state.update(cx, |s, cx| {
             s.revision += 1;
             cx.notify();
         });
+    }
+
+    fn body(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let Some((name, open)) = &self.open else {
+            return Caption::new("Pick an item on the left, or create a new one.")
+                .into_any_element();
+        };
+        if let Open::Broken(problem) = open {
+            let restart = name.clone();
+            return div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .items_start()
+                .max_w(px(640.))
+                .p_4()
+                .rounded(theme.radius(Radius::Lg))
+                .bg(theme.colors.warning_subtle)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("'{name}' cannot be opened")))
+                .child(Caption::new(format!(
+                    "The rubric file has a problem ({problem}), probably from editing it by hand. \
+                     Start over to rebuild it here, or fix the file in the workspace's library folder."
+                )))
+                .child(
+                    div().child(
+                        Button::new("library-restart", "Start over")
+                            .icon(IconName::RefreshCw)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ControlSize::Sm)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.start_over(&restart, window, cx);
+                            })),
+                    ),
+                )
+                .into_any_element();
+        }
+        let Some((_, problems, dirty)) = self.status(cx) else {
+            return div().into_any_element();
+        };
+        let content: AnyElement = match open {
+            Open::Rubric { cards, .. } => div().max_w(px(960.)).child(cards.clone()).into_any_element(),
+            Open::Prompt { text, .. } => div()
+                .max_w(px(960.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(Caption::new(
+                    "Plain instructions for the model, in Markdown. Selected prompts are sent in order before every submission.",
+                ))
+                .child(Input::new(text))
+                .into_any_element(),
+            Open::Broken(_) => div().into_any_element(),
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                    .when(dirty, |d| {
+                        d.child(Badge::new("unsaved").tone(Tone::Warning))
+                    })
+                    .child(
+                        Button::new("library-save", "Save")
+                            .icon(IconName::Save)
+                            .variant(ButtonVariant::Primary)
+                            .size(ControlSize::Sm)
+                            .disabled(!problems.is_empty() || !dirty)
+                            .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
+                    )
+                    .children(self.message.clone().map(|(ok, msg)| {
+                        Badge::new(msg).tone(if ok { Tone::Success } else { Tone::Danger })
+                    })),
+            )
+            .children(problems.into_iter().map(|p| {
+                div()
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .text_color(theme.colors.danger)
+                    .child(p)
+            }))
+            .child(content)
+            .into_any_element()
     }
 }
 
@@ -258,7 +346,6 @@ impl Render for LibraryView {
         for (kind, label, icon) in [
             (LibraryKind::Rubric, "Rubrics", IconName::List),
             (LibraryKind::Prompt, "Prompts", IconName::FileText),
-            (LibraryKind::Provider, "Models", IconName::Bot),
         ] {
             kinds = kinds.child(
                 Button::new(SharedString::from(format!("kind-{label}")), label)
@@ -272,7 +359,6 @@ impl Render for LibraryView {
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.kind = kind;
                         view.open = None;
-                        view.editor = None;
                         view.message = None;
                         cx.notify();
                     })),
@@ -285,8 +371,9 @@ impl Render for LibraryView {
             .gap_0p5()
             .flex_none()
             .w(px(if width == Width::Compact { 160. } else { 220. }));
+        let open_name = self.open.as_ref().map(|(n, _)| n.clone());
         for name in self.names(cx) {
-            let selected = self.open.as_deref() == Some(name.as_str());
+            let selected = open_name.as_deref() == Some(name.as_str());
             let pick = name.clone();
             list = list.child(
                 div()
@@ -309,143 +396,7 @@ impl Render for LibraryView {
                 .variant(ButtonVariant::Ghost)
                 .on_click(cx.listener(|view, _, window, cx| view.create(window, cx))),
         );
-
-        let editor = match (&self.editor, &self.open) {
-            (Some(editor), Some(name)) => {
-                let text = self.text(cx);
-                let problems = self.problems(&text);
-                let dirty = self.dirty(&text);
-                let cards = self.cards.clone().filter(|_| self.cards_on);
-                // Beside the editor when wide; under it otherwise.
-                let mut side = div().flex().flex_col().gap_2().map(|d| {
-                    if width == Width::Wide {
-                        d.w(px(380.)).flex_none()
-                    } else {
-                        d.w_full()
-                    }
-                });
-                if self.kind == LibraryKind::Rubric
-                    && cards.is_none()
-                    && problems.is_empty()
-                    && let Ok(rubric) = text.parse::<tata_core::rubric::Rubric>()
-                {
-                    side = side.child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(theme.text_size(TextSize::Sm))
-                            .child(format!(
-                                "{} criteria · {} pts",
-                                rubric.criteria.len(),
-                                tata_core::rubric::fmt_pts(rubric.max_points())
-                            )),
-                    );
-                    for c in &rubric.criteria {
-                        side = side.child(Caption::new(format!(
-                            "{} — {} pts, {} / {}",
-                            c.name,
-                            tata_core::rubric::fmt_pts(c.pts),
-                            c.rating,
-                            c.grading
-                        )));
-                    }
-                }
-                for p in &problems {
-                    side = side.child(
-                        div()
-                            .text_size(theme.text_size(TextSize::Sm))
-                            .text_color(theme.colors.danger)
-                            .child(p.clone()),
-                    );
-                }
-                if let Some((ok, msg)) = &self.message {
-                    side = side.child(Badge::new(msg.clone()).tone(if *ok {
-                        Tone::Success
-                    } else {
-                        Tone::Danger
-                    }));
-                }
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-                            .when(self.kind == LibraryKind::Rubric, |d| {
-                                let on = self.cards_on;
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .gap_1()
-                                        .child(
-                                            Button::new("view-cards", "Cards")
-                                                .icon(IconName::List)
-                                                .size(ControlSize::Sm)
-                                                .variant(if on {
-                                                    ButtonVariant::Secondary
-                                                } else {
-                                                    ButtonVariant::Ghost
-                                                })
-                                                .on_click(cx.listener(|v, _, window, cx| {
-                                                    v.show_cards(true, window, cx);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("view-toml", "TOML")
-                                                .icon(IconName::FileCode)
-                                                .size(ControlSize::Sm)
-                                                .variant(if on {
-                                                    ButtonVariant::Ghost
-                                                } else {
-                                                    ButtonVariant::Secondary
-                                                })
-                                                .on_click(cx.listener(|v, _, window, cx| {
-                                                    v.show_cards(false, window, cx);
-                                                })),
-                                        ),
-                                )
-                            })
-                            .when(dirty, |d| {
-                                d.child(Badge::new("unsaved").tone(Tone::Warning))
-                            })
-                            .when(problems.is_empty(), |d| {
-                                d.child(Badge::new("valid").tone(Tone::Success))
-                            })
-                            .child(
-                                Button::new("library-save", "Save")
-                                    .icon(IconName::Save)
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ControlSize::Sm)
-                                    .disabled(!problems.is_empty() || !dirty)
-                                    .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
-                            ),
-                    )
-                    .map(|d| match cards {
-                        Some(cards) => d.child(div().max_w(px(960.)).child(cards)).child(side),
-                        None => d.child(
-                            div()
-                                .flex()
-                                .when(width != Width::Wide, gpui_kit::Styled::flex_col)
-                                .gap_4()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(240.))
-                                        .font_family("JetBrains Mono")
-                                        .child(Input::new(editor)),
-                                )
-                                .child(side),
-                        ),
-                    })
-                    .into_any_element()
-            }
-            _ => Caption::new("Pick an item on the left, or create a new one.").into_any_element(),
-        };
+        let body = self.body(cx);
 
         div()
             .id("library-scroll")
@@ -453,9 +404,9 @@ impl Render for LibraryView {
             .overflow_y_scroll()
             .child(
                 Page::new("Library")
-                    .subtitle("Rubrics, prompts, and models shared by every assignment")
+                    .subtitle("Rubrics and grading instructions shared by every assignment")
                     .child(kinds)
-                    .child(div().flex().gap_6().child(list).child(editor)),
+                    .child(div().flex().gap_6().child(list).child(body)),
             )
     }
 }
