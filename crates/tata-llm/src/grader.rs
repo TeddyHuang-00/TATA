@@ -17,7 +17,7 @@ const MAX_REASKS: usize = 2;
 /// Retries after rate limits, server errors, and network failures.
 const MAX_HTTP_RETRIES: u32 = 4;
 /// Longest a single model reply may take.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 /// Images sent per request at most; extra ones are dropped (pages first kept).
 pub const MAX_IMAGES: usize = 24;
 

@@ -118,9 +118,14 @@ fn client(provider: &Provider, api_key: Option<String>) -> Result<OpenAIClient, 
         None => OpenAIClient::ollama(),
     }
     .map_err(|e| RubricGenError::Llm(e.to_string()))?;
+    // Same budget as grading: a slow local model gets ten minutes per call,
+    // and one retry for transient errors rather than rstructor's default
+    // three (a stalled server once took 22 minutes to report a timeout).
     let client = base
         .base_url(provider.base_url.trim_end_matches('/'))
-        .model(provider.model.as_str());
+        .model(provider.model.as_str())
+        .timeout(crate::grader::REQUEST_TIMEOUT)
+        .max_retries(1);
     #[allow(clippy::cast_possible_truncation)]
     Ok(match provider.temperature {
         Some(t) => client.temperature(t as f32),
