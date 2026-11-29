@@ -12,8 +12,8 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 | 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | ✅ core done (polish items below) |
 | 5.5 | tata-service + CLI `--json` + `tata mcp` (local stdio), change sources | ✅ done |
 | 6 | tata-plagiarism + views | ✅ done (embedding blend deferred) |
-| 7 | exam, publish, analyze, rubric gen, library editors | next |
-| 8 | packaging (cargo-dist), docs, remove Python | not started |
+| 7 | exam, publish, analyze, rubric gen, library editors | ✅ done except exam mode (deferred) |
+| 8 | packaging (cargo-dist), docs, remove Python | next — Python removal waits for exam mode |
 
 ## Phase 0 — done
 
@@ -167,8 +167,8 @@ Usage guide: [AGENTS.md](AGENTS.md).
 ### Library editors — done
 - App Library page: Rubrics / Prompts / Models edited as text with live validation (rubric problems or criteria preview with total; provider problems); Save only when valid and changed.
 
-### Remaining in phase 7
-- Exam mode (`exam.py`): real data exists (3058432 Midterm: per-student Markdown with per-question variant headings, variant keys TOML, Python's graded results and exported grade/comment CSVs) for a parity test. Python hardcodes this exam's question ranges; a port would take question mapping from the keys file instead.
+### Deferred (user decision 2026-11-29)
+- **Exam mode** — deferred; the Python version stays available for exams until it is ported generically (question mapping from the keys file). Exam mode (`exam.py`): real data exists (3058432 Midterm: per-student Markdown with per-question variant headings, variant keys TOML, Python's graded results and exported grade/comment CSVs) for a parity test. Python hardcodes this exam's question ranges; a port would take question mapping from the keys file instead.
 
 ## Open risks / notes
 
