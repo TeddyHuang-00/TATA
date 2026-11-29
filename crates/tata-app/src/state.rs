@@ -636,9 +636,12 @@ impl AppState {
             courses
                 .into_iter()
                 .map(|course| {
+                    let mut assignments = ws.assignments(&course)?;
+                    // "2.08 Lab" before "10.07 Lab".
+                    assignments.sort_by_cached_key(|a| natural_key(&a.name));
                     Ok(CourseNode {
-                        assignments: ws.assignments(&course)?,
                         course,
+                        assignments,
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -1047,6 +1050,28 @@ impl AppState {
     }
 }
 
+/// Sort key that puts numbers in numeric order ("2.08" before "10.07").
+fn natural_key(name: &str) -> Vec<(String, u64)> {
+    let mut parts = Vec::new();
+    let (mut text, mut digits) = (String::new(), String::new());
+    for ch in name.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else {
+            if !digits.is_empty() {
+                parts.push((
+                    std::mem::take(&mut text),
+                    digits.parse().unwrap_or(u64::MAX),
+                ));
+                digits.clear();
+            }
+            text.extend(ch.to_lowercase());
+        }
+    }
+    parts.push((text, digits.parse().unwrap_or(0)));
+    parts
+}
+
 /// Creates the state entity.
 pub fn init(cx: &mut App) -> Entity<AppState> {
     cx.new(AppState::new)
@@ -1073,4 +1098,19 @@ pub fn run_io<V, T, F>(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::natural_key;
+
+    #[test]
+    fn assignments_sort_naturally() {
+        let mut names = ["10.07 Lab", "2.08 Lab", "1.10 Intro", "1.06 Intro", "Final"];
+        names.sort_by_key(|n| natural_key(n));
+        assert_eq!(
+            names,
+            ["1.06 Intro", "1.10 Intro", "2.08 Lab", "10.07 Lab", "Final"]
+        );
+    }
 }
