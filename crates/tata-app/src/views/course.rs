@@ -7,8 +7,9 @@ use ely_core::{
     data_display::Tone,
     feedback::EmptyState,
     layout::Page,
+    motion::ProgressBar,
     primitives::{Icon, IconName, Tooltip},
-    theme::{ActiveTheme, IconSize, Radius, TextSize},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
     typography::Caption,
 };
 use gpui_kit::{
@@ -19,7 +20,7 @@ use gpui_kit::{
 use tata_service::{CourseSimilarity, RepeatEvidence, RepeatPair};
 
 use crate::{
-    state::{AppState, RenameTarget},
+    state::{AppState, CourseTab, RenameTarget},
     views::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
@@ -36,6 +37,9 @@ pub struct CourseView {
     open: BTreeSet<(u64, u64)>,
     /// How many pairs are listed.
     limit: usize,
+    scroll: gpui_kit::ScrollHandle,
+    /// Course and tab at the last render, to start a new one at the top.
+    shown: Option<(u64, CourseTab)>,
 }
 
 /// Pairs listed at first, and added per "Show more".
@@ -54,6 +58,8 @@ impl CourseView {
             settings,
             open: BTreeSet::new(),
             limit: PAGE,
+            scroll: gpui_kit::ScrollHandle::new(),
+            shown: None,
         }
     }
 }
@@ -94,21 +100,24 @@ impl Render for CourseView {
         };
         self.settings
             .update(cx, |form, cx| form.set_level(Level::Course(course_id), cx));
-        let theme = cx.theme();
-        let heading = |text: &'static str| {
-            div()
-                .pt_2()
-                .text_size(theme.text_size(TextSize::Lg))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(text)
-        };
+        let tab = self.state.read(cx).course_tab;
+        if self.shown != Some((course_id, tab)) {
+            self.shown = Some((course_id, tab));
+            self.scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+        }
         div()
             .id("course-scroll")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(
                 Page::new(title)
-                    .subtitle("Overlap across assignments, and settings for the whole course")
+                    .subtitle(match tab {
+                        CourseTab::Integrity => {
+                            "Overlap that repeats across the course's assignments"
+                        }
+                        CourseTab::Settings => "Defaults for every assignment in this course",
+                    })
                     .action({
                         let state = self.state.clone();
                         IconButton::new("rename-course", IconName::Pencil)
@@ -119,13 +128,42 @@ impl Render for CourseView {
                                 });
                             })
                     })
-                    .child(heading("Academic integrity"))
-                    .child(body)
-                    .child(heading("Course settings"))
-                    .child(self.settings.clone()),
+                    .child(tabs(&self.state, tab))
+                    .map(|page| match tab {
+                        CourseTab::Integrity => page.child(body),
+                        CourseTab::Settings => page.child(self.settings.clone()),
+                    }),
             )
             .into_any_element()
     }
+}
+
+/// Integrity / Settings switch, like the assignment page's tabs.
+fn tabs(state: &Entity<AppState>, current: CourseTab) -> impl IntoElement {
+    let mut row = div().flex().gap_1();
+    for (tab, text, icon) in [
+        (CourseTab::Integrity, "Academic integrity", IconName::Shield),
+        (CourseTab::Settings, "Settings", IconName::Settings),
+    ] {
+        let state = state.clone();
+        row = row.child(
+            Button::new(SharedString::from(format!("course-tab-{text}")), text)
+                .icon(icon)
+                .size(ControlSize::Sm)
+                .variant(if tab == current {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| {
+                        s.course_tab = tab;
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    row
 }
 
 fn report_view(
@@ -136,16 +174,28 @@ fn report_view(
     let state = &view.state;
     let theme = cx.theme();
     let course_id = report.course_id;
+    let s = state.read(cx);
+    let progress = s.course_checks.get(&course_id).cloned();
+    let failures = s.check_failures.clone();
     let check = {
         let state = state.clone();
-        Button::new("check-course", "Check all assignments")
-            .icon(IconName::RefreshCw)
-            .variant(if report.assignments.len() < 2 {
-                ButtonVariant::Primary
+        Button::new(
+            "check-course",
+            if progress.is_some() {
+                "Checking…"
             } else {
-                ButtonVariant::Secondary
-            })
-            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.check_course(course_id, cx)))
+                "Check all assignments"
+            },
+        )
+        .icon(IconName::RefreshCw)
+        .loading(progress.is_some())
+        .disabled(progress.is_some())
+        .variant(if report.assignments.len() < 2 {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Secondary
+        })
+        .on_click(move |_, _, cx| state.update(cx, |s, cx| s.check_course(course_id, cx)))
     };
     let flagged_pairs = report.pairs.iter().filter(|p| p.flagged).count();
     let flagged_students = report.students.iter().filter(|s| s.flagged).count();
@@ -190,20 +240,55 @@ fn report_view(
                 cx,
             )),
     );
+    if let Some(p) = &progress {
+        #[allow(clippy::cast_precision_loss)]
+        let fraction = if p.total == 0 {
+            0.0
+        } else {
+            p.done as f32 / p.total as f32
+        };
+        column = column.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(320.))
+                        .child(ProgressBar::new("course-check", fraction)),
+                )
+                .child(Caption::new(format!(
+                    "{} of {} · {}",
+                    p.done + 1,
+                    p.total,
+                    p.current
+                ))),
+        );
+    }
     if !report.unchecked.is_empty() {
         let mut list = div().flex().flex_wrap().gap_1();
         for u in &report.unchecked {
+            // The last course check knows why better than "not checked yet".
+            let (reason, failed) = failures
+                .get(&u.key.assignment_id)
+                .map_or((u.reason.as_str(), false), |r| (r.as_str(), true));
+            let u_reason = reason;
             list = list.child(
                 div()
                     .id(SharedString::from(format!(
                         "unchecked-{}",
                         u.key.assignment_id
                     )))
-                    .tooltip(Tooltip::text(format!("{}: {}", u.name, u.reason)))
+                    .tooltip(Tooltip::text(format!("{}: {u_reason}", u.name)))
                     .child(tag(
-                        IconName::CircleDashed,
+                        if failed {
+                            IconName::CircleAlert
+                        } else {
+                            IconName::CircleDashed
+                        },
                         short(&u.name),
-                        Tone::Neutral,
+                        if failed { Tone::Warning } else { Tone::Neutral },
                         cx,
                     )),
             );
@@ -380,7 +465,7 @@ fn evidence_chips(
         let assignment = e.assignment_id;
         let tone = if e.similarity >= 50.0 {
             Tone::Danger
-        } else if e.similarity >= 25.0 {
+        } else if e.similarity >= 35.0 {
             Tone::Warning
         } else {
             Tone::Neutral
@@ -452,7 +537,7 @@ fn row(who: &str, flagged: bool, z: f64, p: f64, chips: Div, cx: &App) -> impl I
         .py_3()
         .border_b_1()
         .border_color(theme.colors.border)
-        .when(flagged, |d| d.bg(theme.colors.danger_subtle))
+        // The red flag marks it; a red row on every flagged pair is too much.
         .child(
             div()
                 .flex()

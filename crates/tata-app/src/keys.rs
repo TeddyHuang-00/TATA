@@ -76,6 +76,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("F / P / G / S", "Fetch, convert, grade, or score"),
             ("X", "Cancel the run"),
             ("1 – 4", "Students, similarity, publish, settings"),
+            ("1 / 2 (course page)", "Academic integrity, settings"),
         ],
     ),
     (
