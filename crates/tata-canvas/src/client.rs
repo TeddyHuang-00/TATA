@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use crate::models::{Assignment, Course, Profile, Submission};
+use crate::models::{Assignment, Course, Profile, Rubric, Submission};
 
 const PER_PAGE: &str = "100";
 const MAX_RETRIES: u32 = 5;
@@ -226,19 +226,31 @@ impl CanvasClient {
 
     /// Sends a GET with auth, retrying rate limits and server errors.
     async fn send(&self, url: &str, query: &[(&str, &str)]) -> Result<Response, CanvasError> {
+        self.request(Write::None, url, query).await
+    }
+
+    /// Sends a request with auth. Reads and idempotent writes (PUT) retry rate
+    /// limits and server errors; POSTs never retry, so a timeout cannot
+    /// create something twice.
+    async fn request(
+        &self,
+        write: Write<'_>,
+        url: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Response, CanvasError> {
         let mut attempt = 0;
         loop {
-            let result = self
-                .http
-                .get(url)
-                .bearer_auth(&self.token)
-                .query(query)
-                .send()
-                .await;
-            let retryable = match &result {
-                Ok(r) => is_retryable(r),
-                Err(e) => e.is_timeout() || e.is_connect(),
+            let builder = match &write {
+                Write::None => self.http.get(url),
+                Write::PostForm(form) => self.http.post(url).form(form),
+                Write::PutJson(body) => self.http.put(url).json(body),
             };
+            let result = builder.bearer_auth(&self.token).query(query).send().await;
+            let retryable = !matches!(write, Write::PostForm(_))
+                && match &result {
+                    Ok(r) => is_retryable(r),
+                    Err(e) => e.is_timeout() || e.is_connect(),
+                };
             if retryable && attempt < MAX_RETRIES {
                 attempt += 1;
                 let delay = self.backoff * 2u32.pow(attempt - 1);
@@ -249,6 +261,76 @@ impl CanvasClient {
             return check(url, result?).await;
         }
     }
+
+    // ----- writes (used only by publishing, which dry-runs unless confirmed) -----
+
+    /// Creates a rubric attached to an assignment for grading. `form` holds
+    /// Canvas's indexed form fields (`rubric[criteria][0][points]`, …).
+    pub async fn create_rubric(
+        &self,
+        course_id: u64,
+        form: &[(String, String)],
+    ) -> Result<Rubric, CanvasError> {
+        let path = format!("courses/{course_id}/rubrics");
+        let url = self.endpoint(&path)?;
+        let response = self
+            .request(Write::PostForm(form), url.as_str(), &[])
+            .await?;
+        let value: serde_json::Value = decode(&path, response).await?;
+        // Canvas wraps it as {"rubric": …, "rubric_association": …}.
+        let rubric = value.get("rubric").cloned().unwrap_or(value);
+        serde_json::from_value(rubric).map_err(|e| CanvasError::Decode {
+            path,
+            message: e.to_string(),
+        })
+    }
+
+    pub async fn rubric(&self, course_id: u64, rubric_id: u64) -> Result<Rubric, CanvasError> {
+        let path = format!("courses/{course_id}/rubrics/{rubric_id}");
+        let url = self.endpoint(&path)?;
+        let response = self.send(url.as_str(), &[]).await?;
+        let value: serde_json::Value = decode(&path, response).await?;
+        let rubric = value.get("rubric").cloned().unwrap_or(value);
+        serde_json::from_value(rubric).map_err(|e| CanvasError::Decode {
+            path,
+            message: e.to_string(),
+        })
+    }
+
+    /// Submissions with their current rubric assessments (for verification).
+    pub async fn submissions_with_assessments(
+        &self,
+        course_id: u64,
+        assignment_id: u64,
+    ) -> Result<Vec<Submission>, CanvasError> {
+        self.get_all(
+            &format!("courses/{course_id}/assignments/{assignment_id}/submissions"),
+            &[("include[]", "user"), ("include[]", "rubric_assessment")],
+        )
+        .await
+    }
+
+    /// Updates one student's submission (grade, rubric assessment, or status).
+    pub async fn update_submission(
+        &self,
+        course_id: u64,
+        assignment_id: u64,
+        user_id: u64,
+        body: &serde_json::Value,
+    ) -> Result<(), CanvasError> {
+        let path = format!("courses/{course_id}/assignments/{assignment_id}/submissions/{user_id}");
+        let url = self.endpoint(&path)?;
+        self.request(Write::PutJson(body), url.as_str(), &[])
+            .await?;
+        Ok(())
+    }
+}
+
+/// The body of a request.
+enum Write<'a> {
+    None,
+    PostForm(&'a [(String, String)]),
+    PutJson(&'a serde_json::Value),
 }
 
 fn is_retryable(response: &Response) -> bool {
@@ -441,6 +523,19 @@ mod tests {
             .await;
         let err = client(&server).assignment(1, 2).await.unwrap_err();
         assert!(matches!(err, CanvasError::Forbidden(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn rubric_creation_is_never_retried() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/courses/1/rubrics"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let form = vec![("rubric[title]".to_owned(), "T".to_owned())];
+        assert!(client(&server).create_rubric(1, &form).await.is_err());
     }
 
     #[tokio::test]

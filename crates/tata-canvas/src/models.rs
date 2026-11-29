@@ -63,6 +63,14 @@ pub struct Assignment {
     pub submission_types: Vec<String>,
     #[serde(default)]
     pub published: bool,
+    /// The rubric attached for grading, if any.
+    #[serde(default)]
+    pub rubric_settings: Option<RubricSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RubricSettings {
+    pub id: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -130,6 +138,48 @@ pub struct Submission {
     pub workflow_state: String,
     #[serde(default)]
     pub score: Option<f64>,
+    /// Score as entered by the grader, before late deductions.
+    #[serde(default)]
+    pub entered_score: Option<f64>,
+    #[serde(default)]
+    pub points_deducted: Option<f64>,
+    /// `missing`, `late`, `none`, or `extended` as set in `SpeedGrader`.
+    #[serde(default)]
+    pub late_policy_status: Option<String>,
+    #[serde(default)]
+    pub excused: Option<bool>,
+    /// Criterion id → assessed points and comment (with `include[]=rubric_assessment`).
+    #[serde(default)]
+    pub rubric_assessment: Option<std::collections::HashMap<String, AssessedCriterion>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AssessedCriterion {
+    #[serde(default)]
+    pub points: Option<f64>,
+    #[serde(default)]
+    pub comments: Option<String>,
+}
+
+/// A rubric as Canvas returns it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Rubric {
+    pub id: u64,
+    #[serde(default)]
+    pub title: String,
+    /// Criteria (Canvas calls this `data`).
+    #[serde(default, alias = "criteria")]
+    pub data: Vec<RubricCriterion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RubricCriterion {
+    /// String id such as `_4367`; keys the rubric assessment.
+    pub id: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub points: f64,
 }
 
 impl Submission {
