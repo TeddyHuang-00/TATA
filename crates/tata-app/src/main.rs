@@ -9,6 +9,8 @@ mod secrets;
 mod state;
 mod views;
 
+use state::AppState;
+
 use ely_core::Assets;
 use gpui_kit::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 
@@ -41,8 +43,12 @@ fn main() {
             }
             ely_documents::bind_keys(cx);
             let state = state::init(cx);
-            if std::env::args().nth(1).as_deref() == Some("setup") {
-                state.update(cx, |s, cx| s.open_setup(true, cx));
+            match std::env::args().nth(1).as_deref() {
+                Some("setup") => state.update(cx, |s, cx| s.open_setup(true, cx)),
+                Some(arg) if arg == "library" || arg.starts_with("library/") => {
+                    state.update(cx, AppState::open_library);
+                }
+                _ => {}
             }
             // `tata-gui <course>/<assignment>[/<student>]` opens that page.
             let target: Vec<u64> = std::env::args().nth(1).map_or_else(Vec::new, |arg| {

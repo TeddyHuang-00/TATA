@@ -164,6 +164,8 @@ pub struct AppState {
     pub comparing: Option<(u64, u64)>,
     /// Course whose overview is open (when no assignment is selected).
     pub course_page: Option<u64>,
+    /// The library (rubrics, prompts, providers) is open.
+    pub library_open: bool,
     /// A problem opening the workspace, shown instead of the content.
     pub error: Option<String>,
     /// Bumped whenever grades change outside a job (TA overrides).
@@ -188,6 +190,7 @@ impl AppState {
             tab: AssignmentTab::Students,
             comparing: None,
             course_page: None,
+            library_open: false,
             error: None,
             revision: 0,
             show_setup: false,
@@ -253,6 +256,9 @@ impl AppState {
 
     pub fn open_setup(&mut self, open: bool, cx: &mut Context<Self>) {
         self.show_setup = open;
+        if open {
+            self.library_open = false;
+        }
         cx.notify();
     }
 
@@ -339,12 +345,23 @@ impl AppState {
         self.reviewing = None;
         self.comparing = None;
         self.course_page = None;
+        self.library_open = false;
+        self.show_setup = false;
+        cx.notify();
+    }
+
+    /// Opens the library of rubrics, prompts, and providers.
+    pub fn open_library(&mut self, cx: &mut Context<Self>) {
+        self.library_open = true;
+        self.selected = None;
+        self.course_page = None;
         self.show_setup = false;
         cx.notify();
     }
 
     /// Opens a course's overview (repeat overlap across assignments).
     pub fn open_course(&mut self, course_id: u64, cx: &mut Context<Self>) {
+        self.library_open = false;
         self.course_page = Some(course_id);
         self.selected = None;
         self.reviewing = None;

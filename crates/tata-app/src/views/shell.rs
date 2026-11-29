@@ -15,7 +15,10 @@ use gpui_kit::{
 
 use crate::{
     state::{AppState, CourseNode},
-    views::{assignment::AssignmentView, course::CourseView, review::ReviewView, setup::SetupView},
+    views::{
+        assignment::AssignmentView, course::CourseView, library::LibraryView, review::ReviewView,
+        setup::SetupView,
+    },
 };
 
 pub struct Shell {
@@ -24,6 +27,7 @@ pub struct Shell {
     assignment: Entity<AssignmentView>,
     review: Entity<ReviewView>,
     course: Entity<CourseView>,
+    library: Entity<LibraryView>,
     /// Created on first open (it needs the window for its text fields).
     setup: Option<Entity<SetupView>>,
 }
@@ -34,12 +38,21 @@ impl Shell {
         let assignment = cx.new(|cx| AssignmentView::new(state.clone(), cx));
         let review = cx.new(|cx| ReviewView::new(state.clone(), cx));
         let course = cx.new(|cx| CourseView::new(state.clone(), cx));
+        let library = cx.new(|cx| {
+            let mut view = LibraryView::new(state.clone(), cx);
+            // `tata-gui library/<rubric>` opens that rubric.
+            view.initial = std::env::args()
+                .nth(1)
+                .and_then(|a| a.strip_prefix("library/").map(str::to_owned));
+            view
+        });
         Self {
             focus: cx.focus_handle(),
             state,
             assignment,
             review,
             course,
+            library,
             setup: None,
         }
     }
@@ -74,6 +87,8 @@ impl Render for Shell {
                 .into_any_element()
         } else if let Some(setup) = self.setup.clone().filter(|_| state.show_setup) {
             setup.into_any_element()
+        } else if state.library_open {
+            self.library.clone().into_any_element()
         } else if state.course_page.is_some() && state.selected.is_none() {
             self.course.clone().into_any_element()
         } else if state.selected.is_some() && state.reviewing.is_some() {
@@ -152,14 +167,27 @@ fn sidebar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
         column = column.child(div().px_2().child(Caption::new("No courses yet.")));
     }
     let open = state.clone();
+    let library = state.clone();
     column.child(
-        div().mt_auto().child(
-            ely_core::buttons::Button::new("open-setup", "Setup & import")
-                .icon(IconName::Settings)
-                .variant(ely_core::buttons::ButtonVariant::Ghost)
-                .full_width()
-                .on_click(move |_, _, cx| open.update(cx, |s, cx| s.open_setup(true, cx))),
-        ),
+        div()
+            .mt_auto()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                ely_core::buttons::Button::new("open-library", "Library")
+                    .icon(IconName::BookOpen)
+                    .variant(ely_core::buttons::ButtonVariant::Ghost)
+                    .full_width()
+                    .on_click(move |_, _, cx| library.update(cx, AppState::open_library)),
+            )
+            .child(
+                ely_core::buttons::Button::new("open-setup", "Setup & import")
+                    .icon(IconName::Settings)
+                    .variant(ely_core::buttons::ButtonVariant::Ghost)
+                    .full_width()
+                    .on_click(move |_, _, cx| open.update(cx, |s, cx| s.open_setup(true, cx))),
+            ),
     )
 }
 
