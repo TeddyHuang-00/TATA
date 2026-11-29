@@ -1,25 +1,29 @@
 //! A course's overview: who overlaps unusually across its assignments.
 
+use std::collections::BTreeSet;
+
 use ely_core::{
-    buttons::IconButton,
-    data_display::{Badge, Tone},
+    buttons::{Button, ButtonVariant, IconButton},
+    data_display::Tone,
     feedback::EmptyState,
     layout::Page,
-    primitives::IconName,
-    theme::{ActiveTheme, Radius, TextSize},
+    primitives::{Icon, IconName, Tooltip},
+    theme::{ActiveTheme, IconSize, Radius, TextSize},
     typography::Caption,
 };
 use gpui_kit::{
-    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
-use tata_service::{CourseSimilarity, RepeatPair};
+use tata_service::{CourseSimilarity, RepeatEvidence, RepeatPair};
 
 use crate::{
     state::{AppState, RenameTarget},
     views::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
+        widgets::{label, tag},
     },
 };
 
@@ -28,7 +32,16 @@ pub struct CourseView {
     loaded: Option<((u64, u64), Result<CourseSimilarity, String>)>,
     /// The course's settings (overrides of the workspace defaults).
     settings: Entity<SettingsForm>,
+    /// Rows showing all their assignments (pair, or student with `u64::MAX`).
+    open: BTreeSet<(u64, u64)>,
+    /// How many pairs are listed.
+    limit: usize,
 }
+
+/// Pairs listed at first, and added per "Show more".
+const PAGE: usize = 30;
+/// Chips a folded row shows at most (the unusual ones, at least three).
+const FOLDED_CHIPS: usize = 8;
 
 impl CourseView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
@@ -39,6 +52,8 @@ impl CourseView {
             state,
             loaded: None,
             settings,
+            open: BTreeSet::new(),
+            limit: PAGE,
         }
     }
 }
@@ -50,6 +65,14 @@ impl Render for CourseView {
             return div().into_any_element();
         };
         let key = (course_id, s.revision);
+        if self
+            .loaded
+            .as_ref()
+            .is_some_and(|((c, _), _)| *c != course_id)
+        {
+            self.open.clear();
+            self.limit = PAGE;
+        }
         if self.loaded.as_ref().is_none_or(|(k, _)| *k != key) {
             let result = service
                 .course_similarity(course_id)
@@ -65,7 +88,7 @@ impl Render for CourseView {
                 |c| short_course_name(&c.course.name),
             );
         let body = match self.loaded.as_ref().map(|(_, r)| r) {
-            Some(Ok(report)) => report_view(&self.state, report, cx).into_any_element(),
+            Some(Ok(report)) => report_view(self, report, cx).into_any_element(),
             Some(Err(e)) => Caption::new(e.clone()).into_any_element(),
             None => div().into_any_element(),
         };
@@ -105,52 +128,256 @@ impl Render for CourseView {
     }
 }
 
-fn report_view(state: &Entity<AppState>, report: &CourseSimilarity, cx: &App) -> impl IntoElement {
+fn report_view(
+    view: &CourseView,
+    report: &CourseSimilarity,
+    cx: &Context<CourseView>,
+) -> impl IntoElement {
+    let state = &view.state;
     let theme = cx.theme();
-    if report.assignments.len() < 2 {
-        return div().child(
-            EmptyState::new("few-checked", IconName::Search, "Check more assignments").body(
+    let course_id = report.course_id;
+    let check = {
+        let state = state.clone();
+        Button::new("check-course", "Check all assignments")
+            .icon(IconName::RefreshCw)
+            .variant(if report.assignments.len() < 2 {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            })
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.check_course(course_id, cx)))
+    };
+    let flagged_pairs = report.pairs.iter().filter(|p| p.flagged).count();
+    let flagged_students = report.students.iter().filter(|s| s.flagged).count();
+    let mut column = div().flex().flex_col().gap_4().child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_6()
+            .child(check)
+            .child(stat(
+                IconName::ListChecks,
+                "Checked",
                 format!(
-                    "Repeat overlap needs similarity results from at least two assignments \
-                     ({} checked so far). Open an assignment's Similarity tab and press Check.",
-                    report.assignments.len()
+                    "{} of {}",
+                    report.assignments.len(),
+                    report.assignments.len() + report.unchecked.len()
                 ),
+                Tone::Neutral,
+                cx,
+            ))
+            .child(stat(
+                IconName::Users,
+                "Flagged pairs",
+                flagged_pairs.to_string(),
+                if flagged_pairs > 0 {
+                    Tone::Danger
+                } else {
+                    Tone::Success
+                },
+                cx,
+            ))
+            .child(stat(
+                IconName::User,
+                "Flagged students",
+                flagged_students.to_string(),
+                if flagged_students > 0 {
+                    Tone::Danger
+                } else {
+                    Tone::Success
+                },
+                cx,
+            )),
+    );
+    if !report.unchecked.is_empty() {
+        let mut list = div().flex().flex_wrap().gap_1();
+        for u in &report.unchecked {
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "unchecked-{}",
+                        u.key.assignment_id
+                    )))
+                    .tooltip(Tooltip::text(format!("{}: {}", u.name, u.reason)))
+                    .child(tag(
+                        IconName::CircleDashed,
+                        short(&u.name),
+                        Tone::Neutral,
+                        cx,
+                    )),
+            );
+        }
+        column = column.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(label(IconName::Info, "Not included (hover for why)", cx))
+                .child(list),
+        );
+    }
+    if report.assignments.len() < 2 {
+        return column.child(
+            EmptyState::new("few-checked", IconName::Search, "Check more assignments").body(
+                "Repeat overlap needs similarity results from at least two assignments. Press \
+                 Check all assignments.",
             ),
         );
     }
-    let flagged = report.pairs.iter().filter(|p| p.flagged).count();
-    let mut list = div()
+    column = column.child(Caption::new(
+        "Flagged: overlap more than chance explains across assignments (1 % false-discovery \
+         rate). Each chip is one assignment; click it to compare.",
+    ));
+
+    column = column.child(label(IconName::Users, "Pairs", cx));
+    let mut pairs = div()
         .flex()
         .flex_col()
         .rounded(theme.radius(Radius::Lg))
         .border_1()
         .border_color(theme.colors.border);
-    for pair in &report.pairs {
-        list = list.child(pair_row(state, report.course_id, pair, cx));
+    for pair in report.pairs.iter().take(view.limit) {
+        pairs = pairs.child(pair_row(view, course_id, pair, cx));
     }
-    div()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .child(Caption::new(format!(
-            "{} checked assignments. {flagged} pair(s) overlap more than chance explains, \
-             at a 1 % false-discovery rate. Click a percentage to compare that assignment.",
-            report.assignments.len()
-        )))
-        .child(list)
+    column = column.child(pairs);
+    if report.pairs.len() > view.limit {
+        let more = report.pairs.len() - view.limit;
+        column = column.child(
+            div().flex().child(
+                Button::new(
+                    "more-pairs",
+                    format!("Show {} more of {more}", more.min(PAGE)),
+                )
+                .icon(IconName::ChevronDown)
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.limit += PAGE;
+                    cx.notify();
+                })),
+            ),
+        );
+    }
+
+    if !report.students.is_empty() {
+        column = column.child(label(
+            IconName::User,
+            "Students whose best match is often unusual",
+            cx,
+        ));
+        let mut students = div()
+            .flex()
+            .flex_col()
+            .rounded(theme.radius(Radius::Lg))
+            .border_1()
+            .border_color(theme.colors.border);
+        for st in &report.students {
+            let chips = evidence_chips(
+                view,
+                course_id,
+                (st.student_id, u64::MAX),
+                &st.evidence,
+                None,
+                cx,
+            );
+            students = students.child(row(
+                &st.name,
+                st.flagged,
+                st.combined_z,
+                st.p_value,
+                chips,
+                cx,
+            ));
+        }
+        column = column.child(students);
+    }
+    column
 }
 
-fn pair_row(
-    state: &Entity<AppState>,
-    course_id: u64,
-    pair: &RepeatPair,
+/// A number with an icon and a caption.
+fn stat(
+    icon: IconName,
+    caption: &'static str,
+    value: String,
+    tone: Tone,
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let color = match tone {
+        Tone::Danger => theme.colors.danger,
+        Tone::Success => theme.colors.success,
+        _ => theme.colors.fg,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            Icon::new(icon)
+                .size(IconSize::Md)
+                .color(theme.colors.fg_subtle),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(theme.text_size(TextSize::Lg))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(value),
+                )
+                .child(Caption::new(caption)),
+        )
+}
+
+/// The leading part of an assignment's name ("2.08" of "2.08 Python
+/// Lab"), or the name cut short.
+fn short(name: &str) -> String {
+    let first = name.split_whitespace().next().unwrap_or(name);
+    if first.chars().any(|c| c.is_ascii_digit())
+        && first.chars().all(|c| c.is_ascii_digit() || c == '.')
+    {
+        return first.to_owned();
+    }
+    let mut out: String = name.chars().take(16).collect();
+    if name.chars().count() > 16 {
+        out.push('…');
+    }
+    out
+}
+
+/// One chip per assignment, strongest first; `pair` opens the comparison,
+/// otherwise the assignment's Similarity tab.
+fn evidence_chips(
+    view: &CourseView,
+    course_id: u64,
+    row: (u64, u64),
+    evidence: &[RepeatEvidence],
+    pair: Option<(u64, u64)>,
+    cx: &Context<CourseView>,
+) -> Div {
+    let state = &view.state;
+    let row_id = row.0;
+    let mut sorted: Vec<&RepeatEvidence> = evidence.iter().collect();
+    sorted.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
+    let open = view.open.contains(&row);
+    // Folded: only the assignments where the overlap was unusual.
+    let shown = if open {
+        sorted.len()
+    } else {
+        sorted
+            .iter()
+            .filter(|e| e.z >= 2.0)
+            .count()
+            .clamp(3.min(sorted.len()), FOLDED_CHIPS)
+    };
+    let hidden = sorted.len() - shown;
     let mut chips = div().flex().flex_wrap().gap_1();
-    for e in &pair.evidence {
+    for e in sorted.into_iter().take(shown) {
         let state = state.clone();
-        let (a, b, assignment) = (pair.student_a, pair.student_b, e.assignment_id);
+        let assignment = e.assignment_id;
         let tone = if e.similarity >= 50.0 {
             Tone::Danger
         } else if e.similarity >= 25.0 {
@@ -160,36 +387,121 @@ fn pair_row(
         };
         chips = chips.child(
             div()
-                .id(SharedString::from(format!("ev-{a}-{b}-{assignment}")))
+                .id(SharedString::from(format!(
+                    "ev-{row_id}-{}-{assignment}",
+                    pair.map_or(0, |p| p.1)
+                )))
                 .cursor_pointer()
+                .tooltip(Tooltip::text(format!(
+                    "{} · {:.0} % similar · z {:.1}",
+                    e.assignment, e.similarity, e.z
+                )))
                 .on_click(move |_, _, cx| {
-                    state.update(cx, |s, cx| s.open_pair(course_id, assignment, (a, b), cx));
+                    state.update(cx, |s, cx| match pair {
+                        Some(p) => s.open_pair(course_id, assignment, p, cx),
+                        None => s.open_similarity(course_id, assignment, cx),
+                    });
                 })
-                .child(Badge::new(format!("{:.0} %", e.similarity)).tone(tone)),
+                .child(tag(
+                    IconName::FileText,
+                    format!("{} · {:.0} %", short(&e.assignment), e.similarity),
+                    tone,
+                    cx,
+                )),
         );
     }
+    if hidden > 0 || open {
+        let toggle = cx.listener(move |view: &mut CourseView, _: &ClickEvent, _, cx| {
+            if !view.open.remove(&row) {
+                view.open.insert(row);
+            }
+            cx.notify();
+        });
+        chips = chips.child(
+            div()
+                .id(SharedString::from(format!("ev-more-{}-{}", row.0, row.1)))
+                .cursor_pointer()
+                .on_click(toggle)
+                .child(tag(
+                    if open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::Ellipsis
+                    },
+                    if open {
+                        "fewer".to_owned()
+                    } else {
+                        format!("{hidden} more")
+                    },
+                    Tone::Neutral,
+                    cx,
+                )),
+        );
+    }
+    chips
+}
+
+/// A pair's or a student's row: who, how unusual, and the evidence below.
+fn row(who: &str, flagged: bool, z: f64, p: f64, chips: Div, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
     div()
         .flex()
-        .items_center()
-        .gap_4()
+        .flex_col()
+        .gap_2()
         .px_4()
-        .py_2()
+        .py_3()
         .border_b_1()
         .border_color(theme.colors.border)
-        .when(pair.flagged, |d| d.bg(theme.colors.danger_subtle))
+        .when(flagged, |d| d.bg(theme.colors.danger_subtle))
         .child(
             div()
-                .w(gpui_kit::px(90.))
-                .text_size(theme.text_size(TextSize::Xs))
-                .text_color(theme.colors.fg_muted)
-                .child(format!("z {:.1}", pair.combined_z)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(theme.text_size(TextSize::Sm))
-                .child(format!("{}  ↔  {}", pair.name_a, pair.name_b)),
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_3()
+                .gap_y_1()
+                .when(flagged, |d| {
+                    d.child(
+                        Icon::new(IconName::Flag)
+                            .size(IconSize::Sm)
+                            .color(theme.colors.danger),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(200.))
+                        .text_size(theme.text_size(TextSize::Sm))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(who.to_owned()),
+                )
+                .child(Caption::new(format!("z {z:.1} · p {}", fmt_p(p)))),
         )
         .child(chips)
+}
+
+fn fmt_p(p: f64) -> String {
+    if p < 0.001 {
+        "< 0.001".to_owned()
+    } else {
+        format!("{p:.3}")
+    }
+}
+
+fn pair_row(
+    view: &CourseView,
+    course_id: u64,
+    pair: &RepeatPair,
+    cx: &Context<CourseView>,
+) -> impl IntoElement + use<> {
+    let (a, b) = (pair.student_a, pair.student_b);
+    let chips = evidence_chips(view, course_id, (a, b), &pair.evidence, Some((a, b)), cx);
+    row(
+        &format!("{}  ↔  {}", pair.name_a, pair.name_b),
+        pair.flagged,
+        pair.combined_z,
+        pair.p_value,
+        chips,
+        cx,
+    )
 }
