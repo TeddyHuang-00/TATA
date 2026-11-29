@@ -1,4 +1,6 @@
-# TATA
+<p align="center"><img src="assets/logo.svg" width="112" alt=""></p>
+
+<h1 align="center">TATA</h1>
 
 TATA (TATA-Assisted Teaching Assistant) helps teaching assistants grade.
 It downloads submissions from Canvas, turns them into readable text, grades
@@ -22,6 +24,12 @@ Download the installer for your system from the
 
 Replace `tata-app` with `tata-cli` for the command-line tool and MCP server.
 There is nothing else to install: no Python, no packages.
+
+**Updating.** The app checks for a new release when it starts and offers to
+install it; on the command line, run `tata update`. Installing or updating
+only replaces the program in `~/.cargo/bin`: your workspace (courses, grades,
+rubrics, settings) is never touched. Set `TATA_NO_UPDATE_CHECK=1` to turn the
+check off.
 
 You also need a language model:
 
@@ -132,6 +140,12 @@ TATA 2 yet; for exams, keep using v1 from the `prototype` tag
 
 Progress of the rewrite and every intentional change in behavior are in
 [docs/rust/PROGRESS.md](docs/rust/PROGRESS.md).
+
+## The name
+
+TATA is named after TATA, the little robot from *Arknights: Endfield*. The
+logo is an original design in its spirit; this project is not affiliated
+with or endorsed by the game's makers.
 
 ## License
 
