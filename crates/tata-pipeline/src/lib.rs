@@ -44,7 +44,7 @@ pub enum Stage {
 impl Stage {
     pub const ALL: [Self; 4] = [Self::Fetch, Self::Convert, Self::Grade, Self::Score];
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Fetch => "Fetch",
             Self::Convert => "Convert",
@@ -69,7 +69,7 @@ pub enum ItemStatus {
 }
 
 /// Progress reported while a stage runs.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     StageStarted {
         stage: Stage,
@@ -102,7 +102,7 @@ pub struct Summary {
 }
 
 impl Summary {
-    fn count(&mut self, status: &ItemStatus) {
+    const fn count(&mut self, status: &ItemStatus) {
         match status {
             ItemStatus::Done { .. } => self.done += 1,
             ItemStatus::Cached => self.cached += 1,
@@ -163,6 +163,8 @@ pub enum PipelineError {
     NotReady(Vec<&'static str>),
     #[error("Canvas is not set up: {0}")]
     CanvasSetup(String),
+    #[error(transparent)]
+    Grader(#[from] tata_llm::GradeError),
     #[error("the reference answer could not be read: {0}")]
     Reference(String),
     #[error("cannot write {path}: {source}")]

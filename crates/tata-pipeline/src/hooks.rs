@@ -122,7 +122,10 @@ impl HookRunner {
             .spawn()
             .map_err(|e| fail(format!("could not start: {e}")))?;
         let input = payload.to_string();
-        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| fail("its input could not be opened".to_owned()))?;
         let write = async move {
             // A script that never reads stdin closes the pipe; that is fine.
             let _ = stdin.write_all(input.as_bytes()).await;
@@ -159,11 +162,12 @@ impl HookRunner {
     }
 }
 
-fn python() -> &'static str {
+const fn python() -> &'static str {
     if cfg!(windows) { "python" } else { "python3" }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 

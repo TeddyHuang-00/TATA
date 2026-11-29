@@ -71,11 +71,11 @@ impl Service {
         }
     }
 
-    pub fn pipeline(&self) -> &Pipeline {
+    pub const fn pipeline(&self) -> &Pipeline {
         &self.pipeline
     }
 
-    fn workspace(&self) -> &Workspace {
+    const fn workspace(&self) -> &Workspace {
         &self.pipeline.workspace
     }
 
@@ -287,25 +287,25 @@ impl Service {
             let Some(sub) = submissions.iter().find(|s| s.student_id == student.id) else {
                 continue;
             };
-            let converted = match converts.iter().find(|r| r.student_id == student.id) {
-                None => StageState::Pending,
-                Some(r) => match &r.outcome {
+            let converted = converts.iter().find(|r| r.student_id == student.id).map_or(
+                StageState::Pending,
+                |r| match &r.outcome {
                     Ok(v) => StageState::Done {
                         warnings: serde_json::from_value::<ConvertRecord>(v.clone())
                             .map_or_else(|_| Vec::new(), |c| c.warnings),
                     },
                     Err(e) => StageState::Failed { error: e.clone() },
                 },
-            };
-            let grade_state = match grade_results.iter().find(|r| r.student_id == student.id) {
-                None => StageState::Pending,
-                Some(r) => match &r.outcome {
+            );
+            let grade_state = grade_results
+                .iter()
+                .find(|r| r.student_id == student.id)
+                .map_or(StageState::Pending, |r| match &r.outcome {
                     Ok(_) => StageState::Done {
                         warnings: Vec::new(),
                     },
                     Err(e) => StageState::Failed { error: e.clone() },
-                },
-            };
+                });
             let (mut total, mut max_score) = (None, None);
             if let (Some(rubric), Some((_, record))) = (
                 &rubric,
@@ -711,7 +711,7 @@ impl Service {
                     course_id,
                     assignment_id: assignment.id,
                 },
-                name: assignment.name.clone(),
+                name: assignment.name,
             });
         }
         let p = settings.unwrap_or_default();

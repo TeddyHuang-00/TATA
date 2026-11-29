@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// What the store remembers about a grading run.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct GradeRecord {
     pub response: GradeResponse,
     pub prompt_tokens: u64,
@@ -175,7 +175,7 @@ fn prepare(
 
     let key = pipeline.secrets.provider_key(&provider);
     Ok(Job {
-        grader: Grader::new(provider, key, &rubric),
+        grader: Grader::new(provider, key, &rubric)?,
         rubric,
         system_prompt,
         reference,
@@ -443,14 +443,16 @@ async fn apply_after_hook(
             json!({"assignment_id": assignment_id, "student_id": student_id, "result": response}),
         )
         .await?;
-    match payload.get("result") {
-        Some(result) => serde_json::from_value(result.clone()).map_err(|e| {
-            PipelineError::Reference(format!(
-                "after_grade_submission hook returned an invalid result: {e}"
-            ))
-        }),
-        None => Ok(response),
-    }
+    payload.get("result").map_or_else(
+        || Ok(response),
+        |result| {
+            serde_json::from_value(result.clone()).map_err(|e| {
+                PipelineError::Reference(format!(
+                    "after_grade_submission hook returned an invalid result: {e}"
+                ))
+            })
+        },
+    )
 }
 
 /// The latest successful grade of every student (fresh or not).

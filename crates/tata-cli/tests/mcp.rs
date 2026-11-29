@@ -1,5 +1,6 @@
 //! `tata mcp` speaks MCP over stdio: initialize, list tools, call them.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 #![allow(
     clippy::needless_pass_by_value,
     reason = "json! literals read best passed inline"

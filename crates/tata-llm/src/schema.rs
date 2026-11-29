@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use struct_llm::ToolDefinition;
-use tata_core::rubric::{RatingScale, Rubric};
+use tata_core::rubric::{RatingScale, Rubric, RubricError};
 
 /// Name of the forced tool in tool-call mode.
 pub const TOOL_NAME: &str = "submit_grades";
@@ -38,14 +38,12 @@ fn rating_description(scale: RatingScale, criterion_desc: &str) -> String {
 }
 
 /// The grading reply schema for `rubric` (strict: no extra properties).
-///
-/// # Panics
-/// If the rubric was not validated (a criterion name with no slug).
-pub fn grading_schema(rubric: &Rubric) -> Value {
+/// Fails only for an unvalidated rubric (a criterion name with no slug).
+pub fn grading_schema(rubric: &Rubric) -> Result<Value, RubricError> {
     let mut properties = serde_json::Map::new();
     let mut required = Vec::new();
     for criterion in &rubric.criteria {
-        let slug = criterion.slug().expect("validated rubric has slugs");
+        let slug = criterion.slug()?;
         // Highest level first: models tend to read enums top-down.
         let labels: Vec<&str> = criterion
             .rating
@@ -74,21 +72,21 @@ pub fn grading_schema(rubric: &Rubric) -> Value {
         );
         required.push(slug);
     }
-    json!({
+    Ok(json!({
         "type": "object",
         "properties": properties,
         "required": required,
         "additionalProperties": false,
-    })
+    }))
 }
 
 /// The schema wrapped as the tool the model must call.
-pub fn grading_tool(rubric: &Rubric) -> ToolDefinition {
-    ToolDefinition {
+pub fn grading_tool(rubric: &Rubric) -> Result<ToolDefinition, RubricError> {
+    Ok(ToolDefinition {
         name: TOOL_NAME.to_owned(),
         description: "Submit the grade for every rubric criterion.".to_owned(),
-        parameters: grading_schema(rubric),
-    }
+        parameters: grading_schema(rubric)?,
+    })
 }
 
 /// Lower-cases rating values that match an allowed label case-insensitively
@@ -133,7 +131,7 @@ mod tests {
 
     #[test]
     fn schema_has_one_strict_object_per_criterion() {
-        let schema = grading_schema(&rubric());
+        let schema = grading_schema(&rubric()).unwrap();
         assert_eq!(schema["required"], json!(["q1_load_data", "style"]));
         let q1 = &schema["properties"]["q1_load_data"];
         assert_eq!(
@@ -153,21 +151,21 @@ mod tests {
 
     #[test]
     fn schema_validates_good_and_rejects_bad_replies() {
-        let schema = grading_schema(&rubric());
+        let schema = grading_schema(&rubric()).unwrap();
         let validator = jsonschema::validator_for(&schema).unwrap();
         let good = json!({
             "q1_load_data": {"chain_of_thought": "…", "rating": "partial", "feedback": "Check NaNs."},
             "style": {"chain_of_thought": "…", "rating": "correct", "feedback": null}
         });
         assert!(validator.is_valid(&good));
-        let mut bad = good.clone();
+        let mut bad = good;
         bad["style"]["rating"] = json!("neutral");
         assert!(!validator.is_valid(&bad));
     }
 
     #[test]
     fn rating_case_is_normalized() {
-        let schema = grading_schema(&rubric());
+        let schema = grading_schema(&rubric()).unwrap();
         let mut reply =
             json!({"style": {"rating": " Correct "}, "q1_load_data": {"rating": "nope"}});
         normalize_ratings(&mut reply, &schema);

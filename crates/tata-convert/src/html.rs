@@ -3,7 +3,7 @@
 use std::sync::LazyLock;
 
 use htmd::HtmlToMarkdown;
-use regex::{Captures, Regex};
+use lazy_regex::{Captures, Regex, regex};
 use scraper::{Html, Selector};
 
 /// Tags whose content is never useful to a grader.
@@ -17,9 +17,12 @@ static CONVERTER: LazyLock<HtmlToMarkdown> = LazyLock::new(|| {
         .build()
 });
 
-static TABLE_TAG: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?is)<table\b.*?</table\s*>").expect("valid regex"));
+fn table_tag() -> &'static Regex {
+    regex!(r"(?is)<table\b.*?</table\s*>")
+}
+#[expect(clippy::expect_used, reason = "a constant selector")]
 static ROW: LazyLock<Selector> = LazyLock::new(|| Selector::parse("tr").expect("valid selector"));
+#[expect(clippy::expect_used, reason = "a constant selector")]
 static CELL: LazyLock<Selector> =
     LazyLock::new(|| Selector::parse("th, td").expect("valid selector"));
 
@@ -47,7 +50,7 @@ fn placeholder(i: usize) -> String {
 /// tables rendered as Markdown.
 fn extract_tables(html: &str) -> (String, Vec<String>) {
     let mut tables = Vec::new();
-    let replaced = TABLE_TAG.replace_all(html, |caps: &Captures<'_>| {
+    let replaced = table_tag().replace_all(html, |caps: &Captures<'_>| {
         let i = tables.len();
         tables.push(table_to_markdown(&caps[0]));
         format!("<p>{}</p>", placeholder(i))

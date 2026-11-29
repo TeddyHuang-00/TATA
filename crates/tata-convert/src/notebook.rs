@@ -8,10 +8,8 @@
 //! screenshots pasted into Markdown cells) are replaced by a short marker and
 //! returned separately for visual evaluation.
 
-use std::sync::LazyLock;
-
 use base64::Engine as _;
-use regex::Regex;
+use lazy_regex::{Regex, regex};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -101,21 +99,20 @@ pub fn figure_marker(n: usize) -> String {
     format!("*[figure {n} — see the submission's images]*")
 }
 
-static MD_DATA_URI: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"!\[[^\]\n]*\]\(\s*data:image/(?P<mime>[\w.+-]+);base64,(?P<payload>[^)\s]+?)\s*\)")
-        .expect("valid regex")
-});
-static HTML_DATA_URI: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)<img\b[^>]*\bsrc\s*=\s*["']?data:image/(?P<mime>[\w.+-]+);base64,(?P<payload>[^"'\s>]+)["']?[^>]*>"#,
+fn md_data_uri() -> &'static Regex {
+    regex!(r"!\[[^\]\n]*\]\(\s*data:image/(?P<mime>[\w.+-]+);base64,(?P<payload>[^)\s]+?)\s*\)")
+}
+fn html_data_uri() -> &'static Regex {
+    regex!(
+        r#"(?i)<img\b[^>]*\bsrc\s*=\s*["']?data:image/(?P<mime>[\w.+-]+);base64,(?P<payload>[^"'\s>]+)["']?[^>]*>"#
     )
-    .expect("valid regex")
-});
-static MD_ATTACHMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"!\[[^\]\n]*\]\(\s*attachment:(?P<name>[^)\s]+)\s*\)").expect("valid regex")
-});
-static ANSI: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").expect("valid regex"));
+}
+fn md_attachment() -> &'static Regex {
+    regex!(r"!\[[^\]\n]*\]\(\s*attachment:(?P<name>[^)\s]+)\s*\)")
+}
+fn ansi() -> &'static Regex {
+    regex!(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+}
 
 struct Builder {
     markdown: String,
@@ -209,9 +206,9 @@ fn markdown_cell(
     attachments: Option<&serde_json::Map<String, Value>>,
 ) -> String {
     let mut spans: Vec<(usize, usize, String, String)> = Vec::new();
-    for re in [&*MD_DATA_URI, &*HTML_DATA_URI] {
+    for re in [md_data_uri(), html_data_uri()] {
         for caps in re.captures_iter(source) {
-            let m = caps.get(0).expect("whole match");
+            let Some(m) = caps.get(0) else { continue };
             spans.push((
                 m.start(),
                 m.end(),
@@ -220,8 +217,8 @@ fn markdown_cell(
             ));
         }
     }
-    for caps in MD_ATTACHMENT.captures_iter(source) {
-        let m = caps.get(0).expect("whole match");
+    for caps in md_attachment().captures_iter(source) {
+        let Some(m) = caps.get(0) else { continue };
         let bundle = attachments
             .and_then(|a| a.get(&caps["name"]))
             .and_then(Value::as_object);
@@ -253,7 +250,7 @@ fn markdown_cell(
 fn output_markdown(b: &mut Builder, output: &Output) -> Option<String> {
     match output {
         Output::Stream { text } => {
-            let text = ANSI.replace_all(&text.text(), "").into_owned();
+            let text = ansi().replace_all(&text.text(), "").into_owned();
             non_empty(&text).map(|t| fence("text", &truncate(t)))
         }
         Output::ExecuteResult { data } | Output::DisplayData { data } => rich_output(b, data),
@@ -265,7 +262,7 @@ fn output_markdown(b: &mut Builder, output: &Output) -> Option<String> {
             let body = if traceback.is_empty() {
                 format!("{ename}: {evalue}")
             } else {
-                ANSI.replace_all(&traceback.join("\n"), "").into_owned()
+                ansi().replace_all(&traceback.join("\n"), "").into_owned()
             };
             Some(fence("text", &truncate(body.trim_end())))
         }

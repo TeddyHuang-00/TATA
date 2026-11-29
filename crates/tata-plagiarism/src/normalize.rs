@@ -20,11 +20,11 @@ impl Normalized {
         self.origin.push(origin);
     }
 
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.chars.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.chars.is_empty()
     }
 }
@@ -38,9 +38,11 @@ const KEYWORDS: &[&str] = &[
     "with", "yield", "print", "len", "range", "self",
 ];
 
-/// Normalizes source code: identifiers → `V`, string literals → `S`,
-/// comments and whitespace dropped, keywords, numbers, and operators kept.
-/// Renaming variables or reformatting therefore does not hide copying.
+/// Normalizes source code.
+///
+/// Identifiers become `V` and string literals `S`; comments and whitespace
+/// are dropped; keywords, numbers, and operators are kept. Renaming variables
+/// or reformatting therefore does not hide copying.
 pub fn code(source: &str, base: usize, out: &mut Normalized) {
     let bytes = source.as_bytes();
     let mut i = 0;
@@ -128,10 +130,12 @@ pub struct Split {
     pub text: Normalized,
 }
 
-/// Splits TATA's submission Markdown: fenced blocks with a language other
-/// than `text` are code; `text` blocks (program output, identical across
-/// students) are skipped; everything else is prose. File headings and figure
-/// markers added by the converter are skipped too.
+/// Splits TATA's submission Markdown into code and prose.
+///
+/// Fenced blocks with a language other than `text` are code; `text` blocks
+/// (program output, identical across students) are skipped; everything else is
+/// prose. File headings and figure markers added by the converter are skipped
+/// too.
 pub fn split(markdown: &str) -> Split {
     let mut out = Split::default();
     let mut offset = 0;

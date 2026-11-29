@@ -597,14 +597,10 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         Command::Rubric { action } => return rubric(&root, json, action).await,
         Command::Similarity { target, check, min } => {
             let service = open(&root, Source::Cli)?;
-            let mut report = if check {
-                service.check_similarity(target)?
-            } else {
-                service.similarity(target, None)?
-            };
-            if let Some(min) = min {
-                report = service.similarity(target, Some(min))?;
+            if check {
+                service.check_similarity(target)?;
             }
+            let report = service.similarity(target, min)?;
             emit(json, &report, |r| {
                 if r.computed_at.is_none() {
                     println!("Not checked yet; run with --check.");
@@ -833,8 +829,12 @@ async fn run(
         .map(|s| (s.id, s.display_name().to_owned()))
         .collect();
     let bars = MultiProgress::new();
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "an indicatif template, not a format string"
+    )]
     let style = ProgressStyle::with_template("{prefix:>8.bold} [{bar:30}] {pos}/{len} {msg}")
-        .expect("valid template")
+        .unwrap_or_else(|_| ProgressStyle::default_bar())
         .progress_chars("=> ");
     let current: Arc<Mutex<Option<ProgressBar>>> = Arc::new(Mutex::new(None));
     let sink: Sink = {
@@ -852,7 +852,9 @@ async fn run(
             }
         };
         Arc::new(move |event| {
-            let mut bar = current.lock().expect("progress lock");
+            let mut bar = current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             match event {
                 Event::StageStarted { stage, total } => {
                     let b = bars.add(ProgressBar::new(total as u64));

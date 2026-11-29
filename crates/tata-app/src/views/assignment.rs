@@ -320,7 +320,7 @@ fn header(
         .variant(ButtonVariant::Outline)
         .disabled(true)
     } else if running {
-        let state = app_state.clone();
+        let state = app_state;
         let id = assignment.id;
         Button::new("stop", "Stop")
             .icon(IconName::Pause)

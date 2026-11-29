@@ -52,10 +52,9 @@ pub fn page_images(path: &Path) -> Result<Vec<Image>, ConvertError> {
         .map_or_else(|| "file".to_owned(), |s| s.to_string_lossy().into_owned());
     match Format::of(path) {
         Some(Format::Pdf) => render_pdf(read(path)?, &stem),
-        Some(Format::Docx | Format::Pptx) => match office_to_pdf(path)? {
-            Some(pdf) => render_pdf(pdf, &stem),
-            None => Ok(Vec::new()),
-        },
+        Some(Format::Docx | Format::Pptx) => {
+            office_to_pdf(path)?.map_or_else(|| Ok(Vec::new()), |pdf| render_pdf(pdf, &stem))
+        }
         _ => Ok(Vec::new()),
     }
 }
@@ -117,12 +116,9 @@ fn office_to_pdf(path: &Path) -> Result<Option<Vec<u8>>, ConvertError> {
     }
     let stem = path.file_stem().unwrap_or_default();
     let pdf = out.path().join(stem).with_extension("pdf");
-    match std::fs::read(&pdf) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(_) => Err(ConvertError::Invalid(
-            "LibreOffice could not render this file".to_owned(),
-        )),
-    }
+    std::fs::read(&pdf)
+        .map(Some)
+        .map_err(|_| ConvertError::Invalid("LibreOffice could not render this file".to_owned()))
 }
 
 fn tempfile_dir() -> Result<tempfile::TempDir, ConvertError> {

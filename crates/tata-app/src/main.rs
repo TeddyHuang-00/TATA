@@ -4,6 +4,9 @@
 #![allow(unreachable_pub)]
 // Declarative view builders read top to bottom; splitting them hurts more than length.
 #![allow(clippy::too_many_lines)]
+// Nested `match`es over optional state read better in view code than
+// `map_or` closures.
+#![allow(clippy::option_if_let_else)]
 
 mod secrets;
 mod state;

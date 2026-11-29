@@ -97,7 +97,7 @@ impl Fingerprints {
         self.positions.keys().copied()
     }
 
-    pub fn coverage(&self) -> usize {
+    pub const fn coverage(&self) -> usize {
         self.coverage
     }
 }
@@ -130,7 +130,7 @@ pub struct ChannelScore {
 }
 
 impl ChannelScore {
-    pub fn max(&self) -> f64 {
+    pub const fn max(&self) -> f64 {
         self.a.max(self.b)
     }
 }

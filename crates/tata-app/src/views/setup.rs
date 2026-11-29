@@ -334,7 +334,7 @@ impl Render for SetupView {
             let chosen = default_provider.as_deref() == Some(name.as_str());
             let pick = name.clone();
             provider_row = provider_row.child(
-                Button::new(SharedString::from(format!("provider-{name}")), name.clone())
+                Button::new(SharedString::from(format!("provider-{name}")), name)
                     .size(ControlSize::Sm)
                     .variant(if chosen {
                         ButtonVariant::Primary

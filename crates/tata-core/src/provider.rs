@@ -36,7 +36,7 @@ pub enum StructuredMode {
 impl StructuredMode {
     pub const ALL: [Self; 3] = [Self::ToolCall, Self::JsonSchema, Self::Json];
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::ToolCall => "Tool call",
             Self::JsonSchema => "JSON schema",

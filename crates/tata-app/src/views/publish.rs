@@ -154,7 +154,7 @@ fn report_view(
     report: &PublishReport,
     armed: bool,
     sent: bool,
-    cx: &mut Context<PublishView>,
+    cx: &Context<PublishView>,
 ) -> gpui_kit::AnyElement {
     let theme = cx.theme();
     let changing: Vec<_> = report.grades.iter().filter(|g| g.changes).collect();

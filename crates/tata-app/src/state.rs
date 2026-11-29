@@ -212,7 +212,7 @@ impl AppState {
 
     /// Polls the store's change counter so edits and runs from the CLI or an
     /// MCP agent show up here within a second.
-    fn watch_store(cx: &mut Context<Self>) {
+    fn watch_store(cx: &Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -502,7 +502,7 @@ impl AppState {
         .detach();
     }
 
-    pub fn cancel(&mut self, assignment_id: u64, cx: &mut Context<Self>) {
+    pub fn cancel(&self, assignment_id: u64, cx: &mut Context<Self>) {
         if let Some(job) = self.jobs.get(&assignment_id) {
             job.cancel.cancel();
         }
@@ -518,7 +518,7 @@ pub fn init(cx: &mut App) -> Entity<AppState> {
 /// Runs `work` on the tokio runtime and hands its result to `done` on the
 /// UI thread (if the view still exists).
 pub fn run_io<V, T, F>(
-    cx: &mut Context<V>,
+    cx: &Context<V>,
     work: F,
     done: impl FnOnce(&mut V, T, &mut Context<V>) + 'static,
 ) where

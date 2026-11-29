@@ -54,7 +54,7 @@ impl std::ops::AddAssign for Usage {
 }
 
 /// A validated grade.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GradeOutput {
     pub response: GradeResponse,
     pub usage: Usage,
@@ -84,6 +84,8 @@ pub enum GradeError {
     InvalidReply { tries: usize, problems: String },
     #[error("the submission is too long for this model's context window")]
     TooLong,
+    #[error("cannot set up grading: {0}")]
+    Setup(String),
 }
 
 /// Grades submissions against one rubric with one provider.
@@ -110,34 +112,36 @@ impl std::fmt::Debug for Grader {
 impl Grader {
     /// `api_key` is the resolved key (from the keyring or environment);
     /// `None` or empty for keyless local servers.
-    ///
-    /// # Panics
-    /// If the generated schema is not a valid JSON schema (a bug).
-    pub fn new(provider: Provider, api_key: Option<String>, rubric: &Rubric) -> Self {
-        let schema = schema::grading_schema(rubric);
-        let validator = jsonschema::validator_for(&schema).expect("generated schema is valid");
-        Self {
+    pub fn new(
+        provider: Provider,
+        api_key: Option<String>,
+        rubric: &Rubric,
+    ) -> Result<Self, GradeError> {
+        let setup = |e: &dyn std::fmt::Display| GradeError::Setup(e.to_string());
+        let schema = schema::grading_schema(rubric).map_err(|e| setup(&e))?;
+        let validator = jsonschema::validator_for(&schema).map_err(|e| setup(&e))?;
+        Ok(Self {
             http: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(15))
                 .timeout(REQUEST_TIMEOUT)
                 .build()
-                .expect("HTTP client builds"),
+                .map_err(|e| setup(&e))?,
             api_key: api_key.filter(|k| !k.trim().is_empty()),
-            tool: schema::grading_tool(rubric),
+            tool: schema::grading_tool(rubric).map_err(|e| setup(&e))?,
             schema,
             validator: std::sync::Arc::new(validator),
             provider,
             backoff: Duration::from_secs(1),
-        }
+        })
     }
 
     #[cfg(test)]
-    pub(crate) fn with_backoff(mut self, backoff: Duration) -> Self {
+    pub(crate) const fn with_backoff(mut self, backoff: Duration) -> Self {
         self.backoff = backoff;
         self
     }
 
-    pub fn provider(&self) -> &Provider {
+    pub const fn provider(&self) -> &Provider {
         &self.provider
     }
 
@@ -293,7 +297,7 @@ impl Grader {
             match retry_after {
                 Some(wait) if attempt < MAX_HTTP_RETRIES => {
                     attempt += 1;
-                    let delay = wait.unwrap_or(self.backoff * 2u32.pow(attempt - 1));
+                    let delay = wait.unwrap_or_else(|| self.backoff * 2u32.pow(attempt - 1));
                     tracing::warn!(attempt, ?delay, "provider busy; retrying");
                     tokio::time::sleep(delay).await;
                 }
@@ -362,13 +366,13 @@ impl Grader {
                 Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
                 other => other,
             });
-        let (value, raw) = match from_tool {
-            Some(value) => {
+        let (value, raw) = from_tool.map_or_else(
+            || (extract_json(&content), content),
+            |value| {
                 let raw = value.to_string();
                 (Some(value), raw)
-            }
-            None => (extract_json(&content), content),
-        };
+            },
+        );
         if finish == "length" && value.is_none() {
             return Err(GradeError::TooLong);
         }
@@ -538,7 +542,8 @@ mod tests {
             }]}}]
         }));
         let (server, seen) = serve(vec![reply]).await;
-        let grader = Grader::new(provider(&server, StructuredMode::ToolCall), None, &rubric());
+        let grader =
+            Grader::new(provider(&server, StructuredMode::ToolCall), None, &rubric()).unwrap();
         let out = grader.grade(&input()).await.unwrap();
         assert_eq!(out.response["a"].rating, "correct");
         let body = &seen.lock().unwrap()[0];
@@ -556,7 +561,8 @@ mod tests {
             provider(&server, StructuredMode::JsonSchema),
             Some("k".into()),
             &rubric(),
-        );
+        )
+        .unwrap();
         let out = grader.grade(&input()).await.unwrap();
         assert_eq!(
             out.usage,
@@ -573,7 +579,7 @@ mod tests {
     async fn json_mode_puts_schema_in_prompt_and_tolerates_fences() {
         let (server, seen) =
             serve(vec![content_reply(&format!("Sure!\n```json\n{GOOD}\n```"))]).await;
-        let grader = Grader::new(provider(&server, StructuredMode::Json), None, &rubric());
+        let grader = Grader::new(provider(&server, StructuredMode::Json), None, &rubric()).unwrap();
         grader.grade(&input()).await.unwrap();
         let body = &seen.lock().unwrap()[0];
         assert!(
@@ -593,7 +599,8 @@ mod tests {
             provider(&server, StructuredMode::JsonSchema),
             None,
             &rubric(),
-        );
+        )
+        .unwrap();
         let out = grader.grade(&input()).await.unwrap();
         assert_eq!(out.usage.prompt_tokens, 20);
         let second = &seen.lock().unwrap()[1];
@@ -610,7 +617,7 @@ mod tests {
     #[tokio::test]
     async fn gives_up_after_repeated_invalid_replies() {
         let (server, seen) = serve(vec![content_reply("I refuse.")]).await;
-        let grader = Grader::new(provider(&server, StructuredMode::Json), None, &rubric());
+        let grader = Grader::new(provider(&server, StructuredMode::Json), None, &rubric()).unwrap();
         let err = grader.grade(&input()).await.unwrap_err();
         assert!(
             matches!(err, GradeError::InvalidReply { tries: 3, .. }),
@@ -623,12 +630,13 @@ mod tests {
     async fn rate_limits_are_retried_and_auth_errors_are_not() {
         let (server, seen) = serve(vec![ResponseTemplate::new(429), content_reply(GOOD)]).await;
         let grader = Grader::new(provider(&server, StructuredMode::Json), None, &rubric())
+            .unwrap()
             .with_backoff(Duration::from_millis(1));
         grader.grade(&input()).await.unwrap();
         assert_eq!(seen.lock().unwrap().len(), 2);
 
         let (server, _) = serve(vec![ResponseTemplate::new(401)]).await;
-        let grader = Grader::new(provider(&server, StructuredMode::Json), None, &rubric());
+        let grader = Grader::new(provider(&server, StructuredMode::Json), None, &rubric()).unwrap();
         assert!(matches!(
             grader.grade(&input()).await,
             Err(GradeError::Unauthorized(401))
@@ -640,7 +648,7 @@ mod tests {
         let overflow = ResponseTemplate::new(400)
             .set_body_json(json!({"error": {"message": "maximum context length exceeded"}}));
         let (server, seen) = serve(vec![overflow, content_reply(GOOD)]).await;
-        let grader = Grader::new(provider(&server, StructuredMode::Json), None, &rubric());
+        let grader = Grader::new(provider(&server, StructuredMode::Json), None, &rubric()).unwrap();
         let mut input = input();
         input.images = vec![
             ImageInput {
@@ -658,7 +666,7 @@ mod tests {
         ];
         let out = grader.grade(&input).await.unwrap();
         assert_eq!(out.images_dropped, 2, "emf unsupported + one shed");
-        let seen = seen.lock().unwrap();
+        let seen = seen.lock().unwrap().clone();
         let first_parts = seen[0]["messages"][2]["content"].as_array().unwrap().len();
         let second_parts = seen[1]["messages"][2]["content"].as_array().unwrap().len();
         assert_eq!((first_parts, second_parts), (3, 2));

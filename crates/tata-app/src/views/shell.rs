@@ -58,7 +58,7 @@ impl Shell {
         }
     }
 
-    pub fn focus_handle(&self) -> &FocusHandle {
+    pub const fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
 }

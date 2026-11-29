@@ -37,7 +37,7 @@ pub struct Settings {
 }
 
 /// Turning raw submissions into Markdown.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Processing {
     /// Formats to accept; `None` accepts everything the converter knows.
@@ -63,7 +63,7 @@ impl Default for Processing {
 }
 
 /// What to grade with.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Grading {
     /// Rubric name in `library/rubrics/` (without `.toml`).

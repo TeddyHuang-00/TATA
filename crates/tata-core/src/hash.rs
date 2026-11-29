@@ -60,14 +60,19 @@ impl FileDigests {
         Self::default()
     }
 
+    /// The memo; a panic elsewhere cannot leave it inconsistent (entries are
+    /// inserted whole), so a poisoned lock is still usable.
+    fn memo(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, (SystemTime, u64, blake3::Hash)>> {
+        self.memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// blake3 of the file's bytes.
-    ///
-    /// # Panics
-    /// If the memo lock was poisoned by a panic in another thread.
     pub fn digest(&self, path: &Path) -> io::Result<blake3::Hash> {
         let meta = std::fs::metadata(path)?;
         let stamp = (meta.modified()?, meta.len());
-        if let Some((modified, len, hash)) = self.memo.lock().unwrap().get(path)
+        if let Some((modified, len, hash)) = self.memo().get(path)
             && (*modified, *len) == stamp
         {
             return Ok(*hash);
@@ -75,9 +80,7 @@ impl FileDigests {
         let mut hasher = blake3::Hasher::new();
         hasher.update_mmap(path)?;
         let hash = hasher.finalize();
-        self.memo
-            .lock()
-            .unwrap()
+        self.memo()
             .insert(path.to_owned(), (stamp.0, stamp.1, hash));
         Ok(hash)
     }
