@@ -103,19 +103,35 @@ for a course and only pick the rubric per assignment.
 ```sh
 cargo run --release -p tata-app    # the desktop app
 cargo run --release -p tata-cli -- --help
-just rs-check                      # format, lint, test, licenses (as CI)
+just check                         # format, lint, test, licenses (as CI)
 ```
 
 On Linux the app needs the usual graphics headers (Wayland/X11, Vulkan,
 fontconfig); see `.github/workflows/rust.yml`.
 
-## Status
+## Coming from TATA v1 (the Python version)
 
-This is a Rust rewrite of the earlier Python tool; progress and every
-intentional change in behavior are in [docs/rust/PROGRESS.md](docs/rust/PROGRESS.md).
-**Exam mode** (grading Canvas quiz exports per question) has not been ported
-yet; until it is, use the Python version described in
-[docs/README-python.md](docs/README-python.md) for exams.
+TATA 2 does not need Python. One command moves your v1 `data` folder into a
+TATA 2 workspace, grades included:
+
+```sh
+tata migrate path/to/data --dry-run   # see what would move; writes nothing
+tata migrate path/to/data             # into ~/TATA (or --workspace / TATA_WORKSPACE)
+```
+
+It copies your rubrics, prompts, and models; your courses and assignments
+with their names, grading settings, instructions, and submissions; and the
+Canvas address. The grades are kept as they are: running an assignment again
+does not regrade students whose submission is unchanged. Your v1 folder is
+not modified, and running the command twice is safe.
+
+Not carried over: the Canvas token (paste it in Setup), v1 hook scripts,
+and exams. **Exam mode** (grading Canvas quiz exports per question) is not in
+TATA 2 yet; for exams, keep using v1 from the `python-v1` tag
+(`git checkout python-v1`, then follow its README).
+
+Progress of the rewrite and every intentional change in behavior are in
+[docs/rust/PROGRESS.md](docs/rust/PROGRESS.md).
 
 ## License
 

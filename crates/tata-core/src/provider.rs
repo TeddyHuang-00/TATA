@@ -192,8 +192,8 @@ mod tests {
     }
 
     #[test]
-    fn bundled_providers_load_with_legacy_mode_names() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/providers");
+    fn v1_providers_load_with_legacy_mode_names() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1");
         let ollama = Provider::load(&dir.join("ollama.toml")).unwrap();
         assert_eq!(ollama.name, "ollama");
         assert_eq!(ollama.mode, StructuredMode::Json, "json_mode alias");

@@ -647,9 +647,9 @@ mod tests {
     }
 
     #[test]
-    fn bundled_example_rubric_loads_and_round_trips() {
+    fn v1_example_rubric_loads_and_round_trips() {
         let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/rubrics/example_rubric.toml");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1/example_rubric.toml");
         let rubric = Rubric::load(&path).unwrap();
         assert_eq!(rubric.criteria.len(), 2);
         assert_eq!(rubric.max_points(), 30.0);
