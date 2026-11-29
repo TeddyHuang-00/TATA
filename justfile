@@ -57,6 +57,15 @@ icons:
     png2icns assets/macos/TATA.icns "$tmp"/icon_{16,32,48,128,256,512,1024}.png
     rm -rf "$tmp"
 
+[doc("Refresh the bundled model catalog (models.dev, trimmed to OpenAI-compatible providers)")]
+[group("release")]
+presets:
+    curl -sSf --max-time 120 https://models.dev/api.json \
+      | jq -c '({"openai":1,"anthropic":1,"google":1,"groq":1,"mistral":1,"xai":1,"cerebras":1}) as $over \
+          | with_entries(select(.value.api != null or $over[.key] != null)) \
+          | map_values(.models |= map_values({id, name, attachment, tool_call, structured_output, modalities, limit}))' \
+      | gzip -9 > crates/tata-llm/assets/models-dev.json.gz
+
 [doc("Preview the release notes since the last version")]
 [group("release")]
 changelog:
