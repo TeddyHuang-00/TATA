@@ -22,6 +22,8 @@ targets = [
 install-path = "CARGO_HOME"
 # Release builds use the latest stable Rust, like CI.
 github-build-setup = "../build-setup.yml"
+# Reuse dependency builds; tags can only read caches saved on main (see release-cache.yml).
+cache-builds = true
 
 # System libraries the desktop app (gpui) links against on Linux.
 [dist.dependencies.apt]
