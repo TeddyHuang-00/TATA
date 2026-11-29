@@ -99,6 +99,37 @@ pub fn figure_marker(n: usize) -> String {
     format!("*[figure {n} — see the submission's images]*")
 }
 
+/// A converted document cut at its figure markers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Piece<'a> {
+    Text(&'a str),
+    /// Figure number, as in [`figure_marker`].
+    Figure(usize),
+}
+
+/// Splits `markdown` at every [`figure_marker`].
+pub fn split_figures(markdown: &str) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    for caps in
+        regex!(r"\*\[figure (\d+) — see the submission's images\]\*").captures_iter(markdown)
+    {
+        let (Some(whole), Some(n)) = (caps.get(0), caps.get(1)) else {
+            continue;
+        };
+        let Ok(n) = n.as_str().parse() else { continue };
+        if whole.start() > at {
+            pieces.push(Piece::Text(&markdown[at..whole.start()]));
+        }
+        pieces.push(Piece::Figure(n));
+        at = whole.end();
+    }
+    if at < markdown.len() {
+        pieces.push(Piece::Text(&markdown[at..]));
+    }
+    pieces
+}
+
 fn md_data_uri() -> &'static Regex {
     regex!(r"!\[[^\]\n]*\]\(\s*data:image/(?P<mime>[\w.+-]+);base64,(?P<payload>[^)\s]+?)\s*\)")
 }

@@ -12,7 +12,10 @@ pub mod office;
 pub mod pdf;
 pub mod render;
 
-use std::path::Path;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 /// Result of converting a file or a submission.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -210,21 +213,7 @@ fn fenced(lang: &str, body: &str) -> String {
 /// files are noted in the document and in `warnings` instead of failing the
 /// whole submission. Figure markers are renumbered across files.
 pub fn convert_submission(dir: &Path, options: Options) -> Result<Converted, ConvertError> {
-    let mut files: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|source| ConvertError::Io {
-            path: dir.to_owned(),
-            source,
-        })?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
-    files.sort_by_key(|p| {
-        let name = p
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        (!name.starts_with("submission"), name.to_lowercase())
-    });
+    let files = submission_files(dir)?;
 
     let multiple = files.len() > 1;
     let mut out = Converted::default();
@@ -262,6 +251,106 @@ pub fn convert_submission(dir: &Path, options: Options) -> Result<Converted, Con
     }
     out.markdown = sections.join("\n\n");
     Ok(out)
+}
+
+/// A student's files in the order [`convert_submission`] reads them (the
+/// text entry first, then by name).
+pub fn submission_files(dir: &Path) -> Result<Vec<PathBuf>, ConvertError> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|source| ConvertError::Io {
+            path: dir.to_owned(),
+            source,
+        })?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    files.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        (!name.starts_with("submission"), name.to_lowercase())
+    });
+    Ok(files)
+}
+
+/// Where each figure marker's image was saved: figure number → file in
+/// `images_dir` (the folder the convert stage writes [`Image`]s to). Works
+/// from the file names alone, so earlier conversions resolve too.
+pub fn figure_files(raw_dir: &Path, images_dir: &Path) -> BTreeMap<usize, PathBuf> {
+    let mut found = BTreeMap::new();
+    let Ok(files) = submission_files(raw_dir) else {
+        return found;
+    };
+    let saved: Vec<String> = std::fs::read_dir(images_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let stems: Vec<String> = files
+        .iter()
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect();
+    let mut offset = 0;
+    for path in &files {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let stem = path
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+        match Format::of(path) {
+            Some(Format::Image(_)) => {
+                if saved.contains(&name) {
+                    found.insert(offset + 1, images_dir.join(&name));
+                }
+                offset += 1;
+            }
+            Some(Format::Notebook) => {
+                let prefix = format!("{stem}_fig");
+                let mut count = 0;
+                for file in &saved {
+                    let Some(n) = file
+                        .strip_prefix(&prefix)
+                        .and_then(|rest| rest.split_once('.'))
+                        .and_then(|(n, _)| n.parse::<usize>().ok())
+                    else {
+                        continue;
+                    };
+                    count = count.max(n);
+                    found.insert(offset + n, images_dir.join(file));
+                }
+                offset += count;
+            }
+            Some(Format::Docx | Format::Pptx | Format::Xlsx) => {
+                // Embedded images carry no marker but count toward the
+                // numbering. A longer stem's files ("lab_1_…" next to
+                // "lab") are not this file's.
+                let prefix = format!("{stem}_");
+                offset += saved
+                    .iter()
+                    .filter(|f| f.starts_with(&prefix))
+                    .filter(|f| {
+                        !stems
+                            .iter()
+                            .any(|o| o.len() > stem.len() && f.starts_with(&format!("{o}_")))
+                    })
+                    .filter(|f| !is_page_render(f, &stem))
+                    .count();
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `<stem>_p<n>.png`: a page rendered for visual grading.
+pub fn is_page_render(file: &str, stem: &str) -> bool {
+    file.strip_prefix(stem)
+        .and_then(|r| r.strip_prefix("_p"))
+        .and_then(|r| r.strip_suffix(".png"))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Shifts figure numbers `1..=count` in `markdown` by `offset`.
@@ -371,6 +460,61 @@ mod tests {
         assert_eq!(
             convert_file(&bom, Options::default()).unwrap().markdown,
             "hello"
+        );
+    }
+
+    #[test]
+    fn figures_map_back_to_saved_images() {
+        let root = tempfile::tempdir().unwrap();
+        let (raw, images) = (root.path().join("raw"), root.path().join("img"));
+        std::fs::create_dir_all(&raw).unwrap();
+        std::fs::create_dir_all(&images).unwrap();
+        for file in ["lab.ipynb", "lab_1.ipynb", "photo.png"] {
+            std::fs::write(raw.join(file), b"").unwrap();
+        }
+        for file in [
+            "lab_fig1.png",
+            "lab_fig2.webp",
+            "lab_1_fig1.png",
+            "photo.png",
+            "lab_p1.png",
+        ] {
+            std::fs::write(images.join(file), b"").unwrap();
+        }
+        let found = figure_files(&raw, &images);
+        let names: Vec<_> = found
+            .iter()
+            .map(|(n, p)| (*n, p.file_name().unwrap().to_str().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (1, "lab_fig1.png"),
+                (2, "lab_fig2.webp"),
+                (3, "lab_1_fig1.png"),
+                (4, "photo.png")
+            ]
+        );
+        assert!(is_page_render("lab_p12.png", "lab"));
+        assert!(!is_page_render("lab_photo.png", "lab"));
+    }
+
+    #[test]
+    fn markdown_splits_at_figures() {
+        let text = format!(
+            "intro\n{}\nmiddle {} end",
+            notebook::figure_marker(1),
+            notebook::figure_marker(12)
+        );
+        assert_eq!(
+            notebook::split_figures(&text),
+            [
+                notebook::Piece::Text("intro\n"),
+                notebook::Piece::Figure(1),
+                notebook::Piece::Text("\nmiddle "),
+                notebook::Piece::Figure(12),
+                notebook::Piece::Text(" end"),
+            ]
         );
     }
 }
