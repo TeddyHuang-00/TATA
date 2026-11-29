@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
-    forms::{Input, TextInput},
+    forms::{Choice, Input, Select, TextInput},
     layout::Page,
     primitives::IconName,
     theme::{ActiveTheme, ControlSize, Radius, TextSize},
@@ -329,23 +329,20 @@ impl Render for SetupView {
                     .and_then(|v| v.as_str().map(str::to_owned))
             });
         let ollama_model = ws.provider("ollama").ok().map(|p| p.model);
-        let mut provider_row = div().flex().flex_wrap().gap_2();
-        for name in providers {
-            let chosen = default_provider.as_deref() == Some(name.as_str());
-            let pick = name.clone();
-            provider_row = provider_row.child(
-                Button::new(SharedString::from(format!("provider-{name}")), name)
-                    .size(ControlSize::Sm)
-                    .variant(if chosen {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click(
-                        cx.listener(move |view, _, _, cx| view.set_default_provider(&pick, cx)),
-                    ),
-            );
+        let mut provider_select = Select::new(
+            "default-provider",
+            providers.iter().map(|n| Choice::new(n.clone(), n.clone())),
+        )
+        .label("Grading model")
+        .placeholder("Choose a model…")
+        .disabled(providers.is_empty())
+        .on_change(cx.listener(|view, value: &SharedString, _, cx| {
+            view.set_default_provider(value, cx);
+        }));
+        if let Some(current) = &default_provider {
+            provider_select = provider_select.selected(current.clone());
         }
+        let provider_row = div().max_w(px(360.)).child(provider_select);
         let ollama_note = match &self.ollama {
             Ollama::Probing => Caption::new("Looking for Ollama on this computer…").into_any_element(),
             Ollama::Absent => Caption::new(
@@ -353,18 +350,25 @@ impl Render for SetupView {
             )
             .into_any_element(),
             Ollama::Found(models) => {
-                let mut row = div().flex().flex_wrap().gap_2().child(Caption::new("Ollama models:"));
-                for model in models {
-                    let chosen = ollama_model.as_deref() == Some(model.as_str());
-                    let pick = model.clone();
-                    row = row.child(
-                        Button::new(SharedString::from(format!("ollama-{model}")), model.clone())
-                            .size(ControlSize::Sm)
-                            .variant(if chosen { ButtonVariant::Primary } else { ButtonVariant::Ghost })
-                            .on_click(cx.listener(move |view, _, _, cx| view.set_ollama_model(&pick, cx))),
-                    );
+                let mut select = Select::new(
+                    "ollama-model",
+                    models.iter().map(|m| Choice::new(m.clone(), m.clone())),
+                )
+                .label("Ollama model")
+                .placeholder("Choose an Ollama model…")
+                .on_change(cx.listener(|view, value: &SharedString, _, cx| {
+                    view.set_ollama_model(value, cx);
+                }));
+                if let Some(current) = ollama_model.as_deref().filter(|m| models.iter().any(|x| x == m)) {
+                    select = select.selected(current.to_owned());
                 }
-                row.into_any_element()
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(Caption::new("Ollama model"))
+                    .child(div().flex_1().max_w(px(360.)).child(select))
+                    .into_any_element()
             }
         };
         let cloud = default_provider
