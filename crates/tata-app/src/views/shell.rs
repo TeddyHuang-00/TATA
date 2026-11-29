@@ -256,7 +256,7 @@ fn sidebar(state: &Entity<AppState>, fold: OnClick, cx: &App) -> impl IntoElemen
                 .gap_2()
                 .px_2()
                 .pt_1()
-                .child(logo(24.))
+                .child(logo(28.))
                 .child(
                     div()
                         .flex_1()
