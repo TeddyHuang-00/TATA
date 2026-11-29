@@ -9074,7 +9074,7 @@ checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
 name = "tata-app"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "anyhow",
  "directories",
@@ -9101,7 +9101,7 @@ dependencies = [
 
 [[package]]
 name = "tata-canvas"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "futures",
  "pretty_assertions",
@@ -9120,7 +9120,7 @@ dependencies = [
 
 [[package]]
 name = "tata-cli"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -9146,7 +9146,7 @@ dependencies = [
 
 [[package]]
 name = "tata-convert"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "anytomd",
  "base64 0.22.1",
@@ -9163,7 +9163,7 @@ dependencies = [
 
 [[package]]
 name = "tata-core"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "blake3",
  "pretty_assertions",
@@ -9179,7 +9179,7 @@ dependencies = [
 
 [[package]]
 name = "tata-llm"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -9201,7 +9201,7 @@ dependencies = [
 
 [[package]]
 name = "tata-migrate"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "dotenvy",
  "jiff 0.2.46",
@@ -9220,7 +9220,7 @@ dependencies = [
 
 [[package]]
 name = "tata-pipeline"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "futures",
  "pretty_assertions",
@@ -9239,7 +9239,7 @@ dependencies = [
 
 [[package]]
 name = "tata-plagiarism"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "pretty_assertions",
  "rayon",
@@ -9249,7 +9249,7 @@ dependencies = [
 
 [[package]]
 name = "tata-secrets"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "keyring",
  "tata-core",
@@ -9258,7 +9258,7 @@ dependencies = [
 
 [[package]]
 name = "tata-service"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "pretty_assertions",
  "schemars",
@@ -9279,7 +9279,7 @@ dependencies = [
 
 [[package]]
 name = "tata-update"
-version = "2.3.0"
+version = "2.3.1"
 dependencies = [
  "axoupdater",
  "serde",

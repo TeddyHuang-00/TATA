@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.3.1] - 2026-11-29
+
+### 📚 Documentation
+
+- Quote the fixed subject in the changelog
+
+### ⚙️ Miscellaneous Tasks
+
+- Check the changelog before releasing
+- Set up renovate for dependency maintenance
+- One renovate config, in .github
+- Let CI own the cache budget
+
 ## [2.3.0] - 2026-11-29
 
 ### 🚀 Features
