@@ -814,15 +814,47 @@ impl AppState {
         cx.notify();
     }
 
-    /// Sets the TA's rating for one criterion; `None` restores the model's
-    /// verdict for it.
+    /// Sets the TA's rating for one criterion (the model's own rating
+    /// restores it; an edited feedback stays).
     pub fn set_rating(
         &mut self,
         student_id: u64,
         criterion: &str,
-        rating: Option<String>,
+        rating: String,
         cx: &mut Context<Self>,
     ) {
+        self.edit_grade(
+            student_id,
+            &OverrideRequest {
+                criterion: criterion.to_owned(),
+                rating: Some(rating),
+                ..OverrideRequest::default()
+            },
+            cx,
+        );
+    }
+
+    /// Sets the TA's feedback for one criterion (the model's own text
+    /// restores it; an edited rating stays).
+    pub fn set_feedback(
+        &mut self,
+        student_id: u64,
+        criterion: &str,
+        feedback: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_grade(
+            student_id,
+            &OverrideRequest {
+                criterion: criterion.to_owned(),
+                feedback: Some(feedback),
+                ..OverrideRequest::default()
+            },
+            cx,
+        );
+    }
+
+    fn edit_grade(&mut self, student_id: u64, request: &OverrideRequest, cx: &mut Context<Self>) {
         let (Some(service), Some((course_id, assignment_id))) = (&self.service, self.selected)
         else {
             return;
@@ -831,13 +863,7 @@ impl AppState {
             course_id,
             assignment_id,
         };
-        let request = OverrideRequest {
-            criterion: criterion.to_owned(),
-            clear: rating.is_none(),
-            rating,
-            feedback: None,
-        };
-        if let Err(e) = service.set_override(key, student_id, &request) {
+        if let Err(e) = service.set_override(key, student_id, request) {
             self.error = Some(e.to_string());
         }
         self.revision += 1;
