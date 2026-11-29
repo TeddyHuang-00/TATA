@@ -416,6 +416,18 @@ pub struct CourseSimilarity {
     /// unflagged).
     pub pairs: Vec<RepeatPair>,
     pub students: Vec<RepeatStudent>,
+    /// Assignments left out, and why.
+    #[serde(default)]
+    pub unchecked: Vec<UncheckedAssignment>,
+}
+
+/// An assignment without similarity results.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct UncheckedAssignment {
+    pub key: AssignmentKey,
+    pub name: String,
+    /// "not checked yet", or why checking failed.
+    pub reason: String,
 }
 
 /// A criterion as students will see it on Canvas.

@@ -183,7 +183,12 @@ enum Command {
     },
     /// Pairs and students who overlap unusually across a course's checked
     /// assignments.
-    Integrity { course: u64 },
+    Integrity {
+        course: u64,
+        /// Check similarity on every assignment of the course first.
+        #[arg(long)]
+        check: bool,
+    },
     /// Show what two students' submissions share.
     Compare {
         target: AssignmentKey,
@@ -939,10 +944,18 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
             })?;
         }
-        Command::Integrity { course } => {
-            let report = open(&root, Source::Cli)?.course_similarity(course)?;
+        Command::Integrity { course, check } => {
+            let service = open(&root, Source::Cli)?;
+            let report = if check {
+                service.check_course_similarity(course)?
+            } else {
+                service.course_similarity(course)?
+            };
             emit(json, &report, |r| {
                 println!("{} checked assignment(s)", r.assignments.len());
+                for u in &r.unchecked {
+                    println!("  not included: {} ({})", u.name, u.reason);
+                }
                 println!("\nPairs (combined z, p):");
                 for p in &r.pairs {
                     let flag = if p.flagged { "FLAG" } else { "    " };

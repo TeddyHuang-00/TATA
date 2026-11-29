@@ -45,6 +45,15 @@ pub enum ServiceError {
 
 pub type Result<T> = std::result::Result<T, ServiceError>;
 
+/// Stored results of a course's checked assignments, the assignments
+/// left out, and the course's aggregate settings.
+type CourseInputs = (
+    Vec<tata_plagiarism::aggregate::AssignmentPairs>,
+    Vec<AssignmentInfo>,
+    Vec<UncheckedAssignment>,
+    tata_plagiarism::aggregate::Config,
+);
+
 struct Job {
     status: JobStatus,
     cancel: CancellationToken,
@@ -751,14 +760,8 @@ impl Service {
 
     /// Stored similarity of every checked assignment in a course, with the
     /// course's aggregate settings.
-    fn course_similarity_inputs(
-        &self,
-        course_id: u64,
-    ) -> Result<(
-        Vec<tata_plagiarism::aggregate::AssignmentPairs>,
-        Vec<AssignmentInfo>,
-        tata_plagiarism::aggregate::Config,
-    )> {
+    fn course_similarity_inputs(&self, course_id: u64) -> Result<CourseInputs> {
+        let mut unchecked = Vec::new();
         let ws = self.workspace();
         let course = ws.course(course_id)?;
         let mut inputs = Vec::new();
@@ -767,6 +770,14 @@ impl Service {
         for assignment in ws.assignments(&course)? {
             let (computed, stored) = self.pipeline.store.similarity(assignment.id, 0.0)?;
             if computed.is_none() {
+                unchecked.push(UncheckedAssignment {
+                    key: AssignmentKey {
+                        course_id,
+                        assignment_id: assignment.id,
+                    },
+                    name: assignment.name,
+                    reason: "not checked yet".into(),
+                });
                 continue;
             }
             settings.get_or_insert(ws.settings(&assignment)?.plagiarism);
@@ -792,14 +803,14 @@ impl Service {
             pairwise_alpha: p.pairwise_alpha,
             individual_alpha: p.individual_alpha,
         };
-        Ok((inputs, included, cfg))
+        Ok((inputs, included, unchecked, cfg))
     }
 
     /// Pairs and students whose overlap is unusual again and again across
     /// the course's checked assignments.
     pub fn course_similarity(&self, course_id: u64) -> Result<CourseSimilarity> {
         const SHOWN: usize = 20;
-        let (inputs, included, cfg) = self.course_similarity_inputs(course_id)?;
+        let (inputs, included, unchecked, cfg) = self.course_similarity_inputs(course_id)?;
         let (pairs, students) = tata_plagiarism::aggregate::aggregate(&inputs, &cfg);
         let assignment_name = |id: u64| {
             included
@@ -868,7 +879,38 @@ impl Service {
             assignments: included,
             pairs,
             students,
+            unchecked,
         })
+    }
+
+    /// Checks similarity on every assignment of a course, then returns the
+    /// course-wide view. Assignments that cannot be checked (fewer than two
+    /// converted submissions) are listed with the reason.
+    pub fn check_course_similarity(&self, course_id: u64) -> Result<CourseSimilarity> {
+        let ws = self.workspace();
+        let course = ws.course(course_id)?;
+        let mut failed = Vec::new();
+        for assignment in ws.assignments(&course)? {
+            let key = AssignmentKey {
+                course_id,
+                assignment_id: assignment.id,
+            };
+            if let Err(e) = self.check_similarity(key) {
+                failed.push(UncheckedAssignment {
+                    key,
+                    name: assignment.name,
+                    reason: e.to_string(),
+                });
+            }
+        }
+        let mut report = self.course_similarity(course_id)?;
+        // Why checking failed says more than "not checked yet".
+        for u in &mut report.unchecked {
+            if let Some(f) = failed.iter().find(|f| f.key == u.key) {
+                u.reason.clone_from(&f.reason);
+            }
+        }
+        Ok(report)
     }
 
     /// Two submissions side by side with their shared passages marked.

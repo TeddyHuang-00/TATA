@@ -409,6 +409,11 @@ async fn similarity_flags_copied_work_but_not_the_instructions() {
     let without = service.set_similarity_template(KEY, None).unwrap();
     assert_eq!(without.template, None);
     assert_eq!(without.pairs.len(), 1);
+
+    // The course-wide check covers every assignment it can.
+    let course = service.check_course_similarity(KEY.course_id).unwrap();
+    assert_eq!(course.assignments.len(), 1);
+    assert!(course.unchecked.is_empty(), "{:?}", course.unchecked);
 }
 
 struct TokenSecrets;
