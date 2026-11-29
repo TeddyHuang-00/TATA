@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use crate::{
     state::{AppState, CourseNode},
-    views::{assignment::AssignmentView, review::ReviewView, setup::SetupView},
+    views::{assignment::AssignmentView, course::CourseView, review::ReviewView, setup::SetupView},
 };
 
 pub struct Shell {
@@ -23,6 +23,7 @@ pub struct Shell {
     state: Entity<AppState>,
     assignment: Entity<AssignmentView>,
     review: Entity<ReviewView>,
+    course: Entity<CourseView>,
     /// Created on first open (it needs the window for its text fields).
     setup: Option<Entity<SetupView>>,
 }
@@ -32,11 +33,13 @@ impl Shell {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let assignment = cx.new(|cx| AssignmentView::new(state.clone(), cx));
         let review = cx.new(|cx| ReviewView::new(state.clone(), cx));
+        let course = cx.new(|cx| CourseView::new(state.clone(), cx));
         Self {
             focus: cx.focus_handle(),
             state,
             assignment,
             review,
+            course,
             setup: None,
         }
     }
@@ -71,6 +74,8 @@ impl Render for Shell {
                 .into_any_element()
         } else if let Some(setup) = self.setup.clone().filter(|_| state.show_setup) {
             setup.into_any_element()
+        } else if state.course_page.is_some() && state.selected.is_none() {
+            self.course.clone().into_any_element()
         } else if state.selected.is_some() && state.reviewing.is_some() {
             self.review.clone().into_any_element()
         } else if state.selected.is_some() {
@@ -166,13 +171,27 @@ fn course_section(
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let s = state.read(cx);
+    let course_id = node.course.id;
+    let open_course = state.clone();
     let mut section = div().flex().flex_col().gap_0p5().child(
         div()
+            .id(SharedString::from(format!("course-{course_id}")))
             .px_2()
             .pb_1()
+            .cursor_pointer()
             .text_size(theme.text_size(TextSize::Xs))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.colors.fg_subtle)
+            .text_color(
+                if s.course_page == Some(course_id) && s.selected.is_none() {
+                    theme.colors.accent
+                } else {
+                    theme.colors.fg_subtle
+                },
+            )
+            .hover(|style| style.text_color(theme.colors.fg))
+            .on_click(move |_, _, cx| {
+                open_course.update(cx, |st, cx| st.open_course(course_id, cx));
+            })
             .child(short_course_name(&node.course.name)),
     );
     for assignment in &node.assignments {

@@ -161,6 +161,8 @@ pub struct AppState {
     pub tab: AssignmentTab,
     /// Pair of students open side by side in the similarity tab.
     pub comparing: Option<(u64, u64)>,
+    /// Course whose overview is open (when no assignment is selected).
+    pub course_page: Option<u64>,
     /// A problem opening the workspace, shown instead of the content.
     pub error: Option<String>,
     /// Bumped whenever grades change outside a job (TA overrides).
@@ -184,6 +186,7 @@ impl AppState {
             reviewing: None,
             tab: AssignmentTab::Students,
             comparing: None,
+            course_page: None,
             error: None,
             revision: 0,
             show_setup: false,
@@ -334,7 +337,31 @@ impl AppState {
         self.selected = Some((course_id, assignment_id));
         self.reviewing = None;
         self.comparing = None;
+        self.course_page = None;
         self.show_setup = false;
+        cx.notify();
+    }
+
+    /// Opens a course's overview (repeat overlap across assignments).
+    pub fn open_course(&mut self, course_id: u64, cx: &mut Context<Self>) {
+        self.course_page = Some(course_id);
+        self.selected = None;
+        self.reviewing = None;
+        self.show_setup = false;
+        cx.notify();
+    }
+
+    /// Jumps to one assignment's side-by-side comparison of a pair.
+    pub fn open_pair(
+        &mut self,
+        course_id: u64,
+        assignment_id: u64,
+        pair: (u64, u64),
+        cx: &mut Context<Self>,
+    ) {
+        self.select(course_id, assignment_id, cx);
+        self.tab = AssignmentTab::Similarity;
+        self.comparing = Some(pair);
         cx.notify();
     }
 
