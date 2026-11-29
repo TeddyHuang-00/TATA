@@ -100,6 +100,7 @@ fn mcp_server_lists_and_calls_tools() {
         "set_override",
         "get_grade",
         "set_similarity_template",
+        "check_course_similarity",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }

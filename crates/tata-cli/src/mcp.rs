@@ -460,7 +460,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Across a course's checked assignments: pairs who overlap unusually again and again (Stouffer-combined z-scores) and students whose best match is repeatedly unusual, flagged by the course's alpha. Run check_similarity on each assignment first.",
+        description = "Across a course's checked assignments: pairs who overlap unusually again and again (Stouffer-combined z-scores) and students whose best match is repeatedly unusual, flagged by the course's alpha. Run check_similarity on each assignment (or check_course_similarity) first.",
         annotations(read_only_hint = true)
     )]
     async fn course_similarity(
@@ -485,6 +485,17 @@ impl TataMcp {
         ok(self
             .service
             .set_similarity_template(key, p.path.as_deref().map(std::path::Path::new)))
+    }
+
+    #[tool(
+        description = "Check similarity on every assignment of a course, then return the course-wide view (as course_similarity). Assignments that cannot be checked are listed in `unchecked` with the reason.",
+        annotations(destructive_hint = false, idempotent_hint = true)
+    )]
+    async fn check_course_similarity(
+        &self,
+        Parameters(p): Parameters<CourseParams>,
+    ) -> ToolResult<CourseSimilarity> {
+        ok(self.service.check_course_similarity(p.course_id))
     }
 
     #[tool(
