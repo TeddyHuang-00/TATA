@@ -13,3 +13,4 @@ pub mod settings_form;
 pub mod setup;
 pub mod shell;
 pub mod similarity;
+pub mod widgets;

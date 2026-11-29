@@ -1,13 +1,16 @@
 //! Reviewing one student's grade: their submission on the left, each
 //! criterion on the right with a one-click rating override.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
     feedback::EmptyState,
+    forms::{Input, TextInput},
     layout::resize_handle,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize, Radius, TextSize},
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
     typography::Caption,
 };
 use ely_documents::MarkdownRenderer;
@@ -19,7 +22,13 @@ use gpui_kit::{
 use tata_core::workspace::Assignment;
 use tata_service::{AssignmentKey, GradeView};
 
-use crate::{state::AppState, views::layout::Width};
+use crate::{
+    state::AppState,
+    views::{
+        layout::Width,
+        widgets::{label, tag},
+    },
+};
 
 /// Everything shown for one student, loaded when the selection changes.
 struct Loaded {
@@ -38,6 +47,10 @@ struct PanelDrag;
 pub struct ReviewView {
     state: Entity<AppState>,
     loaded: Option<Loaded>,
+    feedback: FeedbackFields,
+    /// Criteria whose reasoning is flipped from its default (open when the
+    /// criterion lost points, closed otherwise).
+    expanded: BTreeSet<String>,
 }
 
 impl ReviewView {
@@ -46,7 +59,13 @@ impl ReviewView {
         Self {
             state,
             loaded: None,
+            feedback: FeedbackFields::default(),
+            expanded: BTreeSet::new(),
         }
+    }
+
+    fn expanded_for(&self, c: &tata_service::CriterionGrade) -> bool {
+        (c.points < c.max_points) != self.expanded.contains(&c.criterion)
     }
 
     fn ensure_loaded(&mut self, cx: &App) {
@@ -114,6 +133,7 @@ impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = Width::of(window);
         self.ensure_loaded(cx);
+        self.sync_fields(window, cx);
         let Some(loaded) = &self.loaded else {
             return div().into_any_element();
         };
@@ -226,7 +246,7 @@ impl Render for ReviewView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(criteria_panel(&self.state, loaded, cx));
+            .child(criteria_panel(self, loaded, cx));
 
         div()
             .size_full()
@@ -263,39 +283,106 @@ impl Render for ReviewView {
     }
 }
 
-fn criteria_panel(state: &Entity<AppState>, loaded: &Loaded, cx: &App) -> gpui_kit::AnyElement {
-    let theme = cx.theme();
+/// Feedback fields for the student on screen, one per criterion.
+#[derive(Default)]
+struct FeedbackFields {
+    /// `(assignment, student)` the fields belong to.
+    student: Option<(u64, u64)>,
+    /// Criterion → (field, the stored feedback it was last filled with).
+    fields: BTreeMap<String, (Entity<TextInput>, String)>,
+}
+
+impl ReviewView {
+    /// Creates the feedback fields for a newly opened student, and refills
+    /// untouched fields when the stored feedback changes (another window,
+    /// the CLI, or an agent).
+    fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(loaded) = &self.loaded else {
+            self.feedback = FeedbackFields::default();
+            return;
+        };
+        let student = Some((loaded.key.0, loaded.key.1));
+        if self.feedback.student != student {
+            self.feedback = FeedbackFields {
+                student,
+                fields: BTreeMap::new(),
+            };
+            self.expanded.clear();
+        }
+        let Some(grade) = loaded.grade.clone() else {
+            return;
+        };
+        for c in &grade.criteria {
+            let stored = c.feedback.clone().unwrap_or_default();
+            if let Some((field, baseline)) = self.feedback.fields.get_mut(&c.criterion) {
+                if *baseline != stored {
+                    if field.read(cx).text() == baseline.as_str() {
+                        let text = stored.clone();
+                        field.update(cx, |f, cx| f.set_text(text, cx));
+                    }
+                    *baseline = stored;
+                }
+                continue;
+            }
+            let text = stored.clone();
+            let field = cx.new(|cx| {
+                let mut input = TextInput::new(window, cx)
+                    .multi_line(2, 10)
+                    .placeholder("No feedback for this criterion");
+                input.set_text(text, cx);
+                input
+            });
+            cx.observe(&field, |_, _, cx| cx.notify()).detach();
+            self.feedback
+                .fields
+                .insert(c.criterion.clone(), (field, stored));
+        }
+    }
+}
+
+fn criteria_panel(
+    view: &ReviewView,
+    loaded: &Loaded,
+    cx: &Context<ReviewView>,
+) -> gpui_kit::AnyElement {
     let Some(grade) = &loaded.grade else {
         return EmptyState::new("not-graded", IconName::Hourglass, "Not graded yet")
             .body("Run Grade for this assignment, then come back to review.")
             .into_any_element();
     };
+    let state = &view.state;
     let student_id = loaded.key.1;
     let mut column = div().flex().flex_col().gap_3();
     for c in &grade.criteria {
+        // Ratings, highest first; the model's own choice carries a robot.
         let mut levels = div().flex().flex_wrap().gap_1();
+        let overridden = !c.rating.eq_ignore_ascii_case(&c.model_rating);
         for level in &c.levels {
             let chosen = level.eq_ignore_ascii_case(&c.rating);
+            let models = level.eq_ignore_ascii_case(&c.model_rating);
             let state = state.clone();
             let criterion = c.criterion.clone();
-            // Clicking the model's own rating restores it.
-            let value = (!level.eq_ignore_ascii_case(&c.model_rating)).then(|| level.clone());
-            levels = levels.child(
-                Button::new(
-                    SharedString::from(format!("rate-{}-{level}", c.criterion)),
-                    level.clone(),
-                )
-                .size(ControlSize::Sm)
-                .variant(if chosen {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                })
-                .on_click(move |_, _, cx| {
-                    let value = value.clone();
-                    state.update(cx, |s, cx| s.set_rating(student_id, &criterion, value, cx));
-                }),
-            );
+            let value = level.clone();
+            let mut button = Button::new(
+                SharedString::from(format!("rate-{}-{level}", c.criterion)),
+                level.clone(),
+            )
+            .size(ControlSize::Sm)
+            .variant(if chosen {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            })
+            .on_click(move |_, _, cx| {
+                let value = value.clone();
+                state.update(cx, |s, cx| s.set_rating(student_id, &criterion, value, cx));
+            });
+            if models && overridden {
+                button = button.icon(IconName::Bot);
+            } else if chosen {
+                button = button.icon(IconName::Check);
+            }
+            levels = levels.child(button);
         }
         let points_tone = if c.points >= c.max_points {
             Tone::Success
@@ -308,63 +395,227 @@ fn criteria_panel(state: &Entity<AppState>, loaded: &Loaded, cx: &App) -> gpui_k
             let source = tata_core::store::Source::parse(&e.source);
             format!("edited via {}", source.label())
         });
-        column = column.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .rounded(theme.radius(Radius::Lg))
-                .border_1()
-                .border_color(if edited_via.is_some() {
-                    theme.colors.accent
-                } else {
-                    theme.colors.border
-                })
-                .bg(theme.colors.bg)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(theme.text_size(TextSize::Sm))
-                                .child(c.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .when_some(edited_via, |d, label| {
-                                    d.child(Badge::new(label).tone(Tone::Accent))
-                                })
-                                .child(
-                                    Badge::new(format!(
-                                        "{:.1} / {}",
-                                        c.points,
-                                        tata_core::rubric::fmt_pts(c.max_points)
-                                    ))
-                                    .tone(points_tone),
-                                ),
-                        ),
+
+        // Feedback: editable, saved as the TA's version.
+        let stored = c.feedback.clone().unwrap_or_default();
+        let field = view
+            .feedback
+            .fields
+            .get(&c.criterion)
+            .map(|(f, _)| f.clone());
+        let typed = field
+            .as_ref()
+            .map_or_else(String::new, |f| f.read(cx).text().to_owned());
+        let dirty = field.is_some() && typed.trim() != stored.trim();
+        let feedback_edited =
+            c.feedback.as_deref().map(str::trim) != c.model_feedback.as_deref().map(str::trim);
+        let mut feedback_actions = div().flex().flex_wrap().gap_1();
+        if let Some(field) = field.clone().filter(|_| dirty) {
+            let save = state.clone();
+            let criterion = c.criterion.clone();
+            feedback_actions = feedback_actions.child(
+                Button::new(
+                    SharedString::from(format!("save-fb-{}", c.criterion)),
+                    "Save feedback",
                 )
-                .child(levels)
-                .when_some(
-                    c.feedback.clone().filter(|f| !f.trim().is_empty()),
-                    |d, f| d.child(div().text_size(theme.text_size(TextSize::Sm)).child(f)),
-                )
-                .when_some(c.model_reasoning.clone(), |d, r| {
-                    d.child(
-                        div()
-                            .text_size(theme.text_size(TextSize::Xs))
-                            .text_color(theme.colors.fg_subtle)
-                            .child(r),
-                    )
+                .icon(IconName::Save)
+                .size(ControlSize::Sm)
+                .variant(ButtonVariant::Primary)
+                .on_click(move |_, _, cx| {
+                    let text = field.read(cx).text().trim().to_owned();
+                    save.update(cx, |s, cx| s.set_feedback(student_id, &criterion, text, cx));
                 }),
-        );
+            );
+            let undo = field_clone_for_reset(c, view);
+            if let Some((field, stored)) = undo {
+                feedback_actions = feedback_actions.child(
+                    Button::new(
+                        SharedString::from(format!("undo-fb-{}", c.criterion)),
+                        "Discard",
+                    )
+                    .icon(IconName::Undo2)
+                    .size(ControlSize::Sm)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(move |_, _, cx| {
+                        let text = stored.clone();
+                        field.update(cx, |f, cx| f.set_text(text, cx));
+                    }),
+                );
+            }
+        }
+        if feedback_edited && !dirty {
+            let restore = state.clone();
+            let criterion = c.criterion.clone();
+            let model = c.model_feedback.clone().unwrap_or_default();
+            feedback_actions = feedback_actions.child(
+                Button::new(
+                    SharedString::from(format!("restore-fb-{}", c.criterion)),
+                    "Use the model's feedback",
+                )
+                .icon(IconName::RotateCcw)
+                .size(ControlSize::Sm)
+                .variant(ButtonVariant::Ghost)
+                .on_click(move |_, _, cx| {
+                    let text = model.clone();
+                    restore.update(cx, |s, cx| s.set_feedback(student_id, &criterion, text, cx));
+                }),
+            );
+        }
+
+        let expanded = view.expanded_for(c);
+        let toggle = cx.listener({
+            let criterion = c.criterion.clone();
+            move |view: &mut ReviewView, _: &gpui_kit::ClickEvent, _, cx| {
+                // `expanded` holds the criteria flipped from their default.
+                if !view.expanded.remove(&criterion) {
+                    view.expanded.insert(criterion.clone());
+                }
+                cx.notify();
+            }
+        });
+        let reasoning = c
+            .model_reasoning
+            .as_deref()
+            .map(tata_llm::schema::Reasoning::parse);
+        let theme = cx.theme();
+
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .rounded(theme.radius(Radius::Lg))
+            .border_1()
+            .border_color(if edited_via.is_some() {
+                theme.colors.accent
+            } else {
+                theme.colors.border
+            })
+            .bg(theme.colors.bg)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(theme.text_size(TextSize::Sm))
+                            .child(c.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap_1()
+                            .when_some(edited_via, |d, label| {
+                                d.child(tag(IconName::PenLine, label, Tone::Accent, cx))
+                            })
+                            .child(
+                                Badge::new(format!(
+                                    "{:.1} / {}",
+                                    c.points,
+                                    tata_core::rubric::fmt_pts(c.max_points)
+                                ))
+                                .tone(points_tone),
+                            ),
+                    ),
+            )
+            .child(label(IconName::Gauge, "Rating", cx))
+            .child(levels)
+            .child(label(
+                IconName::MessageSquare,
+                "Feedback to the student",
+                cx,
+            ))
+            .when_some(field, |d, field| {
+                d.child(Input::new(&field).size(ControlSize::Sm))
+            })
+            .child(feedback_actions);
+
+        if let Some(r) = reasoning {
+            let header = div()
+                .id(SharedString::from(format!("cot-toggle-{}", c.criterion)))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .cursor_pointer()
+                .text_size(theme.text_size(TextSize::Xs))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.colors.fg_muted)
+                .hover(|s| s.text_color(theme.colors.fg))
+                .on_click(toggle)
+                .child(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(IconSize::Sm),
+                )
+                .child(Icon::new(IconName::Bot).size(IconSize::Sm))
+                .child("Model's reasoning");
+            card = card.child(div().pt_1().border_t_1().border_color(theme.colors.border));
+            card = card.child(header);
+            if expanded {
+                let id = &c.criterion;
+                let sections = [
+                    (IconName::Info, "Notes", "pre", r.preamble),
+                    (
+                        IconName::MessageSquareDiff,
+                        "Differences",
+                        "diff",
+                        r.differences,
+                    ),
+                    (IconName::Target, "Why this rating", "why", r.rating),
+                    // The drafted feedback only when it did not become the
+                    // feedback.
+                    (
+                        IconName::Lightbulb,
+                        "Model's note",
+                        "note",
+                        r.feedback.filter(|_| c.model_feedback.is_none()),
+                    ),
+                ];
+                let mut parts = div().flex().flex_col().gap_3().pl_2();
+                for (icon, title, key, text) in sections {
+                    let Some(text) = text else { continue };
+                    parts = parts.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(label(icon, title, cx))
+                            .child(
+                                div().text_color(cx.theme().colors.fg_muted).child(
+                                    MarkdownRenderer::new(
+                                        SharedString::from(format!("cot-{key}-{id}")),
+                                        SharedString::from(text),
+                                    )
+                                    .text_size(TextSize::Xs),
+                                ),
+                            ),
+                    );
+                }
+                card = card.child(parts);
+            }
+        }
+        column = column.child(card);
     }
     column.into_any_element()
+}
+
+/// The field and the stored text to put back with Discard.
+fn field_clone_for_reset(
+    c: &tata_service::CriterionGrade,
+    view: &ReviewView,
+) -> Option<(Entity<TextInput>, String)> {
+    view.feedback
+        .fields
+        .get(&c.criterion)
+        .map(|(f, _)| (f.clone(), c.feedback.clone().unwrap_or_default()))
 }
