@@ -188,6 +188,15 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - **Privacy** — docs and tests use neutral example ids; no course, student, or institution data in the tree.
 - **Logo** — `assets/logo.svg`, original design.
 
+## Distribution (2026-11-29)
+- v2.1.0 released: dark theme, rubric cards, dropdowns, new logo, ARM Linux/Windows builds.
+- `publish-packages.yml` runs after each tag's Release succeeds (`workflow_run`; dist 0.34's post-announce hook generates a broken `$/` path) or by hand (`gh workflow run publish-packages.yml -f tag=vX.Y.Z [-f aur=false]`):
+  - **TATA.app**: universal bundle from the release binaries (`packaging/macos/build-app.sh`, `assets/macos/`), ad-hoc signed, not notarized; `just icons` regenerates the icon.
+  - **.deb/.rpm** for amd64 and arm64 via nfpm (`packaging/nfpm-*.yaml`); verified on v2.1.0.
+  - **AUR** `tata-bin`, `tata-gui-bin` (`packaging/aur/`, key `AUR_PRIVATE_KEY`); the desktop entry and icon now ship in the app archive, so the first AUR publish is the next release.
+  - **Homebrew** (tap `TeddyHuang-00/homebrew-app`): pull requests labeled `automerge` for the `tata` formula (source build; bottles by `brew test-bot`, published by `brew pr-pull`) and the `tata-gui` cask (postflight clears quarantine; unsigned casks are allowed in third-party taps). The tap's `automerge.yml` (copy in `packaging/homebrew/`) adds `pr-pull` or merges once test-bot passes. Needs a `HOMEBREW_TAP_TOKEN` secret in TATA.
+- **Release caching**: dist `cache-builds` plus `release-cache.yml`, which warms the same cache keys on main (tags cannot read other tags' caches). Builds took 20–31 min per target uncached.
+
 ## Open risks / notes
 
 - Local 27B grading is model-bound (~7 min/submission with thinking). Consider defaulting `max_parallel` to Ollama's `OLLAMA_NUM_PARALLEL`, or suggesting a smaller/faster model in setup.
