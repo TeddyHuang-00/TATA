@@ -334,7 +334,7 @@ pub async fn plan(
 }
 
 /// What [`execute`] did.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Outcome {
     pub rubric_id: u64,
     pub created_rubric: bool,

@@ -2,7 +2,7 @@
 //! table of students with their status and score.
 
 use ely_core::{
-    buttons::{Button, ButtonVariant},
+    buttons::{Button, ButtonVariant, IconButton},
     data_display::{Badge, Tone},
     forms::{Choice, Select},
     layout::Page,
@@ -24,7 +24,7 @@ use tata_core::{
 use tata_pipeline::{ConvertRecord, ItemStatus, Stage};
 
 use crate::{
-    state::{AppState, AssignmentTab},
+    state::{AppState, AssignmentTab, RenameTarget},
     views::{
         layout::Width,
         publish::PublishView,
@@ -367,8 +367,19 @@ fn header(
             })
     };
 
+    let rename_state = state.clone();
+    let key = (assignment.course_id, assignment.id);
     let page = Page::new(assignment.name.clone())
         .subtitle(course)
+        .action(
+            IconButton::new("rename-assignment", IconName::Pencil)
+                .tooltip("Rename (F2)")
+                .on_click(move |_, _, cx| {
+                    rename_state.update(cx, |s, cx| {
+                        s.start_rename(Some(RenameTarget::Assignment(key.0, key.1)), cx);
+                    });
+                }),
+        )
         .action(primary);
     // Narrow windows: the single stages move from the header (which does not
     // wrap) to a row of their own.

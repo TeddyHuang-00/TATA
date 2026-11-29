@@ -69,7 +69,7 @@ pub enum ItemStatus {
 }
 
 /// Progress reported while a stage runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Event {
     StageStarted {
         stage: Stage,

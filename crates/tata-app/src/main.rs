@@ -8,6 +8,7 @@
 // `map_or` closures.
 #![allow(clippy::option_if_let_else)]
 
+mod keys;
 mod state;
 mod views;
 
@@ -43,6 +44,7 @@ fn main() {
                 return;
             }
             ely_documents::bind_keys(cx);
+            keys::bind(cx);
             let state = state::init(cx);
             match std::env::args().nth(1).as_deref() {
                 Some("setup") => state.update(cx, |s, cx| s.open_setup(true, cx)),

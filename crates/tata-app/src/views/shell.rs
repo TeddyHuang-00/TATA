@@ -4,19 +4,26 @@
 use ely_core::{
     buttons::{ButtonVariant, IconButton},
     feedback::EmptyState,
+    forms::TextInput,
     layout::Sidebar,
+    overlays::{Dialog, PromptDialog},
     primitives::{FocusScope, Icon, IconName},
     theme::{ActiveTheme, ControlSize, IconSize, Mode, Radius, TextSize, Theme},
     typography::Caption,
 };
 use gpui_kit::{
-    App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use tata_pipeline::Stage;
 
 use crate::{
-    state::{AppState, Appearance, CourseNode, Density, SettingsSection, UpdateState},
+    keys,
+    state::{
+        AppState, Appearance, AssignmentTab, CourseNode, Density, RenameTarget, SettingsSection,
+        UpdateState,
+    },
     views::{
         assignment::AssignmentView, course::CourseView, layout::Width, library::LibraryView,
         review::ReviewView, settings::SettingsView, setup::SetupView,
@@ -39,6 +46,12 @@ pub struct Shell {
     /// Selection at the last render, to fold the sidebar after a pick on
     /// narrow windows.
     last_selected: Option<(u64, u64)>,
+    /// The rename dialog's field, for the target it was opened for.
+    rename_field: Option<(RenameTarget, Entity<TextInput>)>,
+    /// The sidebar's fold at the last render (for the toggle shortcut).
+    folded_now: bool,
+    /// The shortcut overlay is open.
+    show_keys: bool,
 }
 
 impl Shell {
@@ -67,7 +80,221 @@ impl Shell {
             setup: None,
             sidebar_folded: None,
             last_selected: None,
+            rename_field: None,
+            folded_now: false,
+            show_keys: false,
         }
+    }
+
+    /// Runs `stages` on the open assignment, unless it is running.
+    fn run_stages(&self, stages: Vec<Stage>, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if let Some(a) = s.selected_assignment().cloned()
+                && !s.is_running(a.id)
+                && s.running_elsewhere(a.id).is_none()
+            {
+                s.run(&a, stages, cx);
+            }
+        });
+    }
+
+    fn set_tab(&self, tab: AssignmentTab, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.selected.is_some() {
+                s.reviewing = None;
+                s.set_tab(tab, cx);
+            }
+        });
+    }
+
+    /// Hooks the shortcuts in [`keys`] up to the app.
+    fn on_keys(root: gpui_kit::Div, cx: &Context<Self>) -> gpui_kit::Div {
+        root.key_context(keys::CONTEXT)
+            .on_action(cx.listener(|shell, _: &keys::Back, _, cx| {
+                if shell.show_keys {
+                    shell.show_keys = false;
+                    cx.notify();
+                } else {
+                    shell.state.update(cx, AppState::back);
+                }
+            }))
+            .on_action(cx.listener(|shell, _: &keys::ShowShortcuts, _, cx| {
+                shell.show_keys = !shell.show_keys;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|shell, _: &keys::Reload, _, cx| {
+                shell.state.update(cx, AppState::reload);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::Import, _, cx| {
+                shell.state.update(cx, |s, cx| s.open_setup(true, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &keys::OpenSettings, _, cx| {
+                shell.state.update(cx, |s, cx| {
+                    let section = s.settings.unwrap_or(SettingsSection::Appearance);
+                    s.open_settings(section, cx);
+                });
+            }))
+            .on_action(cx.listener(|shell, _: &keys::OpenLibrary, _, cx| {
+                shell.state.update(cx, AppState::open_library);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::Rename, _, cx| {
+                shell.state.update(cx, |s, cx| {
+                    let target = s.rename_target();
+                    if target.is_some() {
+                        s.start_rename(target, cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|shell, _: &keys::NextAssignment, _, cx| {
+                shell.state.update(cx, |s, cx| s.step_assignment(true, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &keys::PreviousAssignment, _, cx| {
+                shell.state.update(cx, |s, cx| s.step_assignment(false, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &keys::ToggleSidebar, _, cx| {
+                shell.sidebar_folded = Some(!shell.folded_now);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|shell, _: &keys::RunAll, _, cx| {
+                shell.run_stages(Stage::ALL.to_vec(), cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::Fetch, _, cx| {
+                shell.run_stages(vec![Stage::Fetch], cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::Convert, _, cx| {
+                shell.run_stages(vec![Stage::Convert], cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::Grade, _, cx| {
+                shell.run_stages(vec![Stage::Grade], cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::Score, _, cx| {
+                shell.run_stages(vec![Stage::Score], cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::CancelRun, _, cx| {
+                shell.state.update(cx, |s, cx| {
+                    if let Some(id) = s.selected.map(|(_, a)| a) {
+                        s.cancel(id, cx);
+                    }
+                });
+            }))
+            .on_action(cx.listener(|shell, _: &keys::StudentsTab, _, cx| {
+                shell.set_tab(AssignmentTab::Students, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::SimilarityTab, _, cx| {
+                shell.set_tab(AssignmentTab::Similarity, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::PublishTab, _, cx| {
+                shell.set_tab(AssignmentTab::Publish, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::SettingsTab, _, cx| {
+                shell.set_tab(AssignmentTab::Settings, cx);
+            }))
+    }
+
+    /// The `?` overlay listing [`keys::SHORTCUTS`].
+    fn shortcuts_dialog(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.show_keys {
+            return None;
+        }
+        let theme = cx.theme();
+        let mac = cfg!(target_os = "macos");
+        let mut body = div().flex().flex_col().gap_4();
+        for (group, rows) in keys::SHORTCUTS {
+            let mut list = div().flex().flex_col().gap_1();
+            for (keys, what) in *rows {
+                let keys = if mac {
+                    keys.replace("Ctrl+", "⌘")
+                } else {
+                    (*keys).to_owned()
+                };
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .text_size(theme.text_size(TextSize::Sm))
+                        .child(
+                            div().w(px(190.)).flex_none().child(
+                                div().flex().child(
+                                    div()
+                                        .px_1p5()
+                                        .rounded(theme.radius(Radius::Sm))
+                                        .bg(theme.colors.sunken)
+                                        .font_family("JetBrains Mono")
+                                        .child(keys),
+                                ),
+                            ),
+                        )
+                        .child(div().flex_1().min_w_0().child(*what)),
+                );
+            }
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(*group))
+                    .child(list),
+            );
+        }
+        let this = cx.entity().downgrade();
+        Some(
+            Dialog::new("shortcuts", "Keyboard shortcuts", move |_, cx| {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.show_keys = false;
+                    cx.notify();
+                });
+            })
+            .detail("Letter keys work when no text field is focused.")
+            .child(body)
+            .into_any_element(),
+        )
+    }
+
+    /// The rename dialog, while one is open.
+    fn rename_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = self.state.read(cx).renaming;
+        let Some(target) = target else {
+            self.rename_field = None;
+            return None;
+        };
+        if self.rename_field.as_ref().is_none_or(|(t, _)| *t != target) {
+            let name = self.state.read(cx).name_of(target).unwrap_or_default();
+            let field = cx.new(|cx| {
+                let mut input = TextInput::new(window, cx);
+                input.set_text(name, cx);
+                input
+            });
+            self.rename_field = Some((target, field));
+        }
+        let (_, field) = self.rename_field.as_ref()?;
+        let (title, what) = match target {
+            RenameTarget::Course(_) => ("Rename course", "course"),
+            RenameTarget::Assignment(..) => ("Rename assignment", "assignment"),
+        };
+        let close = self.state.clone();
+        let submit = self.state.clone();
+        Some(
+            PromptDialog::new("rename", title, field, move |_, cx| {
+                close.update(cx, |s, cx| s.start_rename(None, cx));
+            })
+            .label(format!(
+                "The name TATA shows for this {what}. Canvas keeps its own name."
+            ))
+            .submit("Rename")
+            .check(|text| {
+                if text.trim().is_empty() {
+                    Err("Type a name.".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .on_submit(move |text, _, cx| {
+                let text = text.to_owned();
+                submit.update(cx, |s, cx| s.rename(target, &text, cx));
+            })
+            .into_any_element(),
+        )
     }
 
     pub const fn focus_handle(&self) -> &FocusHandle {
@@ -93,6 +320,7 @@ impl Render for Shell {
             }
         }
         let folded = self.sidebar_folded.unwrap_or(compact);
+        self.folded_now = folded;
         let toggle = cx.listener(move |shell: &mut Self, _: &ClickEvent, _, cx| {
             shell.sidebar_folded = Some(!folded);
             cx.notify();
@@ -102,6 +330,8 @@ impl Render for Shell {
         } else {
             sidebar(&self.state, Box::new(toggle), cx).into_any_element()
         };
+        let rename = self.rename_dialog(window, cx);
+        let shortcuts = self.shortcuts_dialog(cx);
         let colors = &cx.theme().colors;
         let state = self.state.read(cx);
         let content = if let Some(error) = &state.error {
@@ -135,7 +365,7 @@ impl Render for Shell {
             welcome(state.courses.is_empty()).into_any_element()
         };
 
-        FocusScope::new(&self.focus)
+        let frame = FocusScope::new(&self.focus)
             .root()
             .size_full()
             .flex()
@@ -143,6 +373,9 @@ impl Render for Shell {
             .text_color(colors.fg)
             .child(Sidebar::new("courses", folded).child(nav))
             .child(div().flex_1().h_full().min_w_0().child(content))
+            .children(rename)
+            .children(shortcuts);
+        Self::on_keys(div().size_full(), cx).child(frame)
     }
 }
 

@@ -9,7 +9,7 @@ use tata_core::provider::Provider;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Eq, thiserror::Error, PartialEq)]
 pub enum ProbeError {
     #[error("cannot reach {0}; check the address and that the server is running")]
     Unreachable(String),
@@ -26,7 +26,7 @@ pub enum ProbeError {
 }
 
 /// A model that answered.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, schemars::JsonSchema, PartialEq, Serialize)]
 pub struct TestReport {
     /// How long the answer took, in milliseconds.
     pub millis: u64,

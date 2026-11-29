@@ -54,7 +54,7 @@ impl std::ops::AddAssign for Usage {
 }
 
 /// A validated grade.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GradeOutput {
     pub response: GradeResponse,
     pub usage: Usage,
