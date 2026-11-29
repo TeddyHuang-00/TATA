@@ -1294,6 +1294,120 @@ impl Service {
         Ok(())
     }
 
+    /// Assignments whose settings use a rubric or prompt.
+    fn library_users(&self, kind: LibraryKind, name: &str) -> Result<Vec<String>> {
+        let ws = self.workspace();
+        let mut users = Vec::new();
+        for course in ws.courses()? {
+            for assignment in ws.assignments(&course)? {
+                let grading = ws.settings(&assignment)?.grading;
+                let in_use = match kind {
+                    LibraryKind::Rubric => grading.rubric.as_deref() == Some(name),
+                    LibraryKind::Prompt => grading.prompts.iter().any(|p| p == name),
+                    LibraryKind::Provider => grading.provider.as_deref() == Some(name),
+                };
+                if in_use {
+                    users.push(assignment.name);
+                }
+            }
+        }
+        Ok(users)
+    }
+
+    /// Deletes a rubric or prompt, unless an assignment still uses it.
+    pub fn delete_library_item(&self, kind: LibraryKind, name: &str) -> Result<()> {
+        let users = self.library_users(kind, name)?;
+        if !users.is_empty() {
+            return Err(ServiceError::Invalid(format!(
+                "'{name}' is still used by: {}. Choose another one there first",
+                users.join("; ")
+            )));
+        }
+        let path = self.workspace().library_path(kind, name);
+        std::fs::remove_file(&path)
+            .map_err(|_| ServiceError::NotFound(format!("nothing named '{name}' in the library")))
+    }
+
+    /// Renames a rubric or prompt, and every setting that refers to it
+    /// (workspace, course, and assignment files).
+    pub fn rename_library_item(&self, kind: LibraryKind, from: &str, to: &str) -> Result<()> {
+        check_library_name(to)?;
+        let ws = self.workspace();
+        let names = ws.library_names(kind)?;
+        if !names.iter().any(|n| n == from) {
+            return Err(ServiceError::NotFound(format!(
+                "nothing named '{from}' in the library"
+            )));
+        }
+        if names.iter().any(|n| n == to) {
+            return Err(ServiceError::Invalid(format!(
+                "'{to}' already exists; choose another name"
+            )));
+        }
+        let mut files = vec![ws.config_path()];
+        for course in ws.courses()? {
+            files.push(course.config_path());
+            files.extend(ws.assignments(&course)?.iter().map(Assignment::config_path));
+        }
+        // A prompt named only by the built-in default must be written out.
+        let default_uses = kind == LibraryKind::Prompt
+            && tata_core::settings::Settings::default()
+                .grading
+                .prompts
+                .iter()
+                .any(|p| p == from);
+        for path in files.iter().filter(|p| p.is_file()) {
+            let mut file = TomlFile::open(path)?;
+            let changed = match kind {
+                LibraryKind::Rubric | LibraryKind::Provider => {
+                    let key = if kind == LibraryKind::Rubric {
+                        "rubric"
+                    } else {
+                        "provider"
+                    };
+                    let uses = file
+                        .get("grading", key)
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|v| v == from);
+                    if uses {
+                        file.set("grading", key, to)?;
+                    }
+                    uses
+                }
+                LibraryKind::Prompt => {
+                    let current: Option<Vec<String>> = file
+                        .get("grading", "prompts")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        });
+                    let write_default =
+                        current.is_none() && default_uses && *path == ws.config_path();
+                    let list = current.unwrap_or_else(|| {
+                        tata_core::settings::Settings::default().grading.prompts
+                    });
+                    if write_default || list.iter().any(|p| p == from) {
+                        let mut array = tata_core::edit::Array::new();
+                        for p in &list {
+                            array.push(if p == from { to } else { p.as_str() });
+                        }
+                        file.set("grading", "prompts", array)?;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if changed {
+                file.save()?;
+            }
+        }
+        std::fs::rename(ws.library_path(kind, from), ws.library_path(kind, to))?;
+        Ok(())
+    }
+
     /// Removes a model from the library.
     pub fn delete_provider(&self, name: &str) -> Result<()> {
         let path = self.workspace().library_path(LibraryKind::Provider, name);
