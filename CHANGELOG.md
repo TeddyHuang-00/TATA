@@ -2,9 +2,43 @@
 
 All notable changes to this project will be documented in this file.
 
-## [2.2.0] - 2026-11-29
+## [2.3.0] - 2026-11-29
 
-TATA 2.2.0 is about everyday use. A Settings page gathers appearance (theme, interface size, density), Canvas, models, grading defaults, and About (version and updates). Models are added from provider presets (from the models.dev catalog) with the provider's live model list and a Test button; keys stay in the system keyring, which the CLI now reads too. Nothing in the app is edited as a configuration file any more. Courses fold in the sidebar, courses and assignments can be renamed, and keyboard shortcuts are back (press ?).
+### 🚀 Features
+
+- *(app)* Sidebar header and footer stay fixed; only the course list scrolls
+- *(app)* Drag the sidebar's and the grading panel's edges to resize them
+- *(llm)* Split a model's reasoning into differences, rating, and feedback
+- *(app)* Grades by component, with editable feedback
+- *(convert)* Map figure markers back to their saved images
+- *(app)* Figures appear in place in the submission view
+- *(service)* Starter templates for similarity; tata similarity --template, MCP set_similarity_template
+- *(app)* Starter template on the Similarity tab; toasts for failed actions and finished runs
+- *(service)* Check similarity on a whole course; tata integrity --check, MCP check_course_similarity
+- *(app)* Course page checks every assignment at once; readable overlap rows
+- *(app)* Icons and structured text instead of long plain lines
+- *(app)* ←/→ and [/] step through students while reviewing
+- *(service)* Rename and delete library rubrics and prompts
+- *(app)* Draft with AI next to the rubric picker
+- *(app)* Rename and delete library items; library list sorts naturally
+- *(app)* Course page in tabs; similarity checks run in the background with progress
+- *(app,llm)* Itemized reasoning; color where it carries meaning
+
+### 🐛 Bug Fixes
+
+- *(service)* Restoring the model's rating keeps an edited feedback (and vice versa)
+- *(app)* Assignments sort naturally in the sidebar (2.08 before 10.07)
+
+### 📚 Documentation
+
+- Review, similarity templates, course-wide checks, resizing
+- A guide for the app, a reference for the CLI and MCP, and a development guide
+
+### ⚙️ Miscellaneous Tasks
+
+- Pin typos to a release tag
+
+## [2.2.0] - 2026-11-29
 
 ### 🚀 Features
 
@@ -32,8 +66,6 @@ TATA 2.2.0 is about everyday use. A Settings page gathers appearance (theme, int
 
 ## [2.1.1] - 2026-11-29
 
-TATA 2.1.1 is about getting it: Homebrew (formula `tata-cli`, cask `tata-gui` with a proper TATA.app), the AUR (`tata-bin`, `tata-cli-bin`, `tata-gui-bin`), and `.deb`/`.rpm` packages, each with a meta package that installs both the app and the CLI. Release builds are now cached.
-
 ### 🐛 Bug Fixes
 
 - *(ci)* Stage binaries for nfpm, which does not expand paths
@@ -55,8 +87,6 @@ TATA 2.1.1 is about getting it: Homebrew (formula `tata-cli`, cask `tata-gui` wi
 
 ## [2.1.0] - 2026-11-29
 
-TATA 2.1 adds a dark theme, a rubric editor with one card per criterion, dropdowns for choosing rubrics and models, a new logo, and builds for ARM Linux and ARM Windows.
-
 ### 🚀 Features
 
 - *(app)* Dark theme, following the system by default
@@ -77,16 +107,60 @@ TATA 2.1 adds a dark theme, a rubric editor with one card per criterion, dropdow
 
 ## [2.0.0] - 2026-11-29
 
-TATA 2 is a rewrite of TATA in Rust: one desktop app and one command-line tool, with nothing else to install.
-
-- A desktop app to fetch Canvas submissions, grade them with any OpenAI-compatible or local model, review and correct every grade, check similarity, and publish to Canvas after a dry run.
-- `tata` CLI and MCP server sharing the same workspace, so people and agents can work side by side (every change records its source).
-- `tata migrate` moves a TATA v1 data folder into a TATA 2 workspace, keeping its grades.
-- Built-in updates from GitHub releases; installing or updating never touches your workspace.
-- Exam mode is not in TATA 2 yet; use the `prototype` tag for exams.
-
 ### 🚀 Features
 
+- Make reference_file optional for rubric-only grading
+- Add grading consistency via structured comparison and temperature control
+- Add support for docx and image; allow no template in plagiarism check; use qwen3.8 for local model
+- Add fetch and view to main entry point
+- Layered config (root fetch/plagiarism state) + merge plagiarism scripts into main
+- *(config)* Multi-course config layering (global<course<assignment), container detection, fetch dedup
+- *(tui)* T4a platform shell — TataApp + 3-way Dashboard drill-down, scan, English UI
+- *(tui)* T4b assignment workspace — 6-stage buttons + JobHandle protocol
+- *(ui)* T5 review reuse — ScoreReviewScreen extract, esc guard, markup hardening
+- *(tui)* T6 platform completion — S4 Plagiarism, S5 Settings, Dashboard keys, tab wiring
+- *(alias)* Unified alias.toml display layer
+- *(tui)* Fetch-all runs per assignment with live progress panel
+- *(tui)* Footer-only shortcuts, native ? keys panel, centered modals, alias display
+- Extract config editing to core config_edit.py, add config set CLI subcommand (TUI parity)
+- *(tui)* Assignment workspace drops plagiarism stage, adds score view entry
+- *(tui)* Plagiarism interactive tabs — aggregate/assignments/students/pairs
+- *(fetch)* Auto-collect all submission types; no mode; per-student folders; preprocess concat
+- *(import)* Quick-setup modal writes grading config + aliases on assignment import
+- *(settings)* Dynamic rubric/prompt selection, inherited badges, rubric builder
+- *(tui)* Feedback v3 — library tab, settings v3, alias editing, help toggle, web mode, src restructure
+- *(tui)* Rename prompts/rubrics updates grading references across courses
+- *(tui)* Drop tata_ prefix from TUI modules; consolidate TCSS into src/tui/styles/
+- *(processing)* Pdf support via anydoc
+- *(settings)* Context labels show alias (id)
+- *(library)* Providers pane — add/edit/delete + test connection
+- *(settings)* Canvas url/token editor writes .env with masked preview
+- Feedback batch — provider rename, settings cleanup, plagiarism embed, image/scanned OCR, lint cleanup
+- *(core)* Student-based counts + hash caches for preprocess/grade
+- *(config)* Providers to data/providers/ per-file configs; cli validate replaces schema generation
+- *(tui)* Plagiarism drill-down details, dashboard search/sort; drop flagged status (feedback 3-5)
+- *(fetch)* Save assignment description as assignment.md
+- *(cli)* Automatic rubric generation from assignment description
+- *(tui)* Add auto-generate rubrics from assignment descriptions
+- Rubric auto-generate defaults to ternary rating and standard grading
+- Visual evaluation toggle for multimodal grading
+- *(caching)* Add cache migration tool (legacy layout -> .cache envelopes, snapshot-gated carry, dry-run)
+- *(tui)* Rubric auto-generate alias (feedback v9)
+- *(tui)* V9 dashboard rework (level-scoped settings, fullscreen plagiarism view, assignment status row)
+- *(tui)* Command palette dispatching the current view's actions (feedback v10 item 3)
+- *(tui)* Move the dashboard search bar into the breadcrumb row
+- *(tui,plagiarism)* Embedding toggle (default off) + settings tooltips
+- *(tui)* Score review criterion numbering + rating colours (robust filter ids)
+- *(grading)* Lenient rubric generation + concise guiding feedback
+- *(processing)* Pptx screenshot rendering, notebook image extraction, silent-skip visibility (format-coverage batch)
+- Normalize notebooks before preprocessing
+- *(exam)* Grade midterms per question from Canvas quiz CSV
+- *(exam)* Anchored feedback, per-question comments, score-review points
+- *(exam)* Prose feedback and by-question review copy
+- *(exam)* State each deduction amount in the question comment
+- *(exam)* Half-up partial credit and body-only question comments
+- *(publish)* Post scores and rubric assessments to Canvas
+- *(publish)* Add --missing-only and map truncated rubric names
 - *(app)* Scaffold Cargo workspace with gpui + Ely + GPUI Kit shell
 - *(core)* Add rubric model with rating scales and grading schemes
 - *(core)* Score grading responses and render student reports
@@ -144,6 +218,49 @@ TATA 2 is a rewrite of TATA in Rust: one desktop app and one command-line tool, 
 
 ### 🐛 Bug Fixes
 
+- *(tui)* Verifier findings — modal width, _LATE_N aliases, escaped names
+- Verifier findings — retry root resolution, bool checkbox save, config-set bootstrap, weight rule scope, tomlkit migrate; doc alignment
+- *(fetch)* Save Canvas text-entry bodies as .html; preprocess accepts .txt
+- Remove blank option from student Select (allow_blank=False) and guard on_select_changed against Select.NULL/placeholder values
+- *(settings)* Layout — DEFAULT_CSS, visible context select, scrollable tabs, fixed row heights
+- Unify repo-root resolution — AppState/_repo_root/PROJECT_ROOT/templates now anchor via REPO_ROOT
+- *(settings)* Prompt list height adapts to content
+- *(settings)* Canvas env buttons keep full height in overflow
+- *(tui)* Suspend app while external editor runs
+- Grade pending count must follow grading hash cache, not checkpoint
+- Workspace state follows hash caches end-to-end; fix startup focus race
+- *(tui)* Re-read config on tab activation and remove provider registry snapshot
+- *(grading)* Friendly error for unknown provider; self-contain workspace check
+- *(caching)* Raise file_digest memo maxsize to 4096 for screenshot-scale working sets
+- *(grading)* Include screenshots and grade-stage hooks in the cache hash; digest-based inputs
+- *(caching)* Migration rerun falls back to existing fetch cache for preprocess hashes; guard embedding stage
+- *(tui)* Merge dashboard action row into breadcrumb line, dim stage subtitles, level-scoped footer keys (feedback v10 items 1/2/6)
+- *(tui)* Cooperative cancel propagation + progress row under log with elapsed/ETA (feedback v10 items 4/5)
+- *(tui)* Palette Settings/Rescan rows at assignment level; esc-mid-job note
+- *(shared)* Stop cancelled plagiarism runs from writing truncated reports; encode-time cancel check in grade; cancelled flag in after_* payloads
+- *(tui)* Hide dead go_up at global level; keep the busy-row stopwatch ticking for foreign jobs
+- *(plagiarism)* Treat empty config strings as unset
+- *(pipeline)* Process pptx submissions and count students, not files
+- *(scoring)* Map custom ratings by criterion scale, ceil round-up, clamp custom_scale
+- *(pipeline)* Cache only complete conversions, disambiguate stem collisions, escape globs
+- *(canvas_fetch)* Keep local tree on empty listing, no dotless ext fabrication
+- *(hooks_runtime)* Confine hook scripts to hooks dir, add subprocess timeout
+- *(plagiarism)* Cover mixed assignments, drop self-pairs, cosine blend, unique names, atomic writes
+- *(plagiarism_aggregate)* Per-assignment names, dup merge, unified student identity
+- *(aliases)* Name-based dir rename, corrupt alias.toml safety, keep malformed roster
+- *(rubric)* Safe guard the auto generation to avoid including what was not asked in the assignment
+- *(grading)* Retry truncated grading with downsampled screenshots
+- *(grading)* Snapshot done futures before cancel shutdown; repair cancel/hook tests
+- *(processing)* Strip HTML-form base64 data-URI images from converted submissions
+- Code review findings across shared, cli, and tui
+- *(exam)* Render a blank question as one row
+- *(convert)* Strip bare base64 data-URI lines from converted markdown
+- *(publish)* Half-up rubric points, course rating labels, criterion feedback
+- *(publish)* Leave non-submitters ungraded for the Canvas missing policy
+- *(publish)* Reset non-submitters via late status then blank grade
+- *(publish)* Mark non-submitters as missing (未交) instead of clearing status
+- *(processing)* Extract figures pasted into ipynb markdown cells
+- *(provider)* Bind temperature per-call for openai>=3 constructor
 - *(convert)* Keep OLE2 input away from calamine (RUSTSEC-2026-0436)
 - *(canvas)* Make fetch futures Send so the pipeline can be spawned
 - *(llm)* Report model timeouts as timeouts and stop retrying them
@@ -159,10 +276,61 @@ TATA 2 is a rewrite of TATA in Rust: one desktop app and one command-line tool, 
 
 ### 🚜 Refactor
 
+- Make stages all subcommands that can be ran independently
+- Migrate score viewer to src/, add --web flag
+- Create entry point for tui `uv run tui`; move legacy files to correct location
+- Rename assignments/ data root to data/
+- Rename tata_alias to aliases (core module, tata_ prefix now means UI only)
+- Replace hand-rolled TOML writers with tomlkit (fixes settings-save comment loss)
+- Use python-dotenv for .env loading (declare dep, replace two hand-rolled parsers)
+- Unify config-section loading via load_root_section (6 tomllib sites)
+- Package CLI entry as src/cli.py, add tata console script, keep main.py shim
+- Share aggregate row assembly between TUI pane and report via aggregate_pair_rows, drop dead _to_json
+- Single-source count_files/count_recursive from tata_scan into workspace
+- Promote cross-module private imports (score_review/processing/workspace) to public API
+- Promote build_payload/to_text public, correct aggregate_pair_rows docstring
+- *(tui)* Unify job protocol + single display threshold + dedup/dead-code pass
+- *(processing)* In-process conversions via nbconvert/markitdown/firecrawl-anydoc
+- *(fetch)* Course-config-only fetch settings; fix 0-submission regression
+- *(tui)* Alias editing per selection level
+- *(shared)* Consolidate env/canvas/provider/client/css loading
+- *(shared)* Move fetch pipeline & plagiarism display helpers to shared
+- Split library/app/processing monoliths into focused modules
+- *(caching)* Add unified cache core (.cache, fmt envelope, atomic save, memoized file_digest)
+- *(caching)* Move fetch cache to .cache/fetch.json via unified core
+- *(caching)* Move preprocess cache to .cache/preprocess.json via unified core
+- *(caching)* Move grading cache to .cache/grading.json; retire grading.checkpoint.json
+- *(caching)* Move embedding cache to .cache/embedding.json; hash-based freshness
 - Clippy nursery, and no unwrap/expect outside tests
 
 ### 📚 Documentation
 
+- Update usage examples
+- *(design)* V1.1 multi-course TUI design — 3-level dashboard, course dir model, English copy, cross-course plagiarism
+- *(tui)* Sync design docs to plagiarism tab rebuild & workspace change
+- *(tui)* Drop unimplemented o/$EDITOR note from plagiarism design
+- *(decision)* Record plagiarism-tab rework batch decision
+- Record fetch config consolidation decision (DECISIONS.md)
+- Record fetch all-types decision (DECISIONS.md)
+- Record import quick-setup + settings v2 decision (DECISIONS.md)
+- Refresh design 01-dashboard/05-settings for settings v2 and import quick-setup
+- Settings v4 + library providers pane + pdf support
+- Fix README Starter Assets dead links (rubrics/prompt live under data/)
+- Record v5 assignment.md + rubric generate decision (DECISIONS.md)
+- Record v6 decisions (DECISIONS.md)
+- Align docs with current architecture; clean up stale script references
+- Move design drafts to internal plans/; translate DECISIONS.md to English
+- Zero-setup onboarding for non-technical users
+- Rewrite README quick start, fix factual errors, add coding-agent prompt
+- Publish lab.md prompt addendum; record feedback v7 decisions
+- *(decisions)* Record feedback v8 (unified cache, grading hash completion, deepseek rename)
+- *(decisions)* Record v9 feedback decisions
+- *(decisions)* Record v10 verification fixes round 2
+- *(decisions)* Record v10 verification fixes round 3
+- Record v12 feedback decisions
+- *(decisions)* Record 6.8.5 grading truncation retry decision
+- *(decisions)* Record cancel harvest repair and ollama context raise
+- Log half-up partial credit and the comment shape change
 - *(rust)* Add rewrite plan and progress log
 - *(rust)* Log phase 0 completion
 - *(rust)* Log phase 1 completion and behavior changes
@@ -183,19 +351,51 @@ TATA 2 is a rewrite of TATA in Rust: one desktop app and one command-line tool, 
 - The Python version lives at the prototype tag
 - *(rust)* Log release readiness work
 
+### ⚡ Performance
+
+- Defer heavy imports to call sites and parallelize the test gates
+
 ### 🎨 Styling
 
+- *(tui)* Frame Library panes and score-review criteria (feedback v9 item 5)
 - Rustfmt config shared with the other projects; format with nightly
 
 ### 🧪 Testing
 
+- Add module tests
+- Remove real student/course identifiers from test fixtures (privacy)
+- DRY-check TUI checks via e2e_common, move shared fixtures to conftest, add just test-e2e
+- *(import)* Drive quick-setup modal in dash import check
+- *(caching)* Sharpen foreign-envelope fetch test; add grade-hook-mount coverage tripwire
+- *(tui)* Cover v10 head-row alignment and score/analyze/fetch cancel boundaries
+- Close v10 verification residuals — encode-phase cancel test, foreign-job stopwatch guard, notebook cell ids
 - *(pipeline)* Assert stage futures stay Send
 
 ### ⚙️ Miscellaneous Tasks
 
+- Drop misc from wheel, single schema generator via tata schema
+- Format code; update dependencies
+- Ignore hermes working files
+- Update dependency versions
+- *(provider)* Refresh provider examples and docs, add ollama default
+- Redact real course/assignment/student identifiers from public files
+- *(provider)* Rename deepseek example to deepseek-v4-flash, ollama sample mode tool_call
+- Update dependencies versions
+- *(provider)* Rename deepseek provider file to deepseek.toml (model deepseek-flash)
+- *(provider)* Update stale deepseek-v4-flash references in docs and test fixtures
+- Remove outdated schema headers
+- *(tui)* V10 docs & gate hygiene — two-tab README, mdformat glob, decision log
+- Dependencies maintanence
+- *(providers)* Switch ollama grading mode to json_mode
+- *(tests)* Clear pre-existing ruff 0.16.10 lint and format drift
+- Dependencies maintenance
 - *(rust)* Add fmt/clippy/test matrix, cargo-deny, and just recipes
 - [**breaking**] Remove the Python version; v1 users migrate with tata migrate
 - Latest stable Rust everywhere; checks like the other projects; Renovate
 - Replace real course, assignment, and student ids with examples
+
+### ◀️ Revert
+
+- Revert ollama sample mode to markdown json mode
 
 <!-- generated by git-cliff -->
