@@ -11,8 +11,8 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 | 4 | tata-llm + tata-pipeline + CLI | ✅ done |
 | 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | ✅ core done (polish items below) |
 | 5.5 | tata-service + CLI `--json` + `tata mcp` (local stdio), change sources | ✅ done |
-| 6 | tata-plagiarism + view | next |
-| 7 | exam, publish, analyze, rubric gen, library editors | not started |
+| 6 | tata-plagiarism + view | ✅ core done (aggregate + embeddings pending) |
+| 7 | exam, publish, analyze, rubric gen, library editors | next |
 | 8 | packaging (cargo-dist), docs, remove Python | not started |
 
 ## Phase 0 — done
@@ -119,6 +119,22 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - First pass, `max_parallel = 8`: 46 graded, 10 timed out (requests queued behind Ollama's serial processing passed the 10-min client timeout). Fixed in `fix(llm)`: timeouts are reported as such and not retried.
 - Retry with `max_parallel = 2`: the remaining 10 graded in 14 min 40 s (~1.5 min each), 0 failures; the 46 done were skipped. **All 56 graded.** Follow-up: default local providers to low parallelism.
 - Parity vs. Python (55 students graded by both): 36 identical, 13 lower (1 × −37.5, 7 × −25, 5 × −12.5), 6 higher (5 × +12.5, 1 × +25); mean 91.8 vs 95.2. Likely cause: level guidance now reaches the model (stricter "partial"), plus run-to-run variance of a local model. Follow-up: review the −25/−37.5 cases before trusting the stricter prompt. One student (a newer submission) exists only in the Rust run.
+
+## Phase 6 — core done
+
+- `crates/tata-plagiarism` (9 tests, `examples/rank.rs`): copydetect's method in Rust — 25-char k-gram hashes, merged copied slices, similarity = copied share per side; code (identifiers→V, strings→S, comments/layout dropped) and prose channels; program output ignored; instructions + starter code as boilerplate; matched byte spans for highlighting; rayon (1,770 pairs in 2–6 ms).
+- Store migration 3 (`similarity_pairs`, `similarity_runs`); `[plagiarism] template_file` for starter code.
+- Service `check_similarity` / `similarity` / `compare_pair`; CLI `tata similarity [--check] [--min]`, `tata compare`; MCP `check_similarity`, `list_similar_pairs`, `compare_pair`.
+- App: Students / Similarity tab, ranked pairs, side-by-side view with shared passages highlighted.
+- Real data: on Python's processed files the same essay pairs surface as copydetect's; on 3051819 (56 essays) nothing reaches 80 %, top pair 35 % = stock phrases (verified in the side-by-side view).
+
+### Intentional behavior changes
+- Channels with < 60 covered characters are not judged (copydetect rated a 33-char one-liner 97 % against longer essays containing it).
+- Assignment instructions are always boilerplate (Python only removed starter code).
+
+### Still to do in phase 6
+- Cross-assignment aggregate (`plagiarism_aggregate.py`: per-assignment z-scores, Gumbel fit, Stouffer combination across assignments) — a course-level view of repeat pairs.
+- Optional embedding blend (`fastembed`), off by default as in Python.
 
 ## Open risks / notes
 
