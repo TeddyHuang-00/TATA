@@ -9184,6 +9184,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "jsonschema",
+ "lazy-regex",
  "pretty_assertions",
  "reqwest 0.13.5",
  "rstructor",

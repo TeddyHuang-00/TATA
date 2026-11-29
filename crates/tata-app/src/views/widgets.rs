@@ -7,18 +7,75 @@ use ely_core::{
 };
 use gpui_kit::{App, Div, FontWeight, IntoElement, ParentElement, Styled, div};
 
-/// A badge that leads with an icon (Ely's `Badge` has none).
-pub fn tag(icon: IconName, label: impl Into<gpui_kit::SharedString>, tone: Tone, cx: &App) -> Div {
-    let theme = cx.theme();
-    let c = &theme.colors;
-    let (fill, text) = match tone {
+/// Fill and text colors of a tone.
+pub fn tone_colors(tone: Tone, cx: &App) -> (gpui_kit::Hsla, gpui_kit::Hsla) {
+    let c = &cx.theme().colors;
+    match tone {
         Tone::Neutral => (c.hover, c.fg_muted),
         Tone::Accent => (c.accent, c.on_accent),
         Tone::Info => (c.info_subtle, c.info),
         Tone::Success => (c.success_subtle, c.success),
         Tone::Warning => (c.warning_subtle, c.warning),
         Tone::Danger => (c.danger_subtle, c.danger),
-    };
+    }
+}
+
+/// The tone of a rating level by its place on the scale (`index` 0 is the
+/// best of `count`): green, amber in between, red.
+pub const fn level_tone(index: usize, count: usize) -> Tone {
+    if index == 0 {
+        Tone::Success
+    } else if index + 1 >= count {
+        Tone::Danger
+    } else {
+        Tone::Warning
+    }
+}
+
+/// A rating to pick: tinted by its tone, filled when chosen.
+pub fn rating_chip(
+    id: gpui_kit::SharedString,
+    text: impl Into<gpui_kit::SharedString>,
+    tone: Tone,
+    chosen: bool,
+    icon: Option<IconName>,
+    cx: &App,
+) -> gpui_kit::Stateful<Div> {
+    use gpui_kit::{InteractiveElement, prelude::FluentBuilder};
+    let theme = cx.theme();
+    let (fill, color) = tone_colors(tone, cx);
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1p5()
+        .h(theme.control_height(ControlSize::Sm))
+        .px_3()
+        .rounded(theme.radius(Radius::Md))
+        .border_1()
+        .cursor_pointer()
+        .text_size(theme.text_size(TextSize::Sm))
+        .map(|d| {
+            if chosen {
+                d.bg(fill)
+                    .border_color(color)
+                    .text_color(color)
+                    .font_weight(FontWeight::SEMIBOLD)
+            } else {
+                d.border_color(theme.colors.border)
+                    .text_color(theme.colors.fg_muted)
+                    .hover(move |s| s.bg(fill).text_color(color))
+            }
+        })
+        .when_some(icon, |d, icon| d.child(Icon::new(icon).size(IconSize::Sm)))
+        .child(text.into())
+}
+
+/// A badge that leads with an icon (Ely's `Badge` has none).
+pub fn tag(icon: IconName, label: impl Into<gpui_kit::SharedString>, tone: Tone, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (fill, text) = tone_colors(tone, cx);
     div()
         .flex()
         .flex_none()
