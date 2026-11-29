@@ -1,48 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="TATA">
   <rect width="512" height="512" rx="116" fill="#1d1f23"/>
-  <g transform="translate(256 262) scale(0.86) translate(-256 -270)">
-  <!-- yellow highlight band behind the body -->
-  <rect x="28" y="150" width="300" height="46" rx="10" fill="#ffe600"/>
-  <rect x="300" y="128" width="170" height="10" rx="5" fill="#3a3e45"/>
-  <rect x="44" y="392" width="120" height="10" rx="5" fill="#3a3e45"/>
-  <g stroke="#1d1f23" stroke-width="7" stroke-linejoin="round" stroke-linecap="round">
-    <!-- stubby legs, splayed (behind the body) -->
-    <polygon points="372,282 418,274 426,336 384,344" fill="#dfe5eb"/>
-    <polygon points="124,312 178,318 170,386 120,380" fill="#f4f6f8"/>
-    <polygon points="230,350 290,350 296,416 224,416" fill="#f4f6f8"/>
-    <!-- slab thickness -->
-    <polygon points="36,268 258,342 478,250 478,282 258,376 36,300" fill="#c2ccd6"/>
-    <polygon points="36,268 150,306 150,340 36,300" fill="#d4bf00"/>
-    <!-- top face: a wide, flat diamond -->
-    <polygon points="36,268 246,182 478,250 258,342" fill="#f6f8fa"/>
-    <!-- yellow rear -->
-    <polygon points="36,268 140,226 150,306" fill="#ffe600"/>
-    <!-- small cylinder on the yellow rear -->
-    <rect x="72" y="214" width="38" height="40" rx="8" fill="#ffe600"/>
-    <ellipse cx="91" cy="214" rx="19" ry="7" fill="#fff36b"/>
-    <!-- face window -->
-    <rect x="178" y="214" width="176" height="96" rx="36" fill="#141820"/>
-  </g>
-  <!-- seam lines on the top face -->
-  <g stroke="#b8c2cc" stroke-width="5" stroke-linecap="round">
-    <line x1="380" y1="230" x2="420" y2="244"/>
-    <line x1="372" y1="300" x2="420" y2="282"/>
-  </g>
-  <!-- eyes and a check-mark smile -->
-  <circle cx="236" cy="254" r="20" fill="#29c7ff"/>
-  <circle cx="298" cy="254" r="20" fill="#29c7ff"/>
-  <path d="M249 284 L263 295 L287 276" fill="none" stroke="#29c7ff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- crash-test markers -->
-  <g stroke="#1d1f23" stroke-width="3">
-    <circle cx="146" cy="362" r="10" fill="#ffe600"/>
-    <circle cx="260" cy="395" r="10" fill="#ffe600"/>
-  </g>
-  <path d="M146 352 A10 10 0 0 1 156 362 L146 362 Z M146 372 A10 10 0 0 1 136 362 L146 362 Z M260 385 A10 10 0 0 1 270 395 L260 395 Z M260 405 A10 10 0 0 1 250 395 L260 395 Z" fill="#1d1f23"/>
-  <!-- rainbow stripe at the rear -->
-  <g stroke-width="5" stroke-linecap="round">
-    <line x1="50" y1="282" x2="50" y2="300" stroke="#ff5a5a"/>
-    <line x1="60" y1="285" x2="60" y2="304" stroke="#4cd964"/>
-    <line x1="70" y1="289" x2="70" y2="308" stroke="#4a90ff"/>
-  </g>
-  </g>
+  <!-- Legs -->
+  <rect x="182" y="300" width="32" height="76" rx="12" fill="#aeb8c3"/>
+  <rect x="298" y="300" width="32" height="76" rx="12" fill="#aeb8c3"/>
+  <!-- Body thickness -->
+  <polygon points="72,250 256,342 440,250 440,272 256,364 72,272" fill="#c3ccd6"/>
+  <polygon points="72,250 164,296 164,318 72,272" fill="#cfa800"/>
+  <!-- Body: a wide diamond with a yellow rear -->
+  <polygon points="72,250 256,158 440,250 256,342" fill="#f4f6f8"/>
+  <polygon points="72,250 164,204 164,296" fill="#ffd400"/>
+  <!-- Face -->
+  <polygon points="176,250 256,210 336,250 256,290" fill="#16191f"/>
+  <circle cx="232" cy="250" r="14" fill="#2fc8ff"/>
+  <circle cx="280" cy="250" r="14" fill="#2fc8ff"/>
 </svg>
