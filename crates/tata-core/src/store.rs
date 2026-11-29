@@ -75,7 +75,40 @@ const MIGRATIONS: &[M<'static>] = &[
     ) STRICT;
     ",
     ),
+    M::up(
+        "
+    CREATE TABLE similarity_pairs (
+        assignment_id INTEGER NOT NULL,
+        student_a     INTEGER NOT NULL,
+        student_b     INTEGER NOT NULL,
+        score         REAL    NOT NULL,
+        code_a        REAL,
+        code_b        REAL,
+        text_a        REAL,
+        text_b        REAL,
+        PRIMARY KEY (assignment_id, student_a, student_b)
+    ) STRICT;
+
+    CREATE TABLE similarity_runs (
+        assignment_id INTEGER PRIMARY KEY,
+        students      INTEGER NOT NULL,
+        computed_at   INTEGER NOT NULL
+    ) STRICT;
+    ",
+    ),
 ];
+
+/// Similarity of two students' submissions to one assignment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimilarityPair {
+    pub student_a: u64,
+    pub student_b: u64,
+    /// Headline similarity, 0–1.
+    pub score: f64,
+    /// Share of each side's code / prose found in the other, when judged.
+    pub code: Option<(f64, f64)>,
+    pub text: Option<(f64, f64)>,
+}
 
 /// A lock whose holder has not sent a heartbeat for this long is abandoned
 /// (the process crashed) and may be taken over.
@@ -660,6 +693,86 @@ impl Store {
             .optional()?)
     }
 
+    // ----- similarity -----
+
+    /// Replaces an assignment's similarity results.
+    pub fn save_similarity(
+        &self,
+        assignment_id: u64,
+        students: usize,
+        pairs: &[SimilarityPair],
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM similarity_pairs WHERE assignment_id = ?1",
+            [sql_id(assignment_id)],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO similarity_pairs
+                   (assignment_id, student_a, student_b, score, code_a, code_b, text_a, text_b)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for p in pairs {
+                stmt.execute(params![
+                    sql_id(assignment_id),
+                    sql_id(p.student_a),
+                    sql_id(p.student_b),
+                    p.score,
+                    p.code.map(|c| c.0),
+                    p.code.map(|c| c.1),
+                    p.text.map(|t| t.0),
+                    p.text.map(|t| t.1),
+                ])?;
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO similarity_runs (assignment_id, students, computed_at)
+             VALUES (?1, ?2, ?3)",
+            params![
+                sql_id(assignment_id),
+                i64::try_from(students).unwrap_or(i64::MAX),
+                now()
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Stored pairs scoring at least `min_score`, highest first, plus when
+    /// they were computed (`None` if never).
+    pub fn similarity(
+        &self,
+        assignment_id: u64,
+        min_score: f64,
+    ) -> Result<(Option<i64>, Vec<SimilarityPair>), StoreError> {
+        let conn = self.conn();
+        let computed_at: Option<i64> = conn
+            .query_row(
+                "SELECT computed_at FROM similarity_runs WHERE assignment_id = ?1",
+                [sql_id(assignment_id)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut stmt = conn.prepare(
+            "SELECT student_a, student_b, score, code_a, code_b, text_a, text_b
+             FROM similarity_pairs WHERE assignment_id = ?1 AND score >= ?2
+             ORDER BY score DESC, student_a, student_b",
+        )?;
+        let rows = stmt.query_map(params![sql_id(assignment_id), min_score], |row| {
+            let pair = |a: Option<f64>, b: Option<f64>| a.zip(b);
+            Ok(SimilarityPair {
+                student_a: from_sql_id(row.get(0)?),
+                student_b: from_sql_id(row.get(1)?),
+                score: row.get(2)?,
+                code: pair(row.get(3)?, row.get(4)?),
+                text: pair(row.get(5)?, row.get(6)?),
+            })
+        })?;
+        Ok((computed_at, rows.collect::<Result<_, _>>()?))
+    }
+
     /// Changes whenever another connection (another process) commits, so a
     /// viewer can poll it cheaply to notice outside edits.
     pub fn data_version(&self) -> Result<i64, StoreError> {
@@ -849,6 +962,27 @@ mod tests {
         store.lock_run(5, Source::Cli, 300).unwrap();
         store.heartbeat_run(5, 300).unwrap();
         assert_eq!(store.run_lock(5).unwrap().unwrap().source, Source::Cli);
+    }
+
+    #[test]
+    fn similarity_results_replace_and_filter() {
+        let store = Store::in_memory().unwrap();
+        assert_eq!(store.similarity(5, 0.0).unwrap(), (None, vec![]));
+        let pair = |a, b, score| SimilarityPair {
+            student_a: a,
+            student_b: b,
+            score,
+            code: Some((score, 0.5)),
+            text: None,
+        };
+        store
+            .save_similarity(5, 3, &[pair(1, 2, 0.4), pair(1, 3, 0.9)])
+            .unwrap();
+        let (at, pairs) = store.similarity(5, 0.5).unwrap();
+        assert!(at.is_some());
+        assert_eq!(pairs, vec![pair(1, 3, 0.9)]);
+        store.save_similarity(5, 3, &[pair(2, 3, 0.7)]).unwrap();
+        assert_eq!(store.similarity(5, 0.0).unwrap().1, vec![pair(2, 3, 0.7)]);
     }
 
     #[test]
