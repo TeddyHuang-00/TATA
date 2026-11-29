@@ -129,7 +129,7 @@ Phases 0–4 are mostly headless and can be checked by tests. Phase 5 onward nee
 ## Verification
 
 - Per crate: `cargo test -p <crate>`, with ported Python test cases plus insta snapshots against goldens from the legacy version.
-- End-to-end headless: `tata run <assignment>` on `data/example` with a mock LLM server produces the same scores as `legacy/python` `uv run main.py score`.
+- End-to-end headless: `tata run <assignment>` with a mock LLM server (pipeline tests); the Python comparison was done before removal (see PROGRESS), and `tata migrate` carries v1 results over.
 - Real run: a local Ollama model grades a real assignment, and the scores are compared with the Python version (within LLM nondeterminism).
 - GUI: gpui `TestAppContext` tests for view state, plus manual runs of `cargo run -p tata-app`, with screenshots of each screen in light and dark.
 - Speed: time `hyperfine` for convert and plagiarism on a real assignment against the Python version.

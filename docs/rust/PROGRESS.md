@@ -13,7 +13,7 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 | 5.5 | tata-service + CLI `--json` + `tata mcp` (local stdio), change sources | ✅ done |
 | 6 | tata-plagiarism + views | ✅ done (embedding blend deferred) |
 | 7 | exam, publish, analyze, rubric gen, library editors | ✅ done except exam mode (deferred) |
-| 8 | packaging (cargo-dist), docs, remove Python | next — Python removal waits for exam mode |
+| 8 | packaging (cargo-dist), docs, remove Python, v1 migration | ✅ done |
 
 ## Phase 0 — done
 
@@ -144,7 +144,7 @@ Usage guide: [AGENTS.md](AGENTS.md).
 ### Deferred
 - Optional embedding blend (`fastembed`, off by default in Python too). Fingerprints + class-wide boilerplate cover the real data well; revisit if paraphrased copying shows up.
 
-## Phase 7 — in progress
+## Phase 7 — done (exam mode deferred)
 
 ### Publishing to Canvas — done
 - `tata-canvas::publish`: `plan` (reads only) / `execute` (writes, then re-reads to verify). Rubric rescaled to `points_possible` on the half-point grid; generic rating labels (Correct/Partial/Incorrect for lab-prompt assignments, else Perfect/Flawed/Invalid); criterion descriptions never sent; effective grades (TA edits + their feedback) posted with per-criterion comments; non-submitters marked `missing` (excused untouched); existing late deductions reported; an attached Canvas rubric is checked during the dry run and every name/point mismatch listed.
@@ -169,6 +169,14 @@ Usage guide: [AGENTS.md](AGENTS.md).
 
 ### Deferred (user decision 2026-11-29)
 - **Exam mode** — deferred; the Python version stays available for exams until it is ported generically (question mapping from the keys file). Exam mode (`exam.py`): real data exists (3058432 Midterm: per-student Markdown with per-question variant headings, variant keys TOML, Python's graded results and exported grade/comment CSVs) for a parity test. Python hardcodes this exam's question ranges; a port would take question mapping from the keys file instead.
+
+## Phase 8 — done
+- **Packaging** — cargo-dist 0.34: `tata` and `tata-gui` for macOS (arm64/x86_64), Linux x86_64, Windows x86_64, shell + PowerShell installers, on version tags (`.github/workflows/release.yml`). Linux builds install gpui's system libraries. Release sizes: tata 43 MB, tata-gui 92 MB.
+- **README** rewritten for TATA 2 (install, first run, grading loop, CLI/MCP, workspace, coming from v1).
+- **Migration** — `tata migrate <v1-data> [--dry-run]` (crate `tata-migrate`): library (a differing existing item is kept and v1's added as `<name>-v1`; a fresh workspace's seeds give way), Canvas address (not the token), courses/assignments with alias names, grading settings, instructions (Markdown → `description.html`), submissions in `raw/<student>/` (a text body becomes `submission.html`), roster names, submission records (file time as `submitted_at` until the next fetch). It converts locally, then `Pipeline::adopt_grades` records each v1 grade under the hash a grading run would compute now, so runs keep them. Exams and Python hooks are reported, not moved. Idempotent; never changes the v1 folder.
+  - Real run (this term): 43 assignments in 3.6 min, **2383 / 2441 grades kept**. The 58 not kept are students v1 graded twice (late file graded separately); v2 merges their files into one submission, so they regrade.
+- **Python removed** (user decision 2026-11-29). The last commit with it is tagged `python-v1` (local tag; push it with `git push origin python-v1`). Exam mode still needs v1 until it is ported.
+- Rubric drafting now uses grading's 10-minute timeout and one retry (a stalled local server took 22 minutes to fail).
 
 ## Open risks / notes
 
