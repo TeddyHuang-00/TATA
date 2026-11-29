@@ -1080,6 +1080,88 @@ impl Service {
         })
     }
 
+    // ----- models -----
+
+    fn catalog_path(&self) -> std::path::PathBuf {
+        self.workspace().state_dir().join("models-catalog.json")
+    }
+
+    /// The model catalog (a downloaded copy if there is one, else the
+    /// snapshot bundled with TATA).
+    pub fn catalog(&self) -> tata_llm::catalog::Catalog {
+        tata_llm::catalog::Catalog::load(Some(&self.catalog_path()))
+    }
+
+    /// Providers to start a model from: local servers, then by name.
+    pub fn model_presets(&self) -> Vec<tata_llm::catalog::Preset> {
+        self.catalog().presets()
+    }
+
+    /// The catalog's models of a preset.
+    pub fn catalog_models(&self, preset_id: &str) -> Vec<tata_llm::catalog::ModelInfo> {
+        self.catalog().models(preset_id)
+    }
+
+    /// Downloads the current catalog; returns how many presets it has.
+    pub async fn refresh_catalog(&self) -> Result<usize> {
+        let catalog = tata_llm::catalog::refresh(&self.catalog_path())
+            .await
+            .map_err(|e| ServiceError::Invalid(e.to_string()))?;
+        Ok(catalog.presets().len())
+    }
+
+    /// The models a server offers right now.
+    pub async fn available_models(
+        &self,
+        base_url: &str,
+        api_key: Option<String>,
+    ) -> Result<Vec<String>> {
+        tata_llm::probe::list_models(base_url, api_key.as_deref())
+            .await
+            .map_err(|e| ServiceError::Invalid(e.to_string()))
+    }
+
+    /// Sends a model a one-word request. Without `api_key`, a saved model's
+    /// key comes from the keyring or environment.
+    pub async fn test_model(
+        &self,
+        provider: &tata_core::provider::Provider,
+        api_key: Option<String>,
+    ) -> Result<tata_llm::probe::TestReport> {
+        let key = api_key
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| self.pipeline.secrets.provider_key(provider));
+        tata_llm::probe::test(provider, key.as_deref())
+            .await
+            .map_err(|e| ServiceError::Invalid(e.to_string()))
+    }
+
+    /// Saves a model to the library under `provider.name` (replacing one of
+    /// that name). API keys belong in the keyring, never in this file.
+    pub fn save_provider(&self, provider: &tata_core::provider::Provider) -> Result<()> {
+        check_library_name(&provider.name)?;
+        let problems = provider.problems();
+        if !problems.is_empty() {
+            return Err(ServiceError::Invalid(problems.join("; ")));
+        }
+        let mut saved = provider.clone();
+        saved.api_key = saved.api_key.filter(|k| k.starts_with("${"));
+        let text = saved.to_toml();
+        let path = self
+            .workspace()
+            .library_path(LibraryKind::Provider, &provider.name);
+        std::fs::write(&path, text)
+            .map_err(|e| ServiceError::Invalid(format!("{}: {e}", path.display())))?;
+        Ok(())
+    }
+
+    /// Removes a model from the library.
+    pub fn delete_provider(&self, name: &str) -> Result<()> {
+        let path = self.workspace().library_path(LibraryKind::Provider, name);
+        std::fs::remove_file(&path)
+            .map_err(|_| ServiceError::NotFound(format!("no model named '{name}'")))
+    }
+
     // ----- running stages -----
 
     /// Runs stages and waits, reporting progress to `sink`.
