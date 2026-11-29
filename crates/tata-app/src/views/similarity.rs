@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use tata_service::{AssignmentKey, CompareSide, PairComparison, SimilarityReport};
 
-use crate::state::AppState;
+use crate::{state::AppState, views::layout::Width};
 
 /// Pairs below this are not worth a TA's time.
 const LIST_FLOOR: f64 = 25.0;
@@ -73,11 +73,14 @@ impl SimilarityView {
 }
 
 impl Render for SimilarityView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_loaded(cx);
+        let stacked = Width::of(window) == Width::Compact;
         match self.loaded.as_ref().map(|(_, l)| l) {
             Some(Loaded::Report(report)) => report_view(&self.state, report, cx).into_any_element(),
-            Some(Loaded::Pair(pair)) => pair_view(&self.state, pair, cx).into_any_element(),
+            Some(Loaded::Pair(pair)) => {
+                pair_view(&self.state, pair, stacked, cx).into_any_element()
+            }
             Some(Loaded::Error(e)) => Caption::new(e.clone()).into_any_element(),
             None => div().into_any_element(),
         }
@@ -109,10 +112,11 @@ fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) ->
     let mut column = div().flex().flex_col().gap_4().child(
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_3()
             .child(check)
-            .child(Caption::new(match report.computed_at {
+            .child(div().flex_1().min_w(gpui_kit::px(240.)).child(Caption::new(match report.computed_at {
                 None => "Compares every pair of converted submissions for shared code and prose. \
                          The assignment's instructions and starter code never count."
                     .to_owned(),
@@ -120,7 +124,7 @@ fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) ->
                     "{flagged} pair(s) at or above {threshold:.0} %, {} more above {LIST_FLOOR:.0} %.",
                     report.pairs.len() - flagged
                 ),
-            })),
+            }))),
     );
     if report.computed_at.is_some() && report.pairs.is_empty() {
         column = column.child(
@@ -189,7 +193,12 @@ fn report_threshold(state: &Entity<AppState>, cx: &App) -> f64 {
         })
 }
 
-fn pair_view(state: &Entity<AppState>, pair: &PairComparison, cx: &App) -> impl IntoElement {
+fn pair_view(
+    state: &Entity<AppState>,
+    pair: &PairComparison,
+    stacked: bool,
+    cx: &App,
+) -> impl IntoElement {
     let theme = cx.theme();
     let back = {
         let state = state.clone();
@@ -206,6 +215,7 @@ fn pair_view(state: &Entity<AppState>, pair: &PairComparison, cx: &App) -> impl 
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_3()
                 .child(back)
@@ -217,6 +227,7 @@ fn pair_view(state: &Entity<AppState>, pair: &PairComparison, cx: &App) -> impl 
         .child(
             div()
                 .flex()
+                .when(stacked, gpui_kit::Styled::flex_col)
                 .gap_4()
                 .child(side(&pair.a, "left", cx))
                 .child(side(&pair.b, "right", cx)),

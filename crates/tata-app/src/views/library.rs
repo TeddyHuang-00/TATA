@@ -21,7 +21,7 @@ use gpui_kit::{
 use tata_core::{provider::Provider, workspace::LibraryKind};
 use tata_service::Service;
 
-use crate::state::AppState;
+use crate::{state::AppState, views::layout::Width};
 
 const NEW_RUBRIC: &str = "# One [[criterion]] table per thing you grade.\n\
 [[criterion]]\nname = \"First criterion\"\ndesc = \"What a correct answer does.\"\n\
@@ -184,6 +184,7 @@ impl Render for LibraryView {
         if let Some(name) = self.initial.take() {
             self.load(&name, window, cx);
         }
+        let width = Width::of(window);
         let theme = cx.theme();
         let mut kinds = div().flex().gap_1();
         for (kind, label, icon) in [
@@ -210,7 +211,12 @@ impl Render for LibraryView {
             );
         }
 
-        let mut list = div().flex().flex_col().gap_0p5().w(px(220.));
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .flex_none()
+            .w(px(if width == Width::Compact { 160. } else { 220. }));
         for name in self.names(cx) {
             let selected = self.open.as_deref() == Some(name.as_str());
             let pick = name.clone();
@@ -241,7 +247,14 @@ impl Render for LibraryView {
                 let text = self.text(cx);
                 let problems = self.problems(&text);
                 let dirty = text != self.saved;
-                let mut side = div().flex().flex_col().gap_2().w(px(380.));
+                // Beside the editor when wide; under it otherwise.
+                let mut side = div().flex().flex_col().gap_2().map(|d| {
+                    if width == Width::Wide {
+                        d.w(px(380.)).flex_none()
+                    } else {
+                        d.w_full()
+                    }
+                });
                 if self.kind == LibraryKind::Rubric
                     && problems.is_empty()
                     && let Ok(rubric) = text.parse::<tata_core::rubric::Rubric>()
@@ -283,6 +296,7 @@ impl Render for LibraryView {
                 }
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -310,10 +324,12 @@ impl Render for LibraryView {
                     .child(
                         div()
                             .flex()
+                            .when(width != Width::Wide, gpui_kit::Styled::flex_col)
                             .gap_4()
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w(px(240.))
                                     .font_family("JetBrains Mono")
                                     .child(Input::new(editor)),
                             )

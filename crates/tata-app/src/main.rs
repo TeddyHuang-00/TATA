@@ -84,6 +84,8 @@ fn main() {
                     cx,
                 ))),
                 app_id: Some("tata".to_owned()),
+                // Narrower than this, even the one-column layout gets cramped.
+                window_min_size: Some(size(px(640.), px(480.))),
                 ..WindowOptions::default()
             };
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
