@@ -46,6 +46,16 @@ struct Target {
     assignment_id: u64,
 }
 
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+struct RenameParams {
+    /// Canvas course id.
+    course_id: u64,
+    /// Canvas assignment id; omit to rename the course.
+    assignment_id: Option<u64>,
+    /// The new name.
+    name: String,
+}
+
 impl Target {
     const fn key(&self) -> AssignmentKey {
         AssignmentKey {
@@ -287,6 +297,24 @@ impl TataMcp {
             assignment_id: p.assignment_id,
         };
         ok(self.service.set_grading_setup(key, &p.patch))
+    }
+
+    #[tool(
+        description = "Rename a course (omit assignment_id) or an assignment, in TATA only; Canvas keeps its names and re-importing keeps the new one.",
+        annotations(destructive_hint = false, idempotent_hint = true)
+    )]
+    async fn rename(&self, Parameters(p): Parameters<RenameParams>) -> ToolResult<RenameParams> {
+        let done = match p.assignment_id {
+            Some(assignment_id) => self.service.rename_assignment(
+                AssignmentKey {
+                    course_id: p.course_id,
+                    assignment_id,
+                },
+                &p.name,
+            ),
+            None => self.service.rename_course(p.course_id, &p.name),
+        };
+        ok(done.map(|()| p))
     }
 
     #[tool(
