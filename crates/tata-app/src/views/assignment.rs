@@ -21,7 +21,12 @@ use tata_core::{
 };
 use tata_pipeline::{ConvertRecord, ItemStatus, Stage};
 
-use crate::{state::AppState, views::shell::short_course_name};
+use gpui_kit::AppContext as _;
+
+use crate::{
+    state::{AppState, AssignmentTab},
+    views::{shell::short_course_name, similarity::SimilarityView},
+};
 
 /// One table row, rebuilt from the store and the live job.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +53,7 @@ pub struct AssignmentView {
     rows: Vec<StudentRow>,
     /// What `rows` were built from, so unchanged state skips the rebuild.
     built_for: Option<(u64, usize, bool, u64)>,
+    similarity: Entity<SimilarityView>,
 }
 
 impl AssignmentView {
@@ -57,10 +63,12 @@ impl AssignmentView {
             cx.notify();
         })
         .detach();
+        let similarity = cx.new(|cx| SimilarityView::new(state.clone(), cx));
         let mut view = Self {
             state,
             rows: Vec::new(),
             built_for: None,
+            similarity,
         };
         view.refresh(cx);
         view
@@ -205,6 +213,7 @@ impl Render for AssignmentView {
         let theme = cx.theme();
 
         let elsewhere = state.running_elsewhere(assignment.id);
+        let tab = state.tab;
         let page = header(&self.state, &assignment, course, running, elsewhere);
 
         let submitted = self.rows.iter().filter(|r| r.submitted).count();
@@ -258,11 +267,16 @@ impl Render for AssignmentView {
             .id("assignment-scroll")
             .size_full()
             .overflow_y_scroll()
-            .child(
-                page.child(grading_setup(&self.state, &assignment, cx))
+            .child(match tab {
+                AssignmentTab::Students => page
+                    .child(tabs(&self.state, tab))
+                    .child(grading_setup(&self.state, &assignment, cx))
                     .child(status)
                     .child(table(&self.state, &self.rows, cx)),
-            )
+                AssignmentTab::Similarity => page
+                    .child(tabs(&self.state, tab))
+                    .child(self.similarity.clone()),
+            })
             .into_any_element()
     }
 }
@@ -324,6 +338,29 @@ fn header(
     }
 
     page
+}
+
+/// Students / Similarity switch.
+fn tabs(state: &Entity<AppState>, current: AssignmentTab) -> impl IntoElement {
+    let mut row = div().flex().gap_1();
+    for (tab, label, icon) in [
+        (AssignmentTab::Students, "Students", IconName::Users),
+        (AssignmentTab::Similarity, "Similarity", IconName::Search),
+    ] {
+        let state = state.clone();
+        row = row.child(
+            Button::new(SharedString::from(format!("tab-{label}")), label)
+                .icon(icon)
+                .size(ControlSize::Sm)
+                .variant(if tab == current {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .on_click(move |_, _, cx| state.update(cx, |s, cx| s.set_tab(tab, cx))),
+        );
+    }
+    row
 }
 
 /// "Grading with" chips: pick the rubric and model for this assignment.

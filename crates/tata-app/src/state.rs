@@ -139,6 +139,13 @@ enum Update {
     Finished(Result<(), String>),
 }
 
+/// Sections of the assignment page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssignmentTab {
+    Students,
+    Similarity,
+}
+
 /// The app's model.
 pub struct AppState {
     pub pipeline: Option<Pipeline>,
@@ -150,6 +157,10 @@ pub struct AppState {
     pub jobs: BTreeMap<u64, Job>,
     /// Student whose grade is open for review, if any.
     pub reviewing: Option<u64>,
+    /// Which part of the assignment page is showing.
+    pub tab: AssignmentTab,
+    /// Pair of students open side by side in the similarity tab.
+    pub comparing: Option<(u64, u64)>,
     /// A problem opening the workspace, shown instead of the content.
     pub error: Option<String>,
     /// Bumped whenever grades change outside a job (TA overrides).
@@ -171,6 +182,8 @@ impl AppState {
             selected: None,
             jobs: BTreeMap::new(),
             reviewing: None,
+            tab: AssignmentTab::Students,
+            comparing: None,
             error: None,
             revision: 0,
             show_setup: false,
@@ -320,7 +333,36 @@ impl AppState {
     pub fn select(&mut self, course_id: u64, assignment_id: u64, cx: &mut Context<Self>) {
         self.selected = Some((course_id, assignment_id));
         self.reviewing = None;
+        self.comparing = None;
         self.show_setup = false;
+        cx.notify();
+    }
+
+    pub fn set_tab(&mut self, tab: AssignmentTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.comparing = None;
+        cx.notify();
+    }
+
+    /// Opens (or, with `None`, closes) a side-by-side comparison.
+    pub fn compare(&mut self, pair: Option<(u64, u64)>, cx: &mut Context<Self>) {
+        self.comparing = pair;
+        cx.notify();
+    }
+
+    /// Recomputes similarity for the open assignment (milliseconds).
+    pub fn check_similarity(&mut self, cx: &mut Context<Self>) {
+        let (Some(service), Some((course_id, assignment_id))) = (&self.service, self.selected)
+        else {
+            return;
+        };
+        if let Err(e) = service.check_similarity(AssignmentKey {
+            course_id,
+            assignment_id,
+        }) {
+            self.error = Some(e.to_string());
+        }
+        self.revision += 1;
         cx.notify();
     }
 
