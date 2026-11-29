@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="TATA">
+  <!-- Tile -->
+  <rect width="512" height="512" rx="116" fill="#1d1f23"/>
+  <!-- Antenna -->
+  <line x1="256" y1="132" x2="256" y2="92" stroke="#f4f1ea" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="256" cy="80" r="22" fill="#ffc81e"/>
+  <!-- Side modules -->
+  <rect x="70" y="222" width="40" height="104" rx="18" fill="#f4f1ea"/>
+  <rect x="402" y="222" width="40" height="104" rx="18" fill="#f4f1ea"/>
+  <!-- Head -->
+  <rect x="98" y="132" width="316" height="276" rx="96" fill="#f4f1ea"/>
+  <!-- Visor -->
+  <rect x="134" y="178" width="244" height="184" rx="68" fill="#1d1f23"/>
+  <!-- Eyes -->
+  <rect x="180" y="218" width="44" height="58" rx="22" fill="#ffc81e"/>
+  <rect x="288" y="218" width="44" height="58" rx="22" fill="#ffc81e"/>
+  <!-- Check-mark smile -->
+  <path d="M210 310 L244 336 L306 296" fill="none" stroke="#ffc81e" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Status stripe -->
+  <rect x="196" y="430" width="120" height="14" rx="7" fill="#ffc81e"/>
+</svg>

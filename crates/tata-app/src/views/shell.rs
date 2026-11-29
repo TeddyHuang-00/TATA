@@ -158,6 +158,18 @@ fn welcome(no_courses: bool) -> impl IntoElement {
         .child(EmptyState::new("welcome", IconName::NotebookPen, title).body(body))
 }
 
+/// The TATA mark (`assets/logo.svg`), drawn at `size` px.
+pub fn logo(size: f32) -> impl IntoElement {
+    static LOGO: std::sync::LazyLock<std::sync::Arc<gpui_kit::Image>> =
+        std::sync::LazyLock::new(|| {
+            std::sync::Arc::new(gpui_kit::Image::from_bytes(
+                gpui_kit::ImageFormat::Svg,
+                include_bytes!("../../../../assets/logo.svg").to_vec(),
+            ))
+        });
+    gpui_kit::img(LOGO.clone()).size(px(size)).flex_none()
+}
+
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// The folded sidebar: unfold, Library, Setup, and a dot for an update.
@@ -215,11 +227,7 @@ fn sidebar(state: &Entity<AppState>, fold: OnClick, cx: &App) -> impl IntoElemen
                 .gap_2()
                 .px_2()
                 .pt_1()
-                .child(
-                    Icon::new(IconName::NotebookPen)
-                        .size(IconSize::Md)
-                        .color(theme.colors.accent),
-                )
+                .child(logo(24.))
                 .child(
                     div()
                         .flex_1()
