@@ -504,3 +504,17 @@ async fn publishing_is_a_dry_run_until_confirmed() {
     let body: serde_json::Value = serde_json::from_slice(&posted.body).unwrap();
     assert_eq!(body["rubric_assessment"]["_s"]["comments"], "Clear names.");
 }
+
+#[tokio::test]
+async fn renames_stay_local_and_survive_reimport() {
+    let (dir, _server, service) = fixture().await;
+    service.rename_course(1, "  Intro to Programming ").unwrap();
+    service.rename_assignment(KEY, "Lab 1: Loops").unwrap();
+    assert!(service.rename_assignment(KEY, "  ").is_err());
+    let ws = Workspace::open(dir.path()).unwrap();
+    let course = ws.course(1).unwrap();
+    assert_eq!(course.name, "Intro to Programming");
+    // Importing again keeps the local names.
+    let again = ws.add_assignment(&course, 2, "Lab").unwrap();
+    assert_eq!(again.name, "Lab 1: Loops");
+}

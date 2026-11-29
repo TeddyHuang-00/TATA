@@ -1080,6 +1080,32 @@ impl Service {
         })
     }
 
+    // ----- names -----
+
+    /// Renames a course (only in TATA; Canvas keeps its name, and
+    /// re-importing does not undo it).
+    pub fn rename_course(&self, course_id: u64, name: &str) -> Result<()> {
+        let course = self.workspace().course(course_id)?;
+        Self::write_name(&course.config_path(), "course", name)
+    }
+
+    /// Renames an assignment (only in TATA, like [`Self::rename_course`]).
+    pub fn rename_assignment(&self, key: AssignmentKey, name: &str) -> Result<()> {
+        let assignment = self.assignment(key)?;
+        Self::write_name(&assignment.config_path(), "assignment", name)
+    }
+
+    fn write_name(path: &std::path::Path, section: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ServiceError::Invalid("the name is empty".to_owned()));
+        }
+        let mut file = tata_core::edit::TomlFile::open(path)?;
+        file.set(section, "name", name)?;
+        file.save()?;
+        Ok(())
+    }
+
     // ----- models -----
 
     fn catalog_path(&self) -> std::path::PathBuf {

@@ -115,6 +115,13 @@ enum Command {
         #[arg(long)]
         visual: Option<bool>,
     },
+    /// Rename a course (`12345`) or assignment (`12345/67890`) in TATA only.
+    Rename {
+        /// A course id, or course/assignment ids.
+        target: String,
+        /// The new name.
+        name: String,
+    },
     /// Run pipeline stages (default: fetch, convert, grade, score).
     Run {
         target: AssignmentKey,
@@ -675,6 +682,27 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     println!("+ {}  {}", a.key, a.name);
                 }
             })?;
+        }
+        Command::Rename { target, name } => {
+            let service = open(&root, Source::Cli)?;
+            if target.contains('/') {
+                let key: AssignmentKey = target.parse().map_err(|e: String| anyhow::anyhow!(e))?;
+                service.rename_assignment(key, &name)?;
+            } else {
+                let id: u64 = target.trim().parse().map_err(|_| {
+                    anyhow::anyhow!(
+                        "expected a course id or <course id>/<assignment id>, got '{target}'"
+                    )
+                })?;
+                service.rename_course(id, &name)?;
+            }
+            emit(
+                json,
+                &serde_json::json!({ "target": target, "name": name.trim() }),
+                |_| {
+                    println!("Renamed {target} to '{}'.", name.trim());
+                },
+            )?;
         }
         Command::Setup {
             target,
