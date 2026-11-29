@@ -30,7 +30,7 @@ blake3 = { version = "1.8", features = ["mmap"] }
 
 # Async / HTTP
 futures = "0.3"
-reqwest = { version = "0.13", features = ["json", "query", "stream", "gzip"] }
+reqwest = { version = "0.13", features = ["json", "query", "form", "stream", "gzip"] }
 tokio-util = "0.7"
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "fs", "time", "sync"] }
 url = "2.5"
