@@ -15,6 +15,7 @@ tata-convert = { path = "crates/tata-convert" }
 tata-core = { path = "crates/tata-core" }
 tata-llm = { path = "crates/tata-llm" }
 tata-pipeline = { path = "crates/tata-pipeline" }
+tata-plagiarism = { path = "crates/tata-plagiarism" }
 tata-service = { path = "crates/tata-service" }
 
 # Data
