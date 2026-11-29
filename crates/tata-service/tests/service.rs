@@ -235,6 +235,19 @@ async fn agent_workflow_configure_run_inspect_override() {
         .unwrap();
     assert_eq!(cleared.total, 8.0);
 
+    let class = service.analysis(KEY).unwrap();
+    assert_eq!((class.graded, class.mean, class.max_points), (1, 8.0, 10.0));
+    assert_eq!(class.bands[1], ("80-89".to_owned(), 1));
+    assert_eq!(
+        class.criteria[1].ratings,
+        [
+            ("correct".to_owned(), 0),
+            ("partial".to_owned(), 1),
+            ("incorrect".to_owned(), 0)
+        ]
+    );
+    assert_eq!(class.criteria[0].full_credit, 100.0);
+
     for bad in [
         OverrideRequest {
             criterion: "nope".into(),

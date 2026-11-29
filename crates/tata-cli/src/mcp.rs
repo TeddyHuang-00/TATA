@@ -16,7 +16,7 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 use tata_service::{
-    AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
+    Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
     CourseSimilarity, GradeView, GradingSetup, JobStatus, OverrideRequest, PairComparison,
     PublishReport, RubricView, Service, SettingsPatch, SimilarityReport, StageName, SubmissionView,
     WorkspaceStatus,
@@ -371,6 +371,14 @@ impl TataMcp {
     )]
     async fn cancel_job(&self, Parameters(p): Parameters<JobParams>) -> ToolResult<JobStatus> {
         ok(self.service.cancel_job(p.job_id))
+    }
+
+    #[tool(
+        description = "Class statistics for an assignment (mean, median, spread, grade bands) and, per criterion, average credit, full/zero-credit rates, and how often each rating was given. TA edits included.",
+        annotations(read_only_hint = true)
+    )]
+    async fn analyze_assignment(&self, Parameters(t): Parameters<Target>) -> ToolResult<Analysis> {
+        ok(self.service.analysis(t.key()))
     }
 
     #[tool(
