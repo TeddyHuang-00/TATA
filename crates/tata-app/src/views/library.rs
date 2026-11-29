@@ -6,12 +6,12 @@
 //! cannot be read is explained, with a way to start over.
 
 use ely_core::{
-    buttons::{Button, ButtonVariant},
+    buttons::{Button, ButtonVariant, ConfirmButton, ConfirmMode},
     data_display::{Badge, Tone},
     forms::{Input, InputEvent, TextInput},
     layout::Page,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize, Radius, TextSize},
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
     typography::Caption,
 };
 use gpui_kit::{
@@ -69,6 +69,8 @@ pub struct LibraryView {
     /// Library name of the open item, and what it is.
     open: Option<(String, Open)>,
     message: Option<(bool, String)>,
+    /// The open item's name, editable to rename it.
+    name_field: Option<Entity<TextInput>>,
     /// Rubric to open on first render (from the command line).
     pub initial: Option<String>,
 }
@@ -81,8 +83,95 @@ impl LibraryView {
             kind: LibraryKind::Rubric,
             open: None,
             message: None,
+            name_field: None,
             initial: None,
         }
+    }
+
+    /// Shows `name` in the name field (made on first use).
+    fn show_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.name_field.get_or_insert_with(|| {
+            let field = cx.new(|cx| TextInput::new(window, cx));
+            cx.subscribe(&field, |view: &mut Self, field, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Submit | InputEvent::Blur) {
+                    let text = field.read(cx).text().trim().to_owned();
+                    view.rename_to(&text, cx);
+                }
+            })
+            .detach();
+            field
+        });
+        let name = name.to_owned();
+        field.update(cx, |f, cx| f.set_text(name, cx));
+    }
+
+    /// Renames the open item: on disk (with every setting that uses it)
+    /// when saved, else just the name it will be saved under.
+    fn rename_to(&mut self, to: &str, cx: &mut Context<Self>) {
+        let Some((from, open)) = &self.open else {
+            return;
+        };
+        let (from, saved) = (from.clone(), on_disk(open));
+        if to.is_empty() || to == from {
+            if let Some(f) = &self.name_field {
+                f.update(cx, |f, cx| f.set_text(from, cx));
+            }
+            return;
+        }
+        let result = if saved {
+            self.service(cx).map_or(Ok(()), |s| {
+                s.rename_library_item(self.kind, &from, to)
+                    .map_err(|e| e.to_string())
+            })
+        } else {
+            Ok(())
+        };
+        match result {
+            Ok(()) => {
+                if let Some((name, _)) = &mut self.open {
+                    to.clone_into(name);
+                }
+                self.message = Some((true, format!("Renamed to '{to}'.")));
+                self.state.update(cx, |s, cx| {
+                    s.revision += 1;
+                    cx.notify();
+                });
+            }
+            Err(e) => {
+                self.message = Some((false, e));
+                if let Some(f) = &self.name_field {
+                    f.update(cx, |f, cx| f.set_text(from, cx));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Deletes the open item (refused while an assignment uses it).
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some((name, open)) = &self.open else {
+            return;
+        };
+        let result = if on_disk(open) {
+            self.service(cx).map_or(Ok(()), |s| {
+                s.delete_library_item(self.kind, name)
+                    .map_err(|e| e.to_string())
+            })
+        } else {
+            Ok(())
+        };
+        match result {
+            Ok(()) => {
+                self.open = None;
+                self.message = None;
+                self.state.update(cx, |s, cx| {
+                    s.revision += 1;
+                    cx.notify();
+                });
+            }
+            Err(e) => self.message = Some((false, e)),
+        }
+        cx.notify();
     }
 
     fn service(&self, cx: &App) -> Option<Service> {
@@ -90,9 +179,12 @@ impl LibraryView {
     }
 
     fn names(&self, cx: &App) -> Vec<String> {
-        self.service(cx)
+        let mut names = self
+            .service(cx)
             .and_then(|s| s.pipeline().workspace.library_names(self.kind).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        names.sort_by_cached_key(|n| crate::state::natural_key(n));
+        names
     }
 
     fn rubric_cards(
@@ -142,6 +234,7 @@ impl LibraryView {
         };
         self.open = Some((name.to_owned(), open));
         self.message = None;
+        self.show_name(name, window, cx);
         cx.notify();
     }
 
@@ -182,6 +275,7 @@ impl LibraryView {
         };
         self.open = Some((name.to_owned(), open));
         self.message = None;
+        self.show_name(name, window, cx);
         cx.notify();
     }
 
@@ -308,7 +402,11 @@ impl LibraryView {
                     .flex_wrap()
                     .items_center()
                     .gap_3()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                    .children(
+                        self.name_field
+                            .as_ref()
+                            .map(|f| div().w(px(280.)).child(Input::new(f).size(ControlSize::Sm))),
+                    )
                     .when(dirty, |d| {
                         d.child(Badge::new("unsaved").tone(Tone::Warning))
                     })
@@ -320,6 +418,15 @@ impl LibraryView {
                             .disabled(!problems.is_empty() || !dirty)
                             .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
                     )
+                    .child({
+                        let this = cx.entity().downgrade();
+                        ConfirmButton::new("library-delete", "Delete", ConfirmMode::Twice)
+                            .armed_label("Click again to delete")
+                            .size(ControlSize::Sm)
+                            .on_confirm(move |_, cx| {
+                                let _ = this.update(cx, Self::delete);
+                            })
+                    })
                     .children(self.message.clone().map(|(ok, msg)| {
                         Badge::new(msg).tone(if ok { Tone::Success } else { Tone::Danger })
                     })),
@@ -332,6 +439,15 @@ impl LibraryView {
             }))
             .child(content)
             .into_any_element()
+    }
+}
+
+/// Whether the item exists in the library folder (not a new, unsaved one).
+const fn on_disk(open: &Open) -> bool {
+    match open {
+        Open::Rubric { saved, .. } => saved.is_some(),
+        Open::Prompt { saved, .. } => saved.is_some(),
+        Open::Broken(_) => true,
     }
 }
 
@@ -386,7 +502,19 @@ impl Render for LibraryView {
                     .when(selected, |d| d.bg(theme.colors.selection))
                     .when(!selected, |d| d.hover(|s| s.bg(theme.colors.hover)))
                     .on_click(cx.listener(move |view, _, window, cx| view.load(&pick, window, cx)))
-                    .child(name),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(if self.kind == LibraryKind::Rubric {
+                            IconName::ListChecks
+                        } else {
+                            IconName::FileText
+                        })
+                        .size(IconSize::Sm)
+                        .color(theme.colors.fg_subtle),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(name)),
             );
         }
         list = list.child(
