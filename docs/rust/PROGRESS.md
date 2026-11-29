@@ -197,6 +197,11 @@ Usage guide: [AGENTS.md](AGENTS.md).
   - **Homebrew** (tap `TeddyHuang-00/homebrew-app`): pull requests labeled `automerge` for the `tata-cli` formula (source build; bottles by `brew test-bot`, published by `brew pr-pull`) and the `tata-gui` cask (postflight clears quarantine; unsigned casks are allowed in third-party taps). The tap's `automerge.yml` (copy in `packaging/homebrew/`) adds `pr-pull` or merges once test-bot passes. Needs a `HOMEBREW_TAP_TOKEN` secret in TATA.
 - **Release caching**: dist `cache-builds` plus `release-cache.yml`, which warms the same cache keys on main (tags cannot read other tags' caches). Builds took 20–31 min per target uncached.
 
+### v2.1.1: first release through every channel
+- Release builds with the cache: 6–16 min per target (20–31 uncached). The 10 GB repository cache limit fits six release caches plus the Linux CI cache; CI on other platforms runs uncached.
+- Published: GitHub release, TATA.app, .deb/.rpm (+ meta `tata`), AUR (`tata-bin` split base), Homebrew cask `tata-gui`; formula `tata-cli` merged but without bottles (fixed in tap PR #15; bottles come with the next formula update).
+- Lessons: GitHub expressions treat an empty input as equal to `false`; current Homebrew rejects Ruby cask flight blocks (`postflight_steps`) and minimum-version strings; `gh pr` commands use GraphQL (needs `read:org`), so tap automation uses REST; under `pull_request`, the tap's checkout and `brew pr-pull` (via `$GITHUB_SHA`) start from the PR merge commit, and a PR's merge ref is not recomputed after its base changes.
+
 ## Open risks / notes
 
 - Local 27B grading is model-bound (~7 min/submission with thinking). Consider defaulting `max_parallel` to Ollama's `OLLAMA_NUM_PARALLEL`, or suggesting a smaller/faster model in setup.
