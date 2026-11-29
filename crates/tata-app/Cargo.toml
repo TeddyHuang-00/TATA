@@ -10,6 +10,8 @@ publish = false
 
 [package.metadata.dist]
 dist = true
+# Desktop entry and icon for Linux packages built from the release archive.
+include = ["../../assets/linux/tata-gui.desktop", "../../assets/logo.svg"]
 
 [[bin]]
 name = "tata-gui"

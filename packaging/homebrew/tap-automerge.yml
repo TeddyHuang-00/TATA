@@ -1,0 +1,36 @@
+# Lives in the tap as .github/workflows/automerge.yml (copied from TATA's
+# packaging/homebrew). Release pull requests labeled `automerge` finish on their
+# own once brew test-bot passes: formula updates get `pr-pull` (publish.yml then
+# uploads the bottles and merges); cask-only updates are merged directly.
+name: automerge
+
+on:
+  workflow_run:
+    workflows: [brew test-bot]
+    types: [completed]
+
+jobs:
+  automerge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish or merge
+        env:
+          # A personal token: labels added with GITHUB_TOKEN do not start workflows.
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          pr=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --label automerge \
+            --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "No open automerge pull request for $BRANCH."
+            exit 0
+          fi
+          if gh pr diff "$pr" --repo "$REPO" --name-only | grep -q '^Formula/'; then
+            gh pr edit "$pr" --repo "$REPO" --add-label pr-pull
+          else
+            gh pr merge "$pr" --repo "$REPO" --squash --delete-branch
+          fi

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=TATA
+GenericName=Grading assistant
+Comment=Grade Canvas assignments with AI, and stay in control
+Exec=tata-gui
+Icon=tata
+Terminal=false
+Categories=Education;Office;
+Keywords=grading;canvas;rubric;teaching;
+StartupWMClass=tata

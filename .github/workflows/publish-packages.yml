@@ -1,0 +1,201 @@
+# Publishes a release beyond GitHub: the macOS .app, .deb and .rpm packages,
+# the AUR, and the Homebrew tap. Runs when the dist Release workflow finishes a
+# tag build (its own release, made with GITHUB_TOKEN, cannot trigger workflows),
+# or by hand for an existing tag.
+name: Publish packages
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v2.1.0)
+        required: true
+        type: string
+      aur:
+        description: Also publish to the AUR
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  setup:
+    # Only after a successful release from a tag (the Release workflow also
+    # runs on pull requests, as a plan).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - id: tag
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          tag="${TAG_INPUT:-$RUN_TAG}"
+          case "$tag" in v[0-9]*) ;; *) echo "::error::not a release tag: '$tag'"; exit 1 ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  macos-app:
+    needs: setup
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Build TATA.app
+        env:
+          TAG: ${{ needs.setup.outputs.tag }}
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          mkdir -p dl out
+          gh release download "$TAG" -D dl -p 'tata-app-*-apple-darwin.tar.xz'
+          packaging/macos/build-app.sh "$VERSION" \
+            dl/tata-app-aarch64-apple-darwin.tar.xz dl/tata-app-x86_64-apple-darwin.tar.xz out
+          gh release upload "$TAG" out/TATA-*.zip out/TATA-*.zip.sha256 --clobber
+
+  linux-packages:
+    needs: setup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Install nfpm
+        run: |
+          curl -sSL -o nfpm.tar.gz https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz
+          curl -sSL -o checksums.txt https://github.com/goreleaser/nfpm/releases/download/v2.49.0/checksums.txt
+          grep ' nfpm_2.49.0_Linux_x86_64.tar.gz$' checksums.txt | sed 's/nfpm_2.49.0_Linux_x86_64.tar.gz/nfpm.tar.gz/' | sha256sum -c -
+          tar -xzf nfpm.tar.gz nfpm
+      - name: Build .deb and .rpm
+        env:
+          TAG: ${{ needs.setup.outputs.tag }}
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          mkdir -p dl out
+          gh release download "$TAG" -D dl -p 'tata-*-unknown-linux-gnu.tar.xz'
+          for f in dl/*.tar.xz; do tar -xJf "$f" -C dl; done
+          for target in x86_64:amd64 aarch64:arm64; do
+            triple=${target%%:*}-unknown-linux-gnu arch=${target##*:}
+            for pkg in tata:tata-cli tata-gui:tata-app; do
+              name=${pkg%%:*} dir=dl/${pkg##*:}-$triple
+              for fmt in deb rpm; do
+                ARCH=$arch VERSION=$VERSION BIN_DIR=$dir ./nfpm package -f "packaging/nfpm-$name.yaml" -p "$fmt" -t out/
+              done
+            done
+          done
+          (cd out && for f in *; do sha256sum "$f" > "$f.sha256"; done)
+          ls -l out
+          gh release upload "$TAG" out/* --clobber
+
+  aur:
+    needs: setup
+    if: inputs.aur != false
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        package: [tata-bin, tata-gui-bin]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Fill in the PKGBUILD
+        env:
+          TAG: ${{ needs.setup.outputs.tag }}
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          mkdir -p dl aur
+          gh release download "$TAG" -D dl -p 'tata-*-unknown-linux-gnu.tar.xz.sha256'
+          sha() { cut -d' ' -f1 "dl/$1.tar.xz.sha256"; }
+          sed -e "s/@VERSION@/$VERSION/" \
+              -e "s/@SHA_CLI_X86_64@/$(sha tata-cli-x86_64-unknown-linux-gnu)/" \
+              -e "s/@SHA_CLI_AARCH64@/$(sha tata-cli-aarch64-unknown-linux-gnu)/" \
+              -e "s/@SHA_APP_X86_64@/$(sha tata-app-x86_64-unknown-linux-gnu)/" \
+              -e "s/@SHA_APP_AARCH64@/$(sha tata-app-aarch64-unknown-linux-gnu)/" \
+              "packaging/aur/${{ matrix.package }}.PKGBUILD" > aur/PKGBUILD
+          cat aur/PKGBUILD
+      - name: Publish to the AUR
+        uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        with:
+          pkgname: ${{ matrix.package }}
+          pkgbuild: aur/PKGBUILD
+          commit_username: TeddyHuang-00
+          commit_email: TeddyHuang-00@users.noreply.github.com
+          ssh_private_key: ${{ secrets.AUR_PRIVATE_KEY }}
+          commit_message: Update to ${{ needs.setup.outputs.version }}
+          ssh_keyscan_types: ed25519
+          test: true
+
+  homebrew:
+    needs: [setup, macos-app]
+    runs-on: ubuntu-latest
+    env:
+      TAP: TeddyHuang-00/homebrew-app
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - name: Check for the tap token
+        id: token
+        run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::notice::No HOMEBREW_TAP_TOKEN secret; skipping the Homebrew tap."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.ok == 'true'
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          path: tata
+      - uses: actions/checkout@v7
+        if: steps.token.outputs.ok == 'true'
+        with:
+          repository: ${{ env.TAP }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - name: Open pull requests on the tap
+        if: steps.token.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.setup.outputs.tag }}
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          source_sha=$(curl -sSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/$TAG.tar.gz" | sha256sum | cut -d' ' -f1)
+          zip_sha=$(curl -sSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/TATA-$VERSION-macos-universal.zip.sha256" | cut -d' ' -f1)
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh label create automerge --repo "$TAP" --color 0e8a16 \
+            --description "Opened by a release; pr-pull or merge once tests pass" 2>/dev/null || true
+          # The formula (bottled by brew test-bot, published by brew pr-pull) and
+          # the cask (nothing to bottle) go in separate pull requests.
+          open_pr() { # branch, file, title
+            git checkout -q main
+            git checkout -q -B "$1"
+            git add "$2"
+            git commit -q -m "$3"
+            git push -q --force origin "$1"
+            gh pr create --repo "$TAP" --head "$1" --base main --title "$3" \
+              --body "Automated update from ${GITHUB_REPOSITORY}@$TAG." --label automerge \
+              || gh pr edit "$1" --repo "$TAP" --add-label automerge
+          }
+          mkdir -p Formula Casks
+          sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA_SOURCE@/$source_sha/" \
+            ../tata/packaging/homebrew/tata.rb > Formula/tata.rb
+          open_pr "tata-$VERSION" Formula/tata.rb "tata $VERSION"
+          git checkout -q main
+          sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA_APP_ZIP@/$zip_sha/" \
+            ../tata/packaging/homebrew/tata-gui.rb > Casks/tata-gui.rb
+          open_pr "tata-gui-$VERSION" Casks/tata-gui.rb "tata-gui $VERSION"
