@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    state::{AppState, CourseNode},
+    state::{AppState, CourseNode, UpdateState},
     views::{
         assignment::AssignmentView, course::CourseView, library::LibraryView, review::ReviewView,
         setup::SetupView,
@@ -175,6 +175,7 @@ fn sidebar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
             .flex()
             .flex_col()
             .gap_1()
+            .children(s.update.clone().map(|u| update_card(state, u, cx)))
             .child(
                 ely_core::buttons::Button::new("open-library", "Library")
                     .icon(IconName::BookOpen)
@@ -286,6 +287,70 @@ pub fn short_course_name(name: &str) -> String {
     } else {
         name.to_owned()
     }
+}
+
+/// A newer release: install it (installer copies) or download it.
+fn update_card(
+    state: &Entity<AppState>,
+    update: UpdateState,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    use ely_core::buttons::{Button, ButtonVariant};
+    let theme = cx.theme();
+    let (text, action) = match update {
+        UpdateState::Available {
+            latest,
+            installable: true,
+        } => {
+            let state = state.clone();
+            (
+                format!("TATA {latest} is available."),
+                Some(
+                    Button::new("update-install", "Update")
+                        .icon(IconName::Download)
+                        .variant(ButtonVariant::Primary)
+                        .full_width()
+                        .on_click(move |_, _, cx| state.update(cx, AppState::install_update)),
+                ),
+            )
+        }
+        UpdateState::Available {
+            latest,
+            installable: false,
+        } => (
+            format!("TATA {latest} is available."),
+            Some(
+                Button::new("update-download", "Download")
+                    .icon(IconName::ExternalLink)
+                    .variant(ButtonVariant::Secondary)
+                    .full_width()
+                    .on_click(|_, _, cx| cx.open_url(tata_update::RELEASES_URL)),
+            ),
+        ),
+        UpdateState::Installing { latest } => (format!("Installing TATA {latest}…"), None),
+        UpdateState::Installed { version } => (
+            format!("TATA {version} is installed. Your workspace is unchanged."),
+            Some(
+                Button::new("update-restart", "Restart now")
+                    .icon(IconName::RefreshCw)
+                    .variant(ButtonVariant::Primary)
+                    .full_width()
+                    .on_click(|_, _, cx| cx.restart()),
+            ),
+        ),
+        UpdateState::Failed { message } => (format!("Update failed: {message}"), None),
+    };
+    div()
+        .p_2()
+        .mb_2()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .rounded(theme.radius(Radius::Md))
+        .bg(theme.colors.selection)
+        .text_size(theme.text_size(TextSize::Sm))
+        .child(text)
+        .children(action)
 }
 
 #[cfg(test)]
