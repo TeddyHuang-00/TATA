@@ -1,0 +1,16 @@
+[package]
+name = "tata-secrets"
+description = "TATA's secrets (Canvas token, model API keys) in the system keyring, with the environment as a fallback."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+keyring.workspace = true
+tata-core.workspace = true
+tata-pipeline.workspace = true
+
+[lints]
+workspace = true

@@ -12,10 +12,9 @@ use gpui_kit::{App, AppContext, Context, Entity, Global};
 use serde::{Deserialize, Serialize};
 use tata_core::workspace::{Assignment, Course, Workspace};
 use tata_pipeline::{Event, ItemStatus, Pipeline, Stage, Summary};
+use tata_secrets::KeyringSecrets;
 use tata_service::{AssignmentKey, OverrideRequest, Service};
 use tokio_util::sync::CancellationToken;
-
-use crate::secrets::KeyringSecrets;
 
 /// The tokio runtime that drives network and pipeline work.
 pub struct Runtime(pub tokio::runtime::Runtime);

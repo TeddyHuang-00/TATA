@@ -26,7 +26,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use serde::Serialize;
 use tata_core::{edit::TomlFile, store::Source, workspace::Workspace};
-use tata_pipeline::{EnvSecrets, Event, ItemStatus, Sink};
+use tata_pipeline::{Event, ItemStatus, Sink};
 use tata_service::{AssignmentKey, OverrideRequest, Service, SettingsPatch, StageName, StageState};
 use tokio_util::sync::CancellationToken;
 
@@ -55,6 +55,12 @@ enum Command {
         /// Canvas address, e.g. https://school.instructure.com
         #[arg(long)]
         canvas: Option<String>,
+    },
+    /// Store the Canvas token or a model's API key in the system keyring
+    /// (where the app keeps them too).
+    Secret {
+        #[command(subcommand)]
+        action: SecretAction,
     },
     /// Update TATA to the newest release (only the program; your workspace
     /// is not touched).
@@ -170,6 +176,23 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum SecretAction {
+    /// Save a secret; you are prompted for it (it is not echoed), or pipe it
+    /// in on standard input.
+    Set {
+        /// `canvas`, or the name of a model in the library.
+        name: String,
+    },
+    /// Remove a secret from the keyring.
+    Clear {
+        /// `canvas`, or the name of a model in the library.
+        name: String,
+    },
+    /// Show whether each secret is set (never the values).
+    Status,
+}
+
+#[derive(Subcommand)]
 enum RubricAction {
     /// Print a rubric.
     Show { name: String },
@@ -225,7 +248,63 @@ fn open(root: &std::path::Path, source: Source) -> Result<Service> {
             root.display()
         );
     }
-    Ok(Service::open(root, Arc::new(EnvSecrets), source)?)
+    // The keyring first (where the app saves them), then the environment and
+    // .env.
+    Ok(Service::open(
+        root,
+        Arc::new(tata_secrets::KeyringSecrets),
+        source,
+    )?)
+}
+
+fn secret(root: &std::path::Path, action: SecretAction, json: bool) -> Result<ExitCode> {
+    use std::io::{IsTerminal, Read};
+
+    use tata_pipeline::Secrets;
+    use tata_secrets::KeyringSecrets;
+    let ws = Workspace::open(root)?;
+    let provider = |name: &str| ws.provider(name).map_err(anyhow::Error::from);
+    match action {
+        SecretAction::Set { name } => {
+            let value = if std::io::stdin().is_terminal() {
+                rpassword::prompt_password(format!("{name}: "))?
+            } else {
+                let mut value = String::new();
+                std::io::stdin().read_to_string(&mut value)?;
+                value
+            };
+            let value = value.trim();
+            anyhow::ensure!(!value.is_empty(), "nothing to save");
+            if name == "canvas" {
+                KeyringSecrets::set_canvas_token(value)?;
+            } else {
+                KeyringSecrets::set_provider_key(&provider(&name)?, value)?;
+            }
+            eprintln!("Saved {name} in the system keyring.");
+        }
+        SecretAction::Clear { name } => {
+            if name == "canvas" {
+                KeyringSecrets::set_canvas_token("")?;
+            } else {
+                KeyringSecrets::set_provider_key(&provider(&name)?, "")?;
+            }
+            eprintln!("Removed {name} from the system keyring.");
+        }
+        SecretAction::Status => {
+            let mut status = vec![("canvas".to_owned(), KeyringSecrets.canvas_token().is_some())];
+            for name in ws.library_names(tata_core::workspace::LibraryKind::Provider)? {
+                let set = provider(&name).is_ok_and(|p| KeyringSecrets.provider_key(&p).is_some());
+                status.push((name, set));
+            }
+            let map: std::collections::BTreeMap<_, _> = status.iter().cloned().collect();
+            emit(json, &map, |_| {
+                for (name, set) in &status {
+                    println!("{name:20} {}", if *set { "set" } else { "not set" });
+                }
+            })?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn update(check_only: bool, json: bool) -> Result<ExitCode> {
@@ -469,6 +548,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             })?;
         }
         Command::Update { check } => return update(check, json).await,
+        Command::Secret { action } => return secret(&root, action, json),
         Command::Migrate { v1, dry_run } => {
             return migrate(&v1, &root, dry_run, json).await;
         }
