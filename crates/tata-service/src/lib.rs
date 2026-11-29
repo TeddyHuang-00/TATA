@@ -35,6 +35,8 @@ pub enum ServiceError {
     Canvas(#[from] tata_canvas::CanvasError),
     #[error(transparent)]
     Edit(#[from] tata_core::edit::EditError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
@@ -681,12 +683,70 @@ impl Service {
                 text: pct(p.text),
             })
             .collect();
+        let template = self
+            .workspace()
+            .settings(&assignment)?
+            .plagiarism
+            .template_file
+            .map(|rel| {
+                Path::new(&rel)
+                    .file_name()
+                    .map_or_else(|| rel.clone(), |n| n.to_string_lossy().into_owned())
+            });
         Ok(SimilarityReport {
             key,
             computed_at,
             threshold,
+            template,
             pairs,
         })
+    }
+
+    /// Sets the starter template whose contents never count as copying (any
+    /// file TATA can convert: a notebook, a script, a Word or PDF handout…),
+    /// or with `None` removes it. The file is checked by converting it, then
+    /// copied into the assignment's `template/` folder. Stored results are
+    /// recomputed so they reflect the change.
+    pub fn set_similarity_template(
+        &self,
+        key: AssignmentKey,
+        source: Option<&Path>,
+    ) -> Result<SimilarityReport> {
+        const DIR: &str = "template";
+        let assignment = self.assignment(key)?;
+        let folder = assignment.dir.join(DIR);
+        let mut file = TomlFile::open(assignment.config_path())?;
+        if let Some(source) = source {
+            let name = source
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .ok_or_else(|| ServiceError::Invalid("the template needs a file name".into()))?;
+            let converted = tata_convert::convert_file(source, tata_convert::Options::default())
+                .map_err(|e| ServiceError::Invalid(format!("{name}: {e}")))?;
+            if converted.markdown.trim().is_empty() {
+                return Err(ServiceError::Invalid(format!(
+                    "{name} has no text TATA can compare"
+                )));
+            }
+            // One template at a time: replace the previous copy.
+            if folder.exists() {
+                std::fs::remove_dir_all(&folder)?;
+            }
+            std::fs::create_dir_all(&folder)?;
+            std::fs::copy(source, folder.join(&name))?;
+            file.set("plagiarism", "template_file", format!("{DIR}/{name}"))?;
+        } else {
+            file.remove("plagiarism", "template_file");
+            if folder.exists() {
+                std::fs::remove_dir_all(&folder)?;
+            }
+        }
+        file.save()?;
+        let (computed, _) = self.pipeline.store.similarity(assignment.id, 1.0)?;
+        if computed.is_some() {
+            return self.check_similarity(key);
+        }
+        self.similarity(key, None)
     }
 
     /// Stored similarity of every checked assignment in a course, with the
