@@ -537,7 +537,7 @@ fn grading_setup(state: &Entity<AppState>, assignment: &Assignment, cx: &App) ->
                 });
                 state.update(cx, |s, cx| {
                     if let Err(e) = saved {
-                        s.error = Some(e.to_string());
+                        s.fail(&e.to_string(), cx);
                     }
                     s.revision += 1;
                     cx.notify();

@@ -5,8 +5,8 @@ use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
     feedback::EmptyState,
-    primitives::IconName,
-    theme::{ActiveTheme, ControlSize, Radius, TextSize},
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
     typography::Caption,
 };
 use gpui_kit::{
@@ -126,6 +126,7 @@ fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) ->
                 ),
             }))),
     );
+    column = column.child(template_card(state, report, cx));
     if report.computed_at.is_some() && report.pairs.is_empty() {
         column = column.child(
             EmptyState::new("no-pairs", IconName::CircleCheck, "No notable overlap")
@@ -180,6 +181,82 @@ fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) ->
         column = column.child(list);
     }
     column
+}
+
+/// The starter template: what it is, and choose / replace / remove.
+fn template_card(
+    state: &Entity<AppState>,
+    report: &SimilarityReport,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let choose = {
+        let state = state.clone();
+        Button::new(
+            "template-choose",
+            if report.template.is_some() {
+                "Replace…"
+            } else {
+                "Choose file…"
+            },
+        )
+        .icon(IconName::FolderOpen)
+        .size(ControlSize::Sm)
+        .variant(ButtonVariant::Secondary)
+        .on_click(move |_, _, cx| state.update(cx, |_, cx| AppState::pick_template(cx)))
+    };
+    let remove = report.template.as_ref().map(|_| {
+        let state = state.clone();
+        Button::new("template-remove", "Remove")
+            .icon(IconName::Trash2)
+            .size(ControlSize::Sm)
+            .variant(ButtonVariant::Ghost)
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.set_template(None, cx)))
+    });
+    let (title, body) = match &report.template {
+        Some(name) => (
+            format!("Starter template: {name}"),
+            "Its text never counts as copying. Results update when it changes.",
+        ),
+        None => (
+            "No starter template".to_owned(),
+            "Give the notebook, script, or worksheet students started from (any format TATA \
+             converts: .ipynb, .py, .docx, .pdf, …) so its text does not count as copying.",
+        ),
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .p_3()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border)
+        .child(
+            Icon::new(if report.template.is_some() {
+                IconName::FileCode
+            } else {
+                IconName::File
+            })
+            .size(IconSize::Md)
+            .color(theme.colors.fg_subtle),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(gpui_kit::px(240.))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(theme.text_size(TextSize::Sm))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .child(Caption::new(body)),
+        )
+        .child(div().flex().gap_1().child(choose).children(remove))
 }
 
 fn report_threshold(state: &Entity<AppState>, cx: &App) -> f64 {
