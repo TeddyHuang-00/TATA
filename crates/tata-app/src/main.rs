@@ -49,10 +49,20 @@ fn main() {
                 arg.split('/').filter_map(|p| p.parse().ok()).collect()
             });
             if let [course, assignment, ref rest @ ..] = target[..] {
-                let student = rest.first().copied();
                 state.update(cx, |s, cx| {
                     s.select(course, assignment, cx);
-                    s.review(student, cx);
+                    // `<course>/<assignment>/similarity[/<a>/<b>]` opens the similarity tab.
+                    if std::env::args()
+                        .nth(1)
+                        .is_some_and(|a| a.contains("/similarity"))
+                    {
+                        s.set_tab(state::AssignmentTab::Similarity, cx);
+                        if let [a, b] = rest[..] {
+                            s.compare(Some((a, b)), cx);
+                        }
+                    } else {
+                        s.review(rest.first().copied(), cx);
+                    }
                 });
             }
             let options = WindowOptions {

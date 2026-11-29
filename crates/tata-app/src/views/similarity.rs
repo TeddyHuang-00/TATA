@@ -1,0 +1,270 @@
+//! The similarity tab: ranked pairs of overlapping submissions, and a
+//! side-by-side view with the shared passages highlighted.
+
+use ely_core::{
+    buttons::{Button, ButtonVariant},
+    data_display::{Badge, Tone},
+    feedback::EmptyState,
+    primitives::IconName,
+    theme::{ActiveTheme, ControlSize, Radius, TextSize},
+    typography::Caption,
+};
+use gpui_kit::{
+    App, Context, Entity, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText, Window,
+    div, prelude::FluentBuilder,
+};
+use tata_service::{AssignmentKey, CompareSide, PairComparison, SimilarityReport};
+
+use crate::state::AppState;
+
+/// Pairs below this are not worth a TA's time.
+const LIST_FLOOR: f64 = 25.0;
+
+pub struct SimilarityView {
+    state: Entity<AppState>,
+    /// What was loaded, and for which state.
+    loaded: Option<(LoadKey, Loaded)>,
+}
+
+/// (assignment, pair being compared, state revision).
+type LoadKey = (u64, Option<(u64, u64)>, u64);
+
+enum Loaded {
+    Report(SimilarityReport),
+    Pair(Box<PairComparison>),
+    Error(String),
+}
+
+impl SimilarityView {
+    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        Self {
+            state,
+            loaded: None,
+        }
+    }
+
+    fn ensure_loaded(&mut self, cx: &App) {
+        let s = self.state.read(cx);
+        let (Some(service), Some((course_id, assignment_id))) = (&s.service, s.selected) else {
+            self.loaded = None;
+            return;
+        };
+        let key = (assignment_id, s.comparing, s.revision);
+        if self.loaded.as_ref().is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        let target = AssignmentKey {
+            course_id,
+            assignment_id,
+        };
+        let loaded = match s.comparing {
+            Some((a, b)) => service
+                .compare_pair(target, a, b)
+                .map(|c| Loaded::Pair(Box::new(c))),
+            None => service
+                .similarity(target, Some(LIST_FLOOR))
+                .map(Loaded::Report),
+        }
+        .unwrap_or_else(|e| Loaded::Error(e.to_string()));
+        self.loaded = Some((key, loaded));
+    }
+}
+
+impl Render for SimilarityView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_loaded(cx);
+        match self.loaded.as_ref().map(|(_, l)| l) {
+            Some(Loaded::Report(report)) => report_view(&self.state, report, cx).into_any_element(),
+            Some(Loaded::Pair(pair)) => pair_view(&self.state, pair, cx).into_any_element(),
+            Some(Loaded::Error(e)) => Caption::new(e.clone()).into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+}
+
+fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let check = {
+        let state = state.clone();
+        Button::new(
+            "check-similarity",
+            if report.computed_at.is_some() {
+                "Check again"
+            } else {
+                "Check similarity"
+            },
+        )
+        .icon(IconName::Search)
+        .variant(if report.computed_at.is_some() {
+            ButtonVariant::Secondary
+        } else {
+            ButtonVariant::Primary
+        })
+        .on_click(move |_, _, cx| state.update(cx, AppState::check_similarity))
+    };
+    let threshold = report_threshold(state, cx);
+    let flagged = report.pairs.iter().filter(|p| p.score >= threshold).count();
+    let mut column = div().flex().flex_col().gap_4().child(
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(check)
+            .child(Caption::new(match report.computed_at {
+                None => "Compares every pair of converted submissions for shared code and prose. \
+                         The assignment's instructions and starter code never count."
+                    .to_owned(),
+                Some(_) => format!(
+                    "{flagged} pair(s) at or above {threshold:.0} %, {} more above {LIST_FLOOR:.0} %.",
+                    report.pairs.len() - flagged
+                ),
+            })),
+    );
+    if report.computed_at.is_some() && report.pairs.is_empty() {
+        column = column.child(
+            EmptyState::new("no-pairs", IconName::CircleCheck, "No notable overlap")
+                .body("No two submissions share more than a quarter of their content."),
+        );
+    }
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border);
+    for pair in &report.pairs {
+        let (a, b) = (pair.student_a, pair.student_b);
+        let open = state.clone();
+        let tone = if pair.score >= threshold {
+            Tone::Danger
+        } else if pair.score >= 50.0 {
+            Tone::Warning
+        } else {
+            Tone::Neutral
+        };
+        let channels = [("code", pair.code), ("prose", pair.text)]
+            .iter()
+            .filter_map(|(name, v)| v.map(|(x, y)| format!("{name} {x:.0}/{y:.0} %")))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        list = list.child(
+            div()
+                .id(SharedString::from(format!("pair-{a}-{b}")))
+                .flex()
+                .items_center()
+                .gap_4()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.colors.border)
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.colors.hover))
+                .on_click(move |_, _, cx| open.update(cx, |s, cx| s.compare(Some((a, b)), cx)))
+                .child(Badge::new(format!("{:.0} %", pair.score)).tone(tone))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(theme.text_size(TextSize::Sm))
+                        .child(format!("{}  ↔  {}", pair.name_a, pair.name_b)),
+                )
+                .child(Caption::new(channels)),
+        );
+    }
+    if !report.pairs.is_empty() {
+        column = column.child(list);
+    }
+    column
+}
+
+fn report_threshold(state: &Entity<AppState>, cx: &App) -> f64 {
+    let s = state.read(cx);
+    s.pipeline
+        .as_ref()
+        .zip(s.selected_assignment())
+        .and_then(|(p, a)| p.workspace.settings(a).ok())
+        .map_or(80.0, |settings| {
+            settings.plagiarism.display_threshold * 100.0
+        })
+}
+
+fn pair_view(state: &Entity<AppState>, pair: &PairComparison, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let back = {
+        let state = state.clone();
+        Button::new("compare-back", "All pairs")
+            .icon(IconName::ArrowLeft)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.compare(None, cx)))
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(back)
+                .child(Badge::new(format!("{:.0} % similar", pair.score)).tone(Tone::Warning))
+                .child(Caption::new(
+                    "Highlighted passages appear in both submissions.",
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_4()
+                .child(side(&pair.a, "left", cx))
+                .child(side(&pair.b, "right", cx)),
+        )
+        .text_size(theme.text_size(TextSize::Sm))
+}
+
+fn side(side: &CompareSide, id: &'static str, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let highlight = HighlightStyle {
+        background_color: Some(theme.colors.warning_subtle),
+        color: Some(theme.colors.fg),
+        ..HighlightStyle::default()
+    };
+    // Highlight ranges must fall on char boundaries.
+    let text = &side.markdown;
+    let ranges: Vec<_> = side
+        .matches
+        .iter()
+        .filter(|(s, e)| text.is_char_boundary(*s) && text.is_char_boundary(*e) && s < e)
+        .map(|(s, e)| (*s..*e, highlight))
+        .collect();
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(side.name.clone()),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("compare-{id}")))
+                .h(gpui_kit::px(620.))
+                .overflow_y_scroll()
+                .p_3()
+                .rounded(theme.radius(Radius::Md))
+                .border_1()
+                .border_color(theme.colors.border)
+                .bg(theme.colors.surface)
+                .font_family("JetBrains Mono")
+                .text_size(theme.text_size(TextSize::Xs))
+                .child(StyledText::new(text.clone()).with_highlights(ranges)),
+        )
+        .when(side.matches.is_empty(), |d| {
+            d.child(Caption::new("Nothing shared."))
+        })
+}

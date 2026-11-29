@@ -4,3 +4,4 @@ pub mod assignment;
 pub mod review;
 pub mod setup;
 pub mod shell;
+pub mod similarity;
