@@ -302,3 +302,59 @@ async fn unknown_things_have_helpful_errors() {
     assert!("271218/3051819".parse::<AssignmentKey>().is_ok());
     assert!("271218".parse::<AssignmentKey>().is_err());
 }
+
+#[tokio::test]
+async fn similarity_flags_copied_work_but_not_the_instructions() {
+    let (dir, _server, service) = fixture().await;
+    let assignment = dir.path().join("courses/1/2");
+    let prompt =
+        "Explain in your own words why accuracy alone is not a sufficient measure of a model.";
+    std::fs::write(
+        assignment.join("description.html"),
+        format!("<p>{prompt}</p>"),
+    )
+    .unwrap();
+    let copied = "Accuracy hides which errors the model makes; a classifier that misses every rare \
+                  but dangerous case can still score ninety nine percent on imbalanced data.";
+    let processed = assignment.join("processed");
+    std::fs::create_dir_all(&processed).unwrap();
+    std::fs::write(processed.join("10.md"), format!("{prompt}\n\n{copied}")).unwrap();
+    std::fs::write(
+        processed.join("11.md"),
+        format!("{prompt}\n\nMy answer: {copied}"),
+    )
+    .unwrap();
+    std::fs::write(
+        processed.join("12.md"),
+        format!("{prompt}\n\nPrecision and recall tell you more than a single number, especially when one class dominates the dataset entirely."),
+    )
+    .unwrap();
+
+    assert_eq!(service.similarity(KEY, None).unwrap().computed_at, None);
+    let report = service.check_similarity(KEY).unwrap();
+    assert!(report.computed_at.is_some());
+    assert_eq!(report.threshold, 80.0);
+    assert_eq!(report.pairs.len(), 1, "{:?}", report.pairs);
+    let pair = &report.pairs[0];
+    assert_eq!((pair.student_a, pair.name_a.as_str()), (10, "Ada Lovelace"));
+    assert!(pair.score > 80.0, "{pair:?}");
+    // Everyone repeating the prompt is not evidence of copying.
+    let all = service.similarity(KEY, Some(0.0)).unwrap();
+    assert!(
+        all.pairs
+            .iter()
+            .all(|p| p.student_b != 12 || p.score < 30.0),
+        "{:?}",
+        all.pairs
+    );
+
+    let cmp = service.compare_pair(KEY, 10, 11).unwrap();
+    assert_eq!(cmp.a.matches.len(), 1);
+    let (start, end) = cmp.a.matches[0];
+    let marked = &cmp.a.markdown[start..end];
+    assert!(marked.contains("rare but dangerous"), "{marked}");
+    assert!(
+        !marked.contains("own words"),
+        "the prompt is not highlighted"
+    );
+}

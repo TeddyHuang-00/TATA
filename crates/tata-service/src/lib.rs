@@ -566,6 +566,162 @@ impl Service {
         self.rubric(name)
     }
 
+    // ----- similarity -----
+
+    fn similarity_inputs(
+        &self,
+        assignment: &Assignment,
+    ) -> Result<(tata_plagiarism::Boilerplate, Vec<(u64, String)>)> {
+        let settings = self.workspace().settings(assignment)?;
+        let mut boiler_sources = Vec::new();
+        let description = assignment.dir.join(tata_canvas::fetch::DESCRIPTION_FILE);
+        if let Ok(html) = std::fs::read_to_string(&description) {
+            boiler_sources.push(tata_convert::html::to_markdown(&html));
+        }
+        if let Some(rel) = &settings.plagiarism.template_file {
+            let converted = tata_convert::convert_file(
+                &assignment.dir.join(rel),
+                tata_convert::Options::default(),
+            )
+            .map_err(|e| ServiceError::Invalid(format!("starter code {rel}: {e}")))?;
+            boiler_sources.push(converted.markdown);
+        }
+        let boilerplate =
+            tata_plagiarism::Boilerplate::from_markdown(boiler_sources.iter().map(String::as_str));
+        let mut docs = Vec::new();
+        for entry in std::fs::read_dir(assignment.processed_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = entry.path();
+            let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|_| path.extension().is_some_and(|e| e == "md"))
+            else {
+                continue;
+            };
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                docs.push((id, text));
+            }
+        }
+        docs.sort_by_key(|(id, _)| *id);
+        Ok((boilerplate, docs))
+    }
+
+    /// Compares every pair of converted submissions, stores the results, and
+    /// returns the pairs above the assignment's threshold.
+    pub fn check_similarity(&self, key: AssignmentKey) -> Result<SimilarityReport> {
+        let assignment = self.assignment(key)?;
+        let (boilerplate, sources) = self.similarity_inputs(&assignment)?;
+        if sources.len() < 2 {
+            return Err(ServiceError::Invalid(
+                "fewer than two converted submissions; run fetch and convert first".into(),
+            ));
+        }
+        let docs: Vec<(u64, tata_plagiarism::Document)> = sources
+            .iter()
+            .map(|(id, text)| (*id, tata_plagiarism::Document::new(text, &boilerplate)))
+            .collect();
+        let pairs: Vec<tata_core::store::SimilarityPair> = tata_plagiarism::compare_all(&docs)
+            .into_iter()
+            // Keep the interesting part; near-zero pairs are noise.
+            .filter(|p| p.score() >= 0.05)
+            .map(|p| tata_core::store::SimilarityPair {
+                student_a: p.a,
+                student_b: p.b,
+                score: p.score(),
+                code: p.code.map(|c| (c.a, c.b)),
+                text: p.text.map(|t| (t.a, t.b)),
+            })
+            .collect();
+        self.pipeline
+            .store
+            .save_similarity(assignment.id, docs.len(), &pairs)?;
+        self.similarity(key, None)
+    }
+
+    /// Stored similarity results at or above `min_percent` (default: the
+    /// assignment's display threshold).
+    pub fn similarity(
+        &self,
+        key: AssignmentKey,
+        min_percent: Option<f64>,
+    ) -> Result<SimilarityReport> {
+        let assignment = self.assignment(key)?;
+        let threshold = match min_percent {
+            Some(p) => p,
+            None => {
+                self.workspace()
+                    .settings(&assignment)?
+                    .plagiarism
+                    .display_threshold
+                    * 100.0
+            }
+        };
+        let (computed_at, stored) = self
+            .pipeline
+            .store
+            .similarity(assignment.id, threshold / 100.0)?;
+        let pct = |p: Option<(f64, f64)>| p.map(|(a, b)| (a * 100.0, b * 100.0));
+        let pairs = stored
+            .into_iter()
+            .map(|p| SimilarPair {
+                name_a: self.student_name(assignment.course_id, p.student_a),
+                name_b: self.student_name(assignment.course_id, p.student_b),
+                student_a: p.student_a,
+                student_b: p.student_b,
+                score: p.score * 100.0,
+                code: pct(p.code),
+                text: pct(p.text),
+            })
+            .collect();
+        Ok(SimilarityReport {
+            key,
+            computed_at,
+            threshold,
+            pairs,
+        })
+    }
+
+    /// Two submissions side by side with their shared passages marked.
+    pub fn compare_pair(
+        &self,
+        key: AssignmentKey,
+        student_a: u64,
+        student_b: u64,
+    ) -> Result<PairComparison> {
+        let assignment = self.assignment(key)?;
+        let (boilerplate, sources) = self.similarity_inputs(&assignment)?;
+        let find = |id: u64| {
+            sources
+                .iter()
+                .find(|(s, _)| *s == id)
+                .map(|(_, t)| t.clone())
+                .ok_or_else(|| {
+                    ServiceError::NotFound(format!("student {id} has no converted submission"))
+                })
+        };
+        let (text_a, text_b) = (find(student_a)?, find(student_b)?);
+        let doc_a = tata_plagiarism::Document::new(&text_a, &boilerplate);
+        let doc_b = tata_plagiarism::Document::new(&text_b, &boilerplate);
+        let score = tata_plagiarism::compare(student_a, &doc_a, student_b, &doc_b).score() * 100.0;
+        let (spans_a, spans_b) = tata_plagiarism::matched_spans(&doc_a, &doc_b);
+        let side = |id, markdown, spans: Vec<std::ops::Range<usize>>| CompareSide {
+            student_id: id,
+            name: self.student_name(assignment.course_id, id),
+            markdown,
+            matches: spans.into_iter().map(|r| (r.start, r.end)).collect(),
+        };
+        Ok(PairComparison {
+            score,
+            a: side(student_a, text_a, spans_a),
+            b: side(student_b, text_b, spans_b),
+        })
+    }
+
     // ----- running stages -----
 
     /// Runs stages and waits, reporting progress to `sink`.
