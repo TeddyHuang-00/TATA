@@ -8,10 +8,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use toml_edit::{DocumentMut, Item, Table, Value};
-
 /// A TOML array value, for list settings such as prompts.
 pub use toml_edit::Array;
+use toml_edit::{DocumentMut, Item, Table, Value};
 
 /// An open TOML file being edited. Call [`TomlFile::save`] to write it back.
 #[derive(Debug, Clone)]

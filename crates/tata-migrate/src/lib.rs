@@ -1,8 +1,8 @@
 //! Moves a TATA v1 data folder into a v2 workspace.
 //!
 //! What moves:
-//! - the library: `rubrics/*.toml`, `prompt/*.md`, `providers/*.toml`
-//!   (plus any other rubric or prompt an assignment points at);
+//! - the library: `rubrics/*.toml`, `prompt/*.md`, `providers/*.toml` (plus any
+//!   other rubric or prompt an assignment points at);
 //! - the Canvas address from v1's `.env` (never the token);
 //! - every course and assignment: names, grading settings, instructions,
 //!   submissions, the roster names from `alias.toml`, and the grades.
@@ -469,7 +469,8 @@ impl Migrator {
         Ok(AssignmentReport { id, name, outcome })
     }
 
-    /// v1 `[grading]`, `[processing]`, `[scoring]`, `[plagiarism]` as v2 settings.
+    /// v1 `[grading]`, `[processing]`, `[scoring]`, `[plagiarism]` as v2
+    /// settings.
     fn settings(&mut self, config: &toml::Table, dir: &Path) -> Result<Vec<Setting>> {
         let mut out = Vec::new();
         let v1 = self.v1.clone();
@@ -609,7 +610,8 @@ impl Migrator {
         }
         let adopted = match pipeline.adopt_grades(assignment, usable.iter().cloned()) {
             Ok(a) => a,
-            // Not ready to grade (e.g. no rubric chosen): nothing to adopt against.
+            // Not ready to grade (e.g. no rubric chosen): nothing to adopt
+            // against.
             Err(e) => {
                 let reason = e.to_string();
                 regrade.extend(usable.iter().map(|(s, _)| (*s, reason.clone())));
@@ -647,7 +649,8 @@ impl Migrator {
             .filter(|(id, _)| !known.contains(id))
             .map(|(&student_id, files)| tata_core::store::Submission {
                 student_id,
-                // When v1 downloaded it; the next fetch puts Canvas's time here.
+                // When v1 downloaded it; the next fetch puts Canvas's time
+                // here.
                 submitted_at: files
                     .iter()
                     .filter_map(|(src, _)| std::fs::metadata(src).ok()?.modified().ok())

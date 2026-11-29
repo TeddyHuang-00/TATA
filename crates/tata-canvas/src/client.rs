@@ -61,7 +61,8 @@ impl std::fmt::Debug for CanvasClient {
 
 impl CanvasClient {
     /// `base_url` is the site address (`https://school.instructure.com`);
-    /// a trailing path such as `/courses/123` copied from the browser is ignored.
+    /// a trailing path such as `/courses/123` copied from the browser is
+    /// ignored.
     pub fn new(base_url: &str, token: &str) -> Result<Self, CanvasError> {
         let trimmed = base_url.trim();
         let with_scheme = if trimmed.contains("://") {
@@ -262,7 +263,8 @@ impl CanvasClient {
         }
     }
 
-    // ----- writes (used only by publishing, which dry-runs unless confirmed) -----
+    // ----- writes (used only by publishing, which dry-runs unless confirmed)
+    // -----
 
     /// Creates a rubric attached to an assignment for grading. `form` holds
     /// Canvas's indexed form fields (`rubric[criteria][0][points]`, …).

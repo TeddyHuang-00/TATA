@@ -8,10 +8,10 @@
 //!   distribution. A pair's z-scores over the assignments both handed in are
 //!   combined with Stouffer's method (Σz / √n) and flagged when the one-sided
 //!   p-value is below `pairwise_alpha`.
-//! - **Students.** Each student's best match per assignment is scored against
-//!   a Gumbel distribution fitted to all students' best matches (the
-//!   distribution of maxima), converted to a z-score, and combined the same
-//!   way, flagged below `individual_alpha`.
+//! - **Students.** Each student's best match per assignment is scored against a
+//!   Gumbel distribution fitted to all students' best matches (the distribution
+//!   of maxima), converted to a z-score, and combined the same way, flagged
+//!   below `individual_alpha`.
 //!
 //! Unlike the Python version, flags use the Benjamini–Hochberg procedure: with
 //! ~1,500 pairs per course, a plain α = 0.01 flags ~15 pairs by chance alone.
@@ -235,7 +235,8 @@ fn students(inputs: &[AssignmentPairs], cfg: &Config) -> Vec<StudentAggregate> {
         if best.is_empty() {
             continue;
         }
-        // Python fits percentages; z-scores are scale-free, so 0–1 gives the same.
+        // Python fits percentages; z-scores are scale-free, so 0–1 gives the
+        // same.
         let maxima: Vec<f64> = best.values().copied().collect();
         let (location, scale) = fit_gumbel(&maxima);
         for (&student, &top) in &best {
@@ -308,7 +309,8 @@ mod tests {
                 let mut pairs = Vec::new();
                 for a in 1..=6u64 {
                     for b in a + 1..=6 {
-                        // Ordinary overlap varies a little per pair and assignment.
+                        // Ordinary overlap varies a little per pair and
+                        // assignment.
                         #[allow(clippy::cast_precision_loss)]
                         let noise = 0.05 + 0.03 * ((a * 7 + b * 3 + n * 5) % 5) as f64;
                         let s = if (a, b) == (1, 2) { 0.7 } else { noise };

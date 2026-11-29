@@ -329,9 +329,11 @@ pub struct SimilarPair {
     pub name_b: String,
     /// Headline similarity in percent (0–100).
     pub score: f64,
-    /// Percent of each side's code found in the other, when there was enough code.
+    /// Percent of each side's code found in the other, when there was enough
+    /// code.
     pub code: Option<(f64, f64)>,
-    /// Percent of each side's prose found in the other, when there was enough prose.
+    /// Percent of each side's prose found in the other, when there was enough
+    /// prose.
     pub text: Option<(f64, f64)>,
 }
 
@@ -408,7 +410,8 @@ pub struct CourseSimilarity {
     pub course_id: u64,
     /// Assignments with similarity results (unchecked ones are skipped).
     pub assignments: Vec<AssignmentInfo>,
-    /// Flagged pairs, then the most suspicious others (at most 20 in total unflagged).
+    /// Flagged pairs, then the most suspicious others (at most 20 in total
+    /// unflagged).
     pub pairs: Vec<RepeatPair>,
     pub students: Vec<RepeatStudent>,
 }
@@ -441,7 +444,8 @@ pub struct PublishOutcome {
     pub created_rubric: bool,
     pub posted: usize,
     pub marked_missing: usize,
-    /// Rows that differ when Canvas is re-read afterwards; empty means verified.
+    /// Rows that differ when Canvas is re-read afterwards; empty means
+    /// verified.
     pub mismatches: Vec<String>,
 }
 

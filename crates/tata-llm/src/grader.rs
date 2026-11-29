@@ -159,7 +159,8 @@ impl Grader {
             let reply = self.complete(&transcript).await;
             let reply = match reply {
                 Err(GradeError::TooLong) if !images.is_empty() => {
-                    // Shed half the images and try again; the text is what matters most.
+                    // Shed half the images and try again; the text is what
+                    // matters most.
                     let keep = images.len() / 2;
                     dropped += images.len() - keep;
                     images.truncate(keep);
@@ -350,7 +351,8 @@ impl Grader {
             .unwrap_or_default()
             .to_owned();
 
-        // Tool call first; some local models ignore tool_choice and answer in text.
+        // Tool call first; some local models ignore tool_choice and answer in
+        // text.
         let from_tool = (self.provider.mode == StructuredMode::ToolCall)
             .then(|| struct_llm::extract_tool_calls(body, struct_llm::Provider::OpenAI).ok())
             .flatten()

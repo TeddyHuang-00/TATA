@@ -143,7 +143,8 @@ pub fn convert_file(path: &Path, options: Options) -> Result<Converted, ConvertE
             let bytes = read(path)?;
             match notebook::convert(&bytes, &stem) {
                 Ok(converted) => converted,
-                // Students sometimes rename a script to .ipynb; grade it as code.
+                // Students sometimes rename a script to .ipynb; grade it as
+                // code.
                 Err(_) if !text_of(&bytes).trim_start().starts_with('{') => Converted {
                     markdown: fenced("python", &text_of(&bytes)),
                     images: Vec::new(),
@@ -266,7 +267,8 @@ pub fn convert_submission(dir: &Path, options: Options) -> Result<Converted, Con
 /// Shifts figure numbers `1..=count` in `markdown` by `offset`.
 fn renumber_figures(markdown: &str, count: usize, offset: usize) -> String {
     let mut text = markdown.to_owned();
-    // Highest first so "figure 1" does not clobber the freshly written "figure 11".
+    // Highest first so "figure 1" does not clobber the freshly written "figure
+    // 11".
     for n in (1..=count).rev() {
         text = text.replace(
             &notebook::figure_marker(n),

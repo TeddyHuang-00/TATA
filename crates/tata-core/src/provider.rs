@@ -24,9 +24,11 @@ pub enum StructuredMode {
     #[default]
     #[serde(alias = "tools_strict", alias = "tools")]
     ToolCall,
-    /// `response_format: json_schema` (strict). Best when the server supports it.
+    /// `response_format: json_schema` (strict). Best when the server supports
+    /// it.
     JsonSchema,
-    /// `response_format: json_object` with the schema spelled out in the prompt.
+    /// `response_format: json_object` with the schema spelled out in the
+    /// prompt.
     #[serde(alias = "json_mode", alias = "markdown_json_mode")]
     Json,
 }
@@ -55,8 +57,8 @@ pub struct Provider {
     pub model: String,
     #[serde(default)]
     pub mode: StructuredMode,
-    /// Literal key, a `${VAR}` placeholder, or absent for keyless local servers.
-    /// The desktop app stores keys in the OS keyring instead.
+    /// Literal key, a `${VAR}` placeholder, or absent for keyless local
+    /// servers. The desktop app stores keys in the OS keyring instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,7 +115,8 @@ impl Provider {
             .map(|key| resolve_placeholders(key, env))
     }
 
-    /// Whether this looks like a local, keyless server (Ollama, LM Studio, llama.cpp).
+    /// Whether this looks like a local, keyless server (Ollama, LM Studio,
+    /// llama.cpp).
     pub fn is_local(&self) -> bool {
         let host = self
             .base_url

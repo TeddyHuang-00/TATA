@@ -912,7 +912,8 @@ impl Service {
 
     // ----- publishing -----
 
-    /// Every graded student's ratings and feedback in effect (TA edits applied).
+    /// Every graded student's ratings and feedback in effect (TA edits
+    /// applied).
     fn effective_grades(
         &self,
         assignment: &Assignment,
@@ -953,7 +954,8 @@ impl Service {
             ServiceError::Invalid("no rubric is chosen for this assignment".into())
         })?;
         let rubric = self.workspace().rubric(&rubric_name)?;
-        // Coding assignments (graded with the lab prompt) get Correct/Partial/Incorrect.
+        // Coding assignments (graded with the lab prompt) get
+        // Correct/Partial/Incorrect.
         let coding = settings.grading.prompts.iter().any(|p| p == "lab");
         let store = &self.pipeline.store;
         let grades = self.effective_grades(&assignment, &rubric)?;
