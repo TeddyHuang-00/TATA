@@ -17,8 +17,8 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use tata_service::{
     AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse, GradeView,
-    GradingSetup, JobStatus, OverrideRequest, RubricView, Service, SettingsPatch, StageName,
-    SubmissionView, WorkspaceStatus,
+    GradingSetup, JobStatus, OverrideRequest, PairComparison, RubricView, Service, SettingsPatch,
+    SimilarityReport, StageName, SubmissionView, WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
@@ -26,7 +26,8 @@ const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an 
 Typical flow: workspace_status → (list_canvas_courses / list_canvas_assignments → import_assignment) \
 → get_grading_setup / set_grading_setup (rubric and provider must be chosen) → run_stages \
 (returns a job; poll job_status until it is no longer running) → assignment_status → get_grade / \
-get_submission → set_override to correct a criterion.
+get_submission → set_override to correct a criterion. For academic integrity: check_similarity \
+→ compare_pair to see the shared passages.
 
 Stages: fetch (download from Canvas), convert (to Markdown), grade (LLM), score (apply rubric + \
 overrides). Stages skip students whose inputs are unchanged, so rerunning is cheap and resumes \
@@ -123,6 +124,26 @@ struct RubricText {
 struct SaveRubricParams {
     name: String,
     toml: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SimilarityParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// Lowest similarity to list, in percent; default is the assignment's threshold.
+    min_percent: Option<f64>,
+}
+
+#[allow(
+    clippy::struct_field_names,
+    reason = "field names are the tool's public contract"
+)]
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PairParams {
+    course_id: u64,
+    assignment_id: u64,
+    student_a: u64,
+    student_b: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -339,6 +360,47 @@ impl TataMcp {
     )]
     async fn cancel_job(&self, Parameters(p): Parameters<JobParams>) -> ToolResult<JobStatus> {
         ok(self.service.cancel_job(p.job_id))
+    }
+
+    #[tool(
+        description = "Compare every pair of converted submissions for copied code or prose (instructions and starter code excluded), store the results, and return pairs above the assignment's threshold.",
+        annotations(destructive_hint = false, idempotent_hint = true)
+    )]
+    async fn check_similarity(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<SimilarityReport> {
+        ok(self.service.check_similarity(t.key()))
+    }
+
+    #[tool(
+        description = "Stored similarity results for an assignment, at or above min_percent.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_similar_pairs(
+        &self,
+        Parameters(p): Parameters<SimilarityParams>,
+    ) -> ToolResult<SimilarityReport> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.similarity(key, p.min_percent))
+    }
+
+    #[tool(
+        description = "Two students' submissions with the byte ranges they share, to judge whether an overlap is copying.",
+        annotations(read_only_hint = true)
+    )]
+    async fn compare_pair(
+        &self,
+        Parameters(p): Parameters<PairParams>,
+    ) -> ToolResult<PairComparison> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.compare_pair(key, p.student_a, p.student_b))
     }
 
     #[tool(
