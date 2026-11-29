@@ -363,3 +363,52 @@ pub struct PairComparison {
     pub a: CompareSide,
     pub b: CompareSide,
 }
+
+/// One assignment's contribution to a repeat-overlap finding.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepeatEvidence {
+    pub assignment_id: u64,
+    pub assignment: String,
+    /// Similarity in that assignment, percent.
+    pub similarity: f64,
+    /// How unusual that was within the assignment (z-score).
+    pub z: f64,
+}
+
+/// A pair of students who overlap unusually across assignments.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepeatPair {
+    pub student_a: u64,
+    pub name_a: String,
+    pub student_b: u64,
+    pub name_b: String,
+    /// Stouffer-combined z-score across shared assignments.
+    pub combined_z: f64,
+    pub p_value: f64,
+    /// Below the course's pairwise alpha.
+    pub flagged: bool,
+    pub evidence: Vec<RepeatEvidence>,
+}
+
+/// A student whose best match is unusually high across assignments.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepeatStudent {
+    pub student_id: u64,
+    pub name: String,
+    pub combined_z: f64,
+    pub p_value: f64,
+    pub flagged: bool,
+    /// Per assignment: best similarity (percent), z-score, and with whom.
+    pub evidence: Vec<RepeatEvidence>,
+}
+
+/// Repeat overlap across all checked assignments of a course.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CourseSimilarity {
+    pub course_id: u64,
+    /// Assignments with similarity results (unchecked ones are skipped).
+    pub assignments: Vec<AssignmentInfo>,
+    /// Flagged pairs, then the most suspicious others (at most 20 in total unflagged).
+    pub pairs: Vec<RepeatPair>,
+    pub students: Vec<RepeatStudent>,
+}

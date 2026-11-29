@@ -621,14 +621,14 @@ impl Service {
                 "fewer than two converted submissions; run fetch and convert first".into(),
             ));
         }
-        let docs: Vec<(u64, tata_plagiarism::Document)> = sources
+        let mut docs: Vec<(u64, tata_plagiarism::Document)> = sources
             .iter()
             .map(|(id, text)| (*id, tata_plagiarism::Document::new(text, &boilerplate)))
             .collect();
+        tata_plagiarism::drop_common(&mut docs);
         let pairs: Vec<tata_core::store::SimilarityPair> = tata_plagiarism::compare_all(&docs)
             .into_iter()
-            // Keep the interesting part; near-zero pairs are noise.
-            .filter(|p| p.score() >= 0.05)
+            // Every pair is kept: course-level statistics need the whole distribution.
             .map(|p| tata_core::store::SimilarityPair {
                 student_a: p.a,
                 student_b: p.b,
@@ -686,6 +686,128 @@ impl Service {
         })
     }
 
+    /// Stored similarity of every checked assignment in a course, with the
+    /// course's aggregate settings.
+    fn course_similarity_inputs(
+        &self,
+        course_id: u64,
+    ) -> Result<(
+        Vec<tata_plagiarism::aggregate::AssignmentPairs>,
+        Vec<AssignmentInfo>,
+        tata_plagiarism::aggregate::Config,
+    )> {
+        let ws = self.workspace();
+        let course = ws.course(course_id)?;
+        let mut inputs = Vec::new();
+        let mut included = Vec::new();
+        let mut settings = None;
+        for assignment in ws.assignments(&course)? {
+            let (computed, stored) = self.pipeline.store.similarity(assignment.id, 0.0)?;
+            if computed.is_none() {
+                continue;
+            }
+            settings.get_or_insert(ws.settings(&assignment)?.plagiarism);
+            inputs.push(tata_plagiarism::aggregate::AssignmentPairs {
+                assignment: assignment.id,
+                pairs: stored
+                    .iter()
+                    .map(|p| (p.student_a, p.student_b, p.score))
+                    .collect(),
+            });
+            included.push(AssignmentInfo {
+                key: AssignmentKey {
+                    course_id,
+                    assignment_id: assignment.id,
+                },
+                name: assignment.name.clone(),
+            });
+        }
+        let p = settings.unwrap_or_default();
+        let cfg = tata_plagiarism::aggregate::Config {
+            score_floor: p.score_floor,
+            score_cap: p.score_cap,
+            pairwise_alpha: p.pairwise_alpha,
+            individual_alpha: p.individual_alpha,
+        };
+        Ok((inputs, included, cfg))
+    }
+
+    /// Pairs and students whose overlap is unusual again and again across
+    /// the course's checked assignments.
+    pub fn course_similarity(&self, course_id: u64) -> Result<CourseSimilarity> {
+        const SHOWN: usize = 20;
+        let (inputs, included, cfg) = self.course_similarity_inputs(course_id)?;
+        let (pairs, students) = tata_plagiarism::aggregate::aggregate(&inputs, &cfg);
+        let assignment_name = |id: u64| {
+            included
+                .iter()
+                .find(|a| a.key.assignment_id == id)
+                .map_or_else(|| id.to_string(), |a| a.name.clone())
+        };
+        let name = |id| self.student_name(course_id, id);
+        let keep = |flagged: bool, index: usize| flagged || index < SHOWN;
+        let pairs = pairs
+            .into_iter()
+            .enumerate()
+            .filter(|(i, p)| keep(p.flagged, *i))
+            .map(|(_, p)| RepeatPair {
+                name_a: name(p.a),
+                name_b: name(p.b),
+                student_a: p.a,
+                student_b: p.b,
+                combined_z: p.combined_z,
+                p_value: p.p_value,
+                flagged: p.flagged,
+                evidence: p
+                    .assignments
+                    .iter()
+                    .map(|e| RepeatEvidence {
+                        assignment_id: e.assignment,
+                        assignment: assignment_name(e.assignment),
+                        similarity: e.similarity * 100.0,
+                        z: e.z,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let students = students
+            .into_iter()
+            .enumerate()
+            .filter(|(i, s)| keep(s.flagged, *i))
+            .map(|(_, s)| RepeatStudent {
+                name: name(s.student),
+                student_id: s.student,
+                combined_z: s.combined_z,
+                p_value: s.p_value,
+                flagged: s.flagged,
+                evidence: s
+                    .assignments
+                    .iter()
+                    .map(|e| RepeatEvidence {
+                        assignment_id: e.assignment,
+                        assignment: format!(
+                            "{} (with {})",
+                            assignment_name(e.assignment),
+                            e.with
+                                .iter()
+                                .map(|w| name(*w))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        similarity: e.best * 100.0,
+                        z: e.z,
+                    })
+                    .collect(),
+            })
+            .collect();
+        Ok(CourseSimilarity {
+            course_id,
+            assignments: included,
+            pairs,
+            students,
+        })
+    }
+
     /// Two submissions side by side with their shared passages marked.
     pub fn compare_pair(
         &self,
@@ -705,10 +827,23 @@ impl Service {
                 })
         };
         let (text_a, text_b) = (find(student_a)?, find(student_b)?);
-        let doc_a = tata_plagiarism::Document::new(&text_a, &boilerplate);
-        let doc_b = tata_plagiarism::Document::new(&text_b, &boilerplate);
-        let score = tata_plagiarism::compare(student_a, &doc_a, student_b, &doc_b).score() * 100.0;
-        let (spans_a, spans_b) = tata_plagiarism::matched_spans(&doc_a, &doc_b);
+        // Same treatment as check_similarity, so the numbers agree.
+        let mut docs: Vec<(u64, tata_plagiarism::Document)> = sources
+            .iter()
+            .map(|(id, text)| (*id, tata_plagiarism::Document::new(text, &boilerplate)))
+            .collect();
+        tata_plagiarism::drop_common(&mut docs);
+        let doc = |id: u64| {
+            docs.iter()
+                .find(|(s, _)| *s == id)
+                .map(|(_, d)| d)
+                .ok_or_else(|| {
+                    ServiceError::NotFound(format!("student {id} has no converted submission"))
+                })
+        };
+        let (doc_a, doc_b) = (doc(student_a)?, doc(student_b)?);
+        let score = tata_plagiarism::compare(student_a, doc_a, student_b, doc_b).score() * 100.0;
+        let (spans_a, spans_b) = tata_plagiarism::matched_spans(doc_a, doc_b);
         let side = |id, markdown, spans: Vec<std::ops::Range<usize>>| CompareSide {
             student_id: id,
             name: self.student_name(assignment.course_id, id),

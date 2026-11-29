@@ -7,6 +7,7 @@
 //! separately (see [`normalize`]), and passages in the assignment's own
 //! instructions or starter code are never counted.
 
+pub mod aggregate;
 pub mod normalize;
 
 use std::{
@@ -68,6 +69,26 @@ impl Fingerprints {
             coverage: covered.iter().filter(|c| **c).count(),
             positions,
             normalized,
+        }
+    }
+
+    /// The same fingerprints without the hashes in `drop`. Coverage stays
+    /// that of the whole submission, so a submission that is mostly material
+    /// the class shares cannot look copied just because its small remainder
+    /// matches someone's.
+    fn without(&self, drop: &HashSet<u64>) -> Self {
+        // Filter the existing fingerprints: rebuilding from the text would
+        // bring back boilerplate removed when the document was made.
+        let positions = self
+            .positions
+            .iter()
+            .filter(|(h, _)| !drop.contains(h))
+            .map(|(h, p)| (*h, p.clone()))
+            .collect();
+        Self {
+            positions,
+            coverage: self.coverage,
+            normalized: self.normalized.clone(),
         }
     }
 
@@ -210,6 +231,46 @@ pub fn compare(a_id: u64, a: &Document, b_id: u64, b: &Document) -> PairScore {
         b: b_id,
         code: channel_score(&a.code, &b.code),
         text: channel_score(&a.text, &b.text),
+    }
+}
+
+/// Passages shared by at least this share of submissions are treated as
+/// boilerplate (starter code, prompts restated, required imports).
+pub const COMMON_SHARE: f64 = 0.3;
+/// …but only when at least this many submissions share them.
+pub const COMMON_MIN_DOCS: usize = 5;
+
+/// Drops passages that most of the class has in common, as MOSS does, so
+/// unconfigured starter code does not make every pair look copied.
+/// Copying between a few students is unaffected.
+pub fn drop_common(docs: &mut [(u64, Document)]) {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
+    let needed = ((docs.len() as f64 * COMMON_SHARE).ceil() as usize).max(COMMON_MIN_DOCS);
+    if docs.len() < needed {
+        return;
+    }
+    let common = |pick: fn(&Document) -> &Fingerprints| {
+        let mut counts: HashMap<u64, usize> = HashMap::new();
+        for (_, doc) in docs.iter() {
+            for h in pick(doc).positions.keys() {
+                *counts.entry(*h).or_default() += 1;
+            }
+        }
+        counts
+            .into_iter()
+            .filter(|(_, n)| *n >= needed)
+            .map(|(h, _)| h)
+            .collect::<HashSet<u64>>()
+    };
+    let code = common(|d| &d.code);
+    let text = common(|d| &d.text);
+    for (_, doc) in docs.iter_mut() {
+        doc.code = doc.code.without(&code);
+        doc.text = doc.text.without(&text);
     }
 }
 
@@ -361,6 +422,51 @@ for species, value in means.items():\n    print(species, round(value, 2))\n";
         assert_eq!(pairs.len(), 3);
         assert_eq!((pairs[0].a, pairs[0].b), (1, 2));
         assert!(pairs[0].score() >= pairs[1].score());
+    }
+
+    #[test]
+    fn passages_most_of_the_class_shares_are_ignored() {
+        let starter = "import pandas as pd\nimport matplotlib.pyplot as plt\n\
+                       df = pd.read_csv('penguins.csv')\ndf = df.dropna()\nprint(df.head())\n";
+        let own = [
+            "means = df.groupby('island').mean()\nplt.bar(means.index, means['body_mass_g'])\n\
+             plt.title('Mass by island')\nfor island, row in means.iterrows():\n    \
+             print(island, round(row['body_mass_g'] / 1000, 2), 'kg')\n",
+            "for col in df.columns:\n    print(col, df[col].nunique(), df[col].dtype)\n",
+            "counts = df['species'].value_counts()\ncounts.plot(kind='pie', autopct='%1.0f%%')\n",
+            "df['ratio'] = df['bill_length_mm'] / df['bill_depth_mm']\nprint(df['ratio'].describe())\n",
+            "sizes = df.groupby('sex')['flipper_length_mm'].agg(['min', 'max'])\nprint(sizes.T)\n",
+        ];
+        let copied = own[0];
+        let mut docs: Vec<(u64, Document)> = own
+            .iter()
+            .chain(std::iter::once(&copied))
+            .enumerate()
+            .map(|(i, code)| (i as u64, doc(&fenced(&format!("{starter}{code}")))))
+            .collect();
+        let before = compare_all(&docs);
+        assert!(
+            before.iter().filter(|p| p.score() > 0.4).count() >= 10,
+            "starter dominates"
+        );
+        drop_common(&mut docs);
+        let after = compare_all(&docs);
+        assert_eq!(
+            (after[0].a, after[0].b),
+            (0, 5),
+            "the real copy stays on top"
+        );
+        // Scores are shares of each whole submission: the copied half counts,
+        // the shared starter half does not.
+        assert!(after[0].score() > 0.4, "{:?}", after[0]);
+        // Short pandas chains share a shape once names are normalized, so
+        // others are not zero; the real copy must stand clearly apart.
+        assert!(
+            after[0].score() > after[1].score() + 0.15,
+            "{:?} vs {:?}",
+            after[0],
+            after[1]
+        );
     }
 
     #[test]

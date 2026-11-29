@@ -16,9 +16,10 @@ use rmcp::{
 };
 use serde::{Deserialize, Serialize};
 use tata_service::{
-    AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse, GradeView,
-    GradingSetup, JobStatus, OverrideRequest, PairComparison, RubricView, Service, SettingsPatch,
-    SimilarityReport, StageName, SubmissionView, WorkspaceStatus,
+    AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
+    CourseSimilarity, GradeView, GradingSetup, JobStatus, OverrideRequest, PairComparison,
+    RubricView, Service, SettingsPatch, SimilarityReport, StageName, SubmissionView,
+    WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
@@ -371,6 +372,17 @@ impl TataMcp {
         Parameters(t): Parameters<Target>,
     ) -> ToolResult<SimilarityReport> {
         ok(self.service.check_similarity(t.key()))
+    }
+
+    #[tool(
+        description = "Across a course's checked assignments: pairs who overlap unusually again and again (Stouffer-combined z-scores) and students whose best match is repeatedly unusual, flagged by the course's alpha. Run check_similarity on each assignment first.",
+        annotations(read_only_hint = true)
+    )]
+    async fn course_similarity(
+        &self,
+        Parameters(p): Parameters<CourseParams>,
+    ) -> ToolResult<CourseSimilarity> {
+        ok(self.service.course_similarity(p.course_id))
     }
 
     #[tool(
