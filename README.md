@@ -1,96 +1,152 @@
-<p align="center"><img src="assets/logo.svg" width="112" alt=""></p>
+<div align="center"><a name="readme-top"></a>
 
-<h1 align="center">TATA</h1>
+<img src="assets/readme/banner.png" alt="TATA: grade Canvas assignments with AI, and stay in control" width="100%">
 
-TATA (TATA-Assisted Teaching Assistant) helps teaching assistants grade.
-It downloads submissions from Canvas, turns them into readable text, grades
-each one against your rubric with a language model, lets you review and
-correct every grade, checks for copied work, and sends the final grades back
-to Canvas.
+# TATA
 
-It is a desktop app for people and a command-line tool and MCP server for
-scripts and AI agents. All three share the same workspace, so a change made
-in one shows up in the others.
+**Grade Canvas assignments with AI, and stay in control.**
 
-## Install
+TATA (TATA-Assisted Teaching Assistant) fetches submissions from Canvas, grades them against your
+rubric with a language model, and lets you review and correct every grade before anything is sent back.
 
-Download the installer for your system from the
-[latest release](https://github.com/TeddyHuang-00/TATA/releases/latest):
+[Install](#-install) · [Features](#-features) · [For agents](#-for-scripts-and-agents) ·
+[Changelog](CHANGELOG.md) · [Releases](https://github.com/TeddyHuang-00/TATA/releases)
+
+[![Release](https://img.shields.io/github/v/release/TeddyHuang-00/TATA?style=flat-square&color=ffd400&labelColor=1d1f23)](https://github.com/TeddyHuang-00/TATA/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/TeddyHuang-00/TATA/ci.yml?branch=main&label=CI&style=flat-square&labelColor=1d1f23)](https://github.com/TeddyHuang-00/TATA/actions/workflows/ci.yml)
+[![Platforms](https://img.shields.io/badge/macOS%20·%20Linux%20·%20Windows-x86__64%20%2B%20ARM-2fc8ff?style=flat-square&labelColor=1d1f23)](#-install)
+[![License](https://img.shields.io/github/license/TeddyHuang-00/TATA?style=flat-square&color=aeb8c3&labelColor=1d1f23)](LICENSE)
+
+<img src="assets/readme/overview.webp" alt="An assignment in TATA: rubric and model, class results, and every student's status and score" width="100%">
+
+</div>
+
+<details>
+<summary><kbd>Table of contents</kbd></summary>
+
+- [✨ Features](#-features)
+- [📦 Install](#-install)
+- [🚀 First run](#-first-run)
+- [📝 Grading an assignment](#-grading-an-assignment)
+- [🤖 For scripts and agents](#-for-scripts-and-agents)
+- [🗂️ Your workspace](#️-your-workspace)
+- [↪️ Coming from TATA v1](#️-coming-from-tata-v1)
+- [🛠️ Building from source](#️-building-from-source)
+- [🏷️ The name](#️-the-name)
+
+</details>
+
+## ✨ Features
+
+### Grade a whole class in one run
+
+Pick a rubric and a model, press **Run all**. TATA downloads every submission, turns notebooks,
+PDFs, Word files, slides, and web pages into text, grades each student, and scores them, with
+progress as it goes. Run it again and only what changed is redone: a new prompt regrades, a late
+submission is processed on its own. Class results show the spread and how every criterion went.
+
+Works with a **local model through [Ollama](https://ollama.com)** (free and private) or any
+OpenAI-compatible service.
+
+### Review every grade, change any of them
+
+<img src="assets/readme/review.webp" alt="Reviewing one student: the submission on the left, each criterion with its rating, points, and feedback on the right" width="100%">
+
+The submission on the left, each criterion on the right with the model's rating, feedback, and
+reasoning. Click another rating to correct it; the change is saved at once, marked as edited, and
+kept through later runs.
+
+### Spot copied work
+
+<img src="assets/readme/similarity.webp" alt="Two submissions side by side with the shared code highlighted" width="100%">
+
+Compares every pair of submissions for shared code and prose, ignoring the assignment's own
+instructions, starter code, and anything most of the class has in common. Open a pair to see the
+shared passages side by side; a course view shows overlap that repeats across assignments.
+
+### Rubrics anyone can edit
+
+<img src="assets/readme/rubric.webp" alt="The rubric editor: one card per criterion with its name, points, description, rating scale, and grading rule" width="100%">
+
+One card per criterion: what earns credit, how many points, a rating scale (binary, ternary, or
+five levels), and how levels turn into points. Prefer text? Switch to TOML. TATA can also draft a
+rubric from the assignment's instructions for you to edit.
+
+### Publish only what you meant to
+
+The Publish tab is a dry run first: the rubric that will be attached, every grade that differs
+from Canvas, students to mark missing. Sending takes two clicks and is checked against Canvas
+afterwards.
+
+### Light or dark, any window size
+
+<img src="assets/readme/overview-dark.webp" alt="The assignment view in the dark theme" width="100%">
+
+Follows your system theme (or pick one), and rearranges itself for narrow windows. Updates arrive
+from inside the app.
+
+<div align="right"><a href="#readme-top">↑ Back to top</a></div>
+
+## 📦 Install
 
 | System | Command |
 |---|---|
 | macOS / Linux | `curl -LsSf https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.sh \| sh` |
 | Windows (PowerShell) | `irm https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.ps1 \| iex` |
 
-Replace `tata-app` with `tata-cli` for the command-line tool and MCP server.
-There is nothing else to install: no Python, no packages.
+Builds for Intel/AMD and ARM on all three systems. Replace `tata-app` with `tata-cli` for the
+command-line tool and MCP server. There is nothing else to install: no Python, no packages.
 
-**Updating.** The app checks for a new release when it starts and offers to
-install it; on the command line, run `tata update`. Installing or updating
-only replaces the program in `~/.cargo/bin`: your workspace (courses, grades,
-rubrics, settings) is never touched. Set `TATA_NO_UPDATE_CHECK=1` to turn the
-check off.
+**Updating.** The app checks for a new release when it starts and offers to install it; on the
+command line, run `tata update`. Installing or updating only replaces the program in
+`~/.cargo/bin`: your workspace (courses, grades, rubrics, settings) is never touched. Set
+`TATA_NO_UPDATE_CHECK=1` to turn the check off.
 
 You also need a language model:
 
-- **Local (free, private):** install [Ollama](https://ollama.com), run
-  `ollama serve`, and pull a model (e.g. `ollama pull qwen3.8`). TATA finds it
-  automatically.
-- **Cloud:** any OpenAI-compatible service. Add it in the app's Library and
-  paste the key in Setup.
+- **Local (free, private):** install [Ollama](https://ollama.com), run `ollama serve`, and pull a
+  model (e.g. `ollama pull qwen3:14b`). TATA finds it automatically.
+- **Cloud:** any OpenAI-compatible service. Add it in the app's Library and paste the key in Setup.
 
-## First run
+## 🚀 First run
 
 Open **TATA** (`tata-gui`). Setup walks you through three steps:
 
-1. **Connect Canvas** — your Canvas address and an access token (Canvas →
-   Account → Settings → *New Access Token*). TATA tests it right away and
-   keeps the token in your system keyring, never in a file.
-2. **Choose a grading model** — a running Ollama is detected with its models;
-   pick one, or pick a cloud provider and paste its key.
-3. **Import assignments** — your teaching courses are listed; import the
-   assignments you grade.
+1. **Connect Canvas**: your Canvas address and an access token (Canvas → Account → Settings →
+   *New Access Token*). TATA tests it right away and keeps the token in your system keyring, never
+   in a file.
+2. **Choose a grading model**: a running Ollama is detected with its models; pick one, or pick a
+   cloud provider and paste its key.
+3. **Import assignments**: your teaching courses are listed; import the assignments you grade.
 
-## Grading an assignment
+## 📝 Grading an assignment
 
-Pick the assignment in the sidebar.
+1. Choose a **rubric** and a **model** at the top (the card turns amber until both are set). Write
+   or edit rubrics in the **Library**, or draft one from the assignment's instructions.
+2. Press **Run all**. Stop finishes the students in progress.
+3. **Review**: click a student, check each criterion, click another rating to correct it.
+4. **Similarity**: check for shared code and prose; open a pair to compare.
+5. **Publish**: read the dry run, then send.
 
-1. Choose a **rubric** and a **model** at the top (the card turns amber
-   until both are set). Write or edit rubrics in the **Library**, or draft
-   one from the assignment's instructions.
-2. Press **Run all**. TATA fetches the submissions, converts notebooks, PDFs,
-   Word files, slides and web pages to text, grades every student, and
-   scores them. Progress shows live; Stop finishes the students in progress.
-   Running again only redoes what changed — edit a prompt and only grading
-   reruns; add a late submission and only that student is processed.
-3. **Review.** Click a student: their submission on the left, each criterion
-   on the right with the model's rating, feedback, and reasoning. Click
-   another rating to correct it; the change is saved at once and marked
-   *edited*.
-4. **Similarity.** Check how much code and prose submissions share. The
-   assignment's instructions and starter code never count; open a pair to
-   see the shared passages highlighted side by side. Click a course in the
-   sidebar for overlap that repeats across assignments.
-5. **Publish.** The Publish tab shows exactly what would change on Canvas —
-   the rubric, every grade that differs, students to mark missing — before
-   anything is sent. Sending takes two clicks and is verified afterwards.
+## 🤖 For scripts and agents
 
-## For scripts and agents
+The same operations are available on the command line (with `--json`) and as an MCP server, all on
+the same workspace as the app:
 
 ```sh
 tata --json status 12345/67890          # every student, stage state, score
 tata run 12345/67890                    # fetch, convert, grade, score
-tata grade 12345/67890 4242            # one student's criteria
+tata grade 12345/67890 4242             # one student's criteria
 tata override 12345/67890 4242 style --rating correct
 tata similarity 12345/67890 --check
 tata publish 12345/67890                # dry run; add --yes to send
-tata mcp                                   # MCP server over stdio
+tata mcp                                # MCP server over stdio
 ```
 
-See [docs/rust/AGENTS.md](docs/rust/AGENTS.md) for the MCP tools and the JSON
-contract. Every change records whether it came from the app, the CLI, or MCP.
+See [docs/rust/AGENTS.md](docs/rust/AGENTS.md) for the MCP tools and the JSON contract. Every change
+records whether it came from the app, the CLI, or MCP.
 
-## Your workspace
+## 🗂️ Your workspace
 
 Everything lives in one folder (default `~/TATA`, or `TATA_WORKSPACE`):
 
@@ -103,51 +159,58 @@ courses/<course>/<assignment>/ submissions (raw/), converted text (processed/), 
 .tata/state.db                 grades, edits, and progress
 ```
 
-Settings layer from workspace to course to assignment, so set the model once
-for a course and only pick the rubric per assignment.
+Settings layer from workspace to course to assignment, so set the model once for a course and only
+pick the rubric per assignment.
 
-## Building from source
+## ↪️ Coming from TATA v1
 
-```sh
-cargo run --release -p tata-app    # the desktop app
-cargo run --release -p tata-cli -- --help
-just check                         # format, lint, test, licenses (as CI)
-```
-
-On Linux the app needs the usual graphics headers (Wayland/X11, Vulkan,
-fontconfig); see `.github/actions/linux-deps`.
-
-## Coming from TATA v1 (the Python version)
-
-TATA 2 does not need Python. One command moves your v1 `data` folder into a
-TATA 2 workspace, grades included:
+TATA 2 does not need Python. One command moves your v1 `data` folder into a TATA 2 workspace,
+grades included:
 
 ```sh
 tata migrate path/to/data --dry-run   # see what would move; writes nothing
 tata migrate path/to/data             # into ~/TATA (or --workspace / TATA_WORKSPACE)
 ```
 
-It copies your rubrics, prompts, and models; your courses and assignments
-with their names, grading settings, instructions, and submissions; and the
-Canvas address. The grades are kept as they are: running an assignment again
-does not regrade students whose submission is unchanged. Your v1 folder is
-not modified, and running the command twice is safe.
+It copies your rubrics, prompts, and models; your courses and assignments with their names,
+grading settings, instructions, and submissions; and the Canvas address. The grades are kept as
+they are: running an assignment again does not regrade students whose submission is unchanged.
+Your v1 folder is not modified, and running the command twice is safe.
 
-Not carried over: the Canvas token (paste it in Setup), v1 hook scripts,
-and exams. **Exam mode** (grading Canvas quiz exports per question) is not in
-TATA 2 yet; for exams, keep using v1 from the `prototype` tag
-(`git checkout prototype`, then follow its README).
+Not carried over: the Canvas token (paste it in Setup), v1 hook scripts, and exams. **Exam mode**
+(grading Canvas quiz exports per question) is not in TATA 2 yet; for exams, keep using v1 from the
+`prototype` tag (`git checkout prototype`, then follow its README).
+
+## 🛠️ Building from source
+
+```sh
+cargo run --release -p tata-app          # the desktop app
+cargo run --release -p tata-cli -- --help
+just check                               # format, lint, test, licenses (as CI)
+```
+
+On Linux the app needs the usual graphics headers (Wayland/X11, Vulkan, fontconfig); see
+`.github/actions/linux-deps`.
+
+**Try it without Canvas.** The screenshots above come from a demo workspace with made-up students:
+
+```sh
+cargo run -p tata-migrate --example demo_workspace -- /tmp/tata-demo
+TATA_WORKSPACE=/tmp/tata-demo cargo run -p tata-app -- 10001/20003
+```
 
 Progress of the rewrite and every intentional change in behavior are in
 [docs/rust/PROGRESS.md](docs/rust/PROGRESS.md).
 
-## The name
+## 🏷️ The name
 
-TATA is named after TATA, the little robot from *Arknights: Endfield*. The
-logo is an original, minimal drawing inspired by it: a wide, flat diamond
-body with a yellow rear, a diamond face with cyan eyes, and short, angled legs. This
-project is not affiliated with or endorsed by the game's makers.
+TATA is named after TATA, the little robot from *Arknights: Endfield*. The logo is an original,
+minimal drawing inspired by it: a wide, flat diamond body with a yellow rear, a diamond face with
+cyan eyes, and short, angled legs. This project is not affiliated with or endorsed by the game's
+makers.
 
 ## License
 
-MIT
+[MIT](LICENSE)
+
+<div align="right"><a href="#readme-top">↑ Back to top</a></div>
