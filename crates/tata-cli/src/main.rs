@@ -49,7 +49,8 @@ struct Cli {
 #[allow(clippy::doc_markdown, rustdoc::bare_urls)]
 #[derive(Subcommand)]
 enum Command {
-    /// Create a workspace with starter prompts, an example rubric, and a local Ollama provider.
+    /// Create a workspace with starter prompts, an example rubric, and a local
+    /// Ollama provider.
     Init {
         /// Canvas address, e.g. https://school.instructure.com
         #[arg(long)]
@@ -106,7 +107,8 @@ enum Command {
     Submission { target: AssignmentKey, student: u64 },
     /// Show a student's grade, criterion by criterion.
     Grade { target: AssignmentKey, student: u64 },
-    /// Change one criterion of a student's grade (or --clear to restore the model's).
+    /// Change one criterion of a student's grade (or --clear to restore the
+    /// model's).
     Override {
         target: AssignmentKey,
         student: u64,
@@ -128,7 +130,8 @@ enum Command {
     },
     /// Class statistics and how students did on each criterion.
     Analyze { target: AssignmentKey },
-    /// Publish grades to Canvas. Without --yes this is a dry run that sends nothing.
+    /// Publish grades to Canvas. Without --yes this is a dry run that sends
+    /// nothing.
     Publish {
         target: AssignmentKey,
         /// Actually send the grades (after reviewing the dry run).
@@ -141,11 +144,13 @@ enum Command {
         /// Recompute from the converted submissions first.
         #[arg(long)]
         check: bool,
-        /// Lowest similarity to list, in percent (default: the assignment's threshold).
+        /// Lowest similarity to list, in percent (default: the assignment's
+        /// threshold).
         #[arg(long)]
         min: Option<f64>,
     },
-    /// Pairs and students who overlap unusually across a course's checked assignments.
+    /// Pairs and students who overlap unusually across a course's checked
+    /// assignments.
     Integrity { course: u64 },
     /// Show what two students' submissions share.
     Compare {

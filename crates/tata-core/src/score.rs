@@ -203,7 +203,8 @@ impl ScoreReport {
         shown
     }
 
-    /// Formats the report for a student. `title` is usually the submission name.
+    /// Formats the report for a student. `title` is usually the submission
+    /// name.
     pub fn render(&self, title: &str, style: ReportStyle, detail: ReportDetail) -> String {
         let rows = self.display_rows(detail);
         let all_full = detail == ReportDetail::Slim && rows.is_empty();

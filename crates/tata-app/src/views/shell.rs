@@ -1,4 +1,5 @@
-//! The window frame: course sidebar on the left, the open assignment on the right.
+//! The window frame: course sidebar on the left, the open assignment on the
+//! right.
 
 use ely_core::{
     feedback::EmptyState,

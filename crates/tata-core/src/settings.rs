@@ -69,7 +69,8 @@ pub struct Grading {
     /// Rubric name in `library/rubrics/` (without `.toml`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rubric: Option<String>,
-    /// Prompt names in `library/prompts/` (without `.md`), concatenated in order.
+    /// Prompt names in `library/prompts/` (without `.md`), concatenated in
+    /// order.
     pub prompts: Vec<String>,
     /// Provider name in `library/providers/` (without `.toml`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,7 +123,8 @@ pub struct Plagiarism {
     pub embedding_model: String,
     /// One-sided significance threshold for flagged pairs across assignments.
     pub pairwise_alpha: f64,
-    /// One-sided significance threshold for flagged students across assignments.
+    /// One-sided significance threshold for flagged students across
+    /// assignments.
     pub individual_alpha: f64,
     pub score_floor: f64,
     pub score_cap: f64,

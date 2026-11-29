@@ -1,4 +1,5 @@
-//! Renders page images of one file into a folder (for checking visual evaluation).
+//! Renders page images of one file into a folder (for checking visual
+//! evaluation).
 //!
 //! ```sh
 //! cargo run -p tata-convert --example render_one -- report.docx out/

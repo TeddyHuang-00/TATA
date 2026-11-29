@@ -21,6 +21,9 @@ use std::{
     sync::Arc,
 };
 
+pub use convert::ConvertRecord;
+pub use grade::{Adopted, GradeRecord, load_grades};
+pub use score::{StudentScore, score_student};
 use tata_core::{
     hash::FileDigests,
     provider::Provider,
@@ -28,10 +31,6 @@ use tata_core::{
     workspace::{Assignment, Workspace, WorkspaceError},
 };
 use tokio_util::sync::CancellationToken;
-
-pub use convert::ConvertRecord;
-pub use grade::{Adopted, GradeRecord, load_grades};
-pub use score::{StudentScore, score_student};
 
 /// Pipeline stages, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn legacy_ole2_files_are_refused_before_parsing() {
-        let ole2 = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0];
+        let ole2 = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0];
         let err = convert(&ole2, "xlsx", "s").unwrap_err().to_string();
         assert!(err.contains("not a valid Office document"), "{err}");
     }

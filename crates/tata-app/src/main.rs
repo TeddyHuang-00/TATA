@@ -9,10 +9,9 @@ mod secrets;
 mod state;
 mod views;
 
-use state::AppState;
-
 use ely_core::Assets;
 use gpui_kit::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+use state::AppState;
 
 fn main() {
     tracing_subscriber::fmt()

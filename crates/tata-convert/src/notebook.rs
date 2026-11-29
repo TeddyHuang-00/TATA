@@ -95,7 +95,8 @@ fn value_text(value: &Value) -> String {
     }
 }
 
-/// Marker left where a figure was; the image itself goes to `Converted::images`.
+/// Marker left where a figure was; the image itself goes to
+/// `Converted::images`.
 pub fn figure_marker(n: usize) -> String {
     format!("*[figure {n} — see the submission's images]*")
 }
@@ -200,7 +201,8 @@ pub fn convert(json: &[u8], stem: &str) -> Result<Converted, ConvertError> {
     })
 }
 
-/// Replaces pasted figures (data URIs and `attachment:` references) with markers.
+/// Replaces pasted figures (data URIs and `attachment:` references) with
+/// markers.
 fn markdown_cell(
     b: &mut Builder,
     source: &str,

@@ -114,7 +114,8 @@ pub struct Draft {
 fn client(provider: &Provider, api_key: Option<String>) -> Result<OpenAIClient, RubricGenError> {
     let base = match api_key.filter(|k| !k.trim().is_empty()) {
         Some(key) => OpenAIClient::new(key),
-        // Keyless local servers: rstructor's local constructor sends no auth header.
+        // Keyless local servers: rstructor's local constructor sends no auth
+        // header.
         None => OpenAIClient::ollama(),
     }
     .map_err(|e| RubricGenError::Llm(e.to_string()))?;

@@ -11,8 +11,9 @@ use ely_core::{
     typography::Caption,
 };
 use gpui_kit::{
-    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use tata_core::{
     edit::TomlFile,
@@ -20,8 +21,6 @@ use tata_core::{
     workspace::{Assignment, LibraryKind},
 };
 use tata_pipeline::{ConvertRecord, ItemStatus, Stage};
-
-use gpui_kit::AppContext as _;
 
 use crate::{
     state::{AppState, AssignmentTab},

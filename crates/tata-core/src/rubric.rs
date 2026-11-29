@@ -95,8 +95,8 @@ const LIKERT: &[Level] = &[
     },
 ];
 
-/// Fraction of a criterion's points each level earns under [`Grading::Standard`],
-/// lowest level first.
+/// Fraction of a criterion's points each level earns under
+/// [`Grading::Standard`], lowest level first.
 const BINARY_FRACTIONS: &[f64] = &[0.0, 1.0];
 const TERNARY_FRACTIONS: &[f64] = &[0.0, 0.5, 1.0];
 const LIKERT_FRACTIONS: &[f64] = &[0.0, 0.0, 0.25, 0.75, 1.0];
@@ -173,7 +173,8 @@ pub struct RatingLevel(pub usize);
 /// How a rating turns into points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Grading {
-    /// Each level earns a fixed fraction of the points (e.g. ternary partial = ½).
+    /// Each level earns a fixed fraction of the points (e.g. ternary partial =
+    /// ½).
     #[default]
     #[serde(rename = "standard")]
     Standard,
@@ -357,7 +358,8 @@ impl Rubric {
         self.criteria.iter().map(|c| c.pts).sum()
     }
 
-    /// Checks every rule a rubric must satisfy and reports all problems at once.
+    /// Checks every rule a rubric must satisfy and reports all problems at
+    /// once.
     pub fn validate(&self) -> Result<(), RubricError> {
         let mut problems = Vec::new();
         if self.criteria.is_empty() {
@@ -576,7 +578,8 @@ mod tests {
     #[test]
     fn strict_awards_top_level_of_any_scale() {
         // The Python version compared against "correct" and so gave a likert
-        // "completely correct" zero under strict; the top level now always wins.
+        // "completely correct" zero under strict; the top level now always
+        // wins.
         let likert = criterion(RatingScale::Likert, Grading::Strict, 5.0);
         assert_eq!(pts(&likert, "completely correct"), 5.0);
         assert_eq!(pts(&likert, "somewhat correct"), 0.0);

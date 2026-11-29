@@ -148,7 +148,8 @@ pub struct Submission {
     pub late_policy_status: Option<String>,
     #[serde(default)]
     pub excused: Option<bool>,
-    /// Criterion id → assessed points and comment (with `include[]=rubric_assessment`).
+    /// Criterion id → assessed points and comment (with
+    /// `include[]=rubric_assessment`).
     #[serde(default)]
     pub rubric_assessment: Option<std::collections::HashMap<String, AssessedCriterion>>,
 }

@@ -132,7 +132,8 @@ impl Source {
         }
     }
 
-    /// Unknown values (from a newer version) read as `Gui`, the original default.
+    /// Unknown values (from a newer version) read as `Gui`, the original
+    /// default.
     pub fn parse(s: &str) -> Self {
         match s {
             "cli" => Self::Cli,
@@ -544,7 +545,8 @@ impl Store {
         Ok(out)
     }
 
-    /// Forgets results of `stage` so it reruns (all students when `student_id` is `None`).
+    /// Forgets results of `stage` so it reruns (all students when `student_id`
+    /// is `None`).
     pub fn invalidate(
         &self,
         assignment_id: u64,

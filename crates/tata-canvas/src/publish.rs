@@ -78,7 +78,8 @@ fn snap_half(points: &[f64], total: f64) -> Vec<f64> {
         .map(|p| (p * 2.0 + 0.5).floor() / 2.0)
         .collect();
     let diff = round2(total - snapped.iter().sum::<f64>());
-    // Like Python's max(): the first of equal largest criteria absorbs the drift.
+    // Like Python's max(): the first of equal largest criteria absorbs the
+    // drift.
     let largest = (0..snapped.len()).fold(None, |best: Option<usize>, i| match best {
         Some(b) if snapped[b] >= snapped[i] => Some(b),
         _ => Some(i),
@@ -626,7 +627,8 @@ mod tests {
         )
         .await
         .unwrap();
-        // The mock's verification read still reports 9, so verification must notice.
+        // The mock's verification read still reports 9, so verification must
+        // notice.
         let outcome = execute(&client, &planned).await.unwrap();
         assert!(outcome.created_rubric);
         assert_eq!((outcome.posted, outcome.marked_missing), (1, 1));

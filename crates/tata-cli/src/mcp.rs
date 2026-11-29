@@ -118,7 +118,8 @@ struct RubricName {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct RubricText {
-    /// Rubric TOML: [[criterion]] tables with name, desc, pts, rating, and optional grading.
+    /// Rubric TOML: [[criterion]] tables with name, desc, pts, rating, and
+    /// optional grading.
     toml: String,
 }
 
@@ -140,7 +141,8 @@ struct SaveRubricParams {
 struct PublishParams {
     course_id: u64,
     assignment_id: u64,
-    /// false (default): return the plan and send nothing. true: send the grades to Canvas.
+    /// false (default): return the plan and send nothing. true: send the grades
+    /// to Canvas.
     #[serde(default)]
     confirm: bool,
 }
@@ -149,7 +151,8 @@ struct PublishParams {
 struct SimilarityParams {
     course_id: u64,
     assignment_id: u64,
-    /// Lowest similarity to list, in percent; default is the assignment's threshold.
+    /// Lowest similarity to list, in percent; default is the assignment's
+    /// threshold.
     min_percent: Option<f64>,
 }
 
