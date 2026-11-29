@@ -4,6 +4,7 @@
 use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
+    forms::{Choice, Select},
     layout::Page,
     motion::ProgressBar,
     primitives::IconName,
@@ -488,37 +489,36 @@ fn grading_setup(state: &Entity<AppState>, assignment: &Assignment, cx: &App) ->
     let current_provider = settings.as_ref().and_then(|s| s.grading.provider.clone());
     let missing = current_rubric.is_none() || current_provider.is_none();
 
-    let chips = |kind: LibraryKind, key: &'static str, current: Option<&str>| {
-        let mut row = div().flex().flex_wrap().items_center().gap_1();
-        for name in ws.library_names(kind).unwrap_or_default() {
-            let chosen = current == Some(name.as_str());
-            let path = assignment.config_path();
-            let state = state.clone();
-            let value = name.clone();
-            row = row.child(
-                Button::new(SharedString::from(format!("{key}-{name}")), name)
-                    .size(ControlSize::Sm)
-                    .variant(if chosen {
-                        ButtonVariant::Primary
-                    } else {
-                        ButtonVariant::Secondary
-                    })
-                    .on_click(move |_, _, cx| {
-                        let saved = TomlFile::open(&path).and_then(|mut f| {
-                            f.set("grading", key, value.as_str())?;
-                            f.save()
-                        });
-                        state.update(cx, |s, cx| {
-                            if let Err(e) = saved {
-                                s.error = Some(e.to_string());
-                            }
-                            s.revision += 1;
-                            cx.notify();
-                        });
-                    }),
-            );
+    let picker = |kind: LibraryKind, key: &'static str, current: Option<&str>| {
+        let names = ws.library_names(kind).unwrap_or_default();
+        let path = assignment.config_path();
+        let state = state.clone();
+        let choices = names.iter().map(|n| Choice::new(n.clone(), n.clone()));
+        let mut select = Select::new(SharedString::from(format!("pick-{key}")), choices)
+            .label(key)
+            .placeholder(if names.is_empty() {
+                "None in the library yet"
+            } else {
+                "Choose…"
+            })
+            .disabled(names.is_empty())
+            .on_change(move |value, _, cx| {
+                let saved = TomlFile::open(&path).and_then(|mut f| {
+                    f.set("grading", key, value.as_ref())?;
+                    f.save()
+                });
+                state.update(cx, |s, cx| {
+                    if let Err(e) = saved {
+                        s.error = Some(e.to_string());
+                    }
+                    s.revision += 1;
+                    cx.notify();
+                });
+            });
+        if let Some(current) = current {
+            select = select.selected(current.to_owned());
         }
-        row
+        div().flex_1().max_w(px(360.)).child(select)
     };
     let label = |text: &'static str| {
         div()
@@ -552,7 +552,7 @@ fn grading_setup(state: &Entity<AppState>, assignment: &Assignment, cx: &App) ->
                 .flex()
                 .items_center()
                 .child(label("Rubric"))
-                .child(chips(
+                .child(picker(
                     LibraryKind::Rubric,
                     "rubric",
                     current_rubric.as_deref(),
@@ -563,7 +563,7 @@ fn grading_setup(state: &Entity<AppState>, assignment: &Assignment, cx: &App) ->
                 .flex()
                 .items_center()
                 .child(label("Model"))
-                .child(chips(
+                .child(picker(
                     LibraryKind::Provider,
                     "provider",
                     current_provider.as_deref(),
