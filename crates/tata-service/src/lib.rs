@@ -857,6 +857,124 @@ impl Service {
         })
     }
 
+    // ----- publishing -----
+
+    /// Every graded student's ratings and feedback in effect (TA edits applied).
+    fn effective_grades(
+        &self,
+        assignment: &Assignment,
+        rubric: &tata_core::rubric::Rubric,
+    ) -> Result<Vec<tata_canvas::publish::StudentGrade>> {
+        let store = &self.pipeline.store;
+        let mut grades = Vec::new();
+        for (student_id, record) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
+            let Ok(scored) = tata_pipeline::score_student(
+                store,
+                rubric,
+                assignment.id,
+                student_id,
+                &record.response,
+            )?
+            else {
+                continue; // stale against the rubric; the status view says to regrade
+            };
+            grades.push(tata_canvas::publish::StudentGrade {
+                student_id,
+                ratings: scored
+                    .report
+                    .rows
+                    .iter()
+                    .map(|r| (r.rating.clone(), r.feedback.clone()))
+                    .collect(),
+            });
+        }
+        Ok(grades)
+    }
+
+    /// Plans publishing an assignment's grades to Canvas. Nothing is sent
+    /// unless `confirm` is true; then the plan is executed and verified.
+    pub async fn publish_grades(&self, key: AssignmentKey, confirm: bool) -> Result<PublishReport> {
+        let assignment = self.assignment(key)?;
+        let settings = self.workspace().settings(&assignment)?;
+        let rubric_name = settings.grading.rubric.clone().ok_or_else(|| {
+            ServiceError::Invalid("no rubric is chosen for this assignment".into())
+        })?;
+        let rubric = self.workspace().rubric(&rubric_name)?;
+        // Coding assignments (graded with the lab prompt) get Correct/Partial/Incorrect.
+        let coding = settings.grading.prompts.iter().any(|p| p == "lab");
+        let store = &self.pipeline.store;
+        let grades = self.effective_grades(&assignment, &rubric)?;
+        let client = self.canvas()?;
+        let plan = tata_canvas::publish::plan(
+            &client,
+            key.course_id,
+            key.assignment_id,
+            &rubric,
+            coding,
+            &grades,
+        )
+        .await
+        .map_err(publish_error)?;
+        let outcome = if confirm {
+            if let Some(lock) = store.run_lock(assignment.id)? {
+                return Err(ServiceError::Store(tata_core::store::StoreError::Locked(
+                    lock,
+                )));
+            }
+            let done = tata_canvas::publish::execute(&client, &plan)
+                .await
+                .map_err(publish_error)?;
+            Some(PublishOutcome {
+                rubric_id: done.rubric_id,
+                created_rubric: done.created_rubric,
+                posted: done.posted,
+                marked_missing: done.marked_missing,
+                mismatches: done.mismatches,
+            })
+        } else {
+            None
+        };
+        let name = |id| self.student_name(key.course_id, id);
+        Ok(PublishReport {
+            key,
+            dry_run: outcome.is_none(),
+            points_possible: plan.points_possible,
+            existing_rubric: plan.existing_rubric,
+            criteria: plan
+                .criteria
+                .iter()
+                .map(|c| PublishedCriterion {
+                    name: c.name.clone(),
+                    points: c.points,
+                    ratings: c
+                        .ratings
+                        .iter()
+                        .map(|r| (r.label.clone(), r.points))
+                        .collect(),
+                })
+                .collect(),
+            grades: plan
+                .grades
+                .iter()
+                .map(|g| PublishRow {
+                    student_id: g.student_id,
+                    name: name(g.student_id),
+                    score: g.score,
+                    current: g.current,
+                    changes: g.current.is_none_or(|c| (c - g.score).abs() > 1e-6),
+                })
+                .collect(),
+            skipped: plan
+                .skipped
+                .iter()
+                .map(|(id, why)| (name(*id), why.clone()))
+                .collect(),
+            mark_missing: plan.mark_missing.iter().map(|id| name(*id)).collect(),
+            late_deductions: plan.late_deductions.iter().map(|id| name(*id)).collect(),
+            outcome,
+        })
+    }
+
     // ----- running stages -----
 
     /// Runs stages and waits, reporting progress to `sink`.
@@ -979,6 +1097,13 @@ impl Service {
             job.cancel.cancel();
         }
         self.job_status(job_id)
+    }
+}
+
+fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {
+    match e {
+        tata_canvas::publish::PublishError::Canvas(c) => ServiceError::Canvas(c),
+        tata_canvas::publish::PublishError::Mismatch(m) => ServiceError::Invalid(m),
     }
 }
 

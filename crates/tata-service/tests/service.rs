@@ -358,3 +358,135 @@ async fn similarity_flags_copied_work_but_not_the_instructions() {
         "the prompt is not highlighted"
     );
 }
+
+struct TokenSecrets;
+
+impl Secrets for TokenSecrets {
+    fn canvas_token(&self) -> Option<String> {
+        Some("token".into())
+    }
+    fn provider_key(&self, _: &Provider) -> Option<String> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn publishing_is_a_dry_run_until_confirmed() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    service
+        .set_grading_setup(
+            KEY,
+            &SettingsPatch {
+                rubric: Some("lab".into()),
+                provider: Some("mock".into()),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+    let job = service
+        .start_run(KEY, vec![StageName::Convert, StageName::Grade])
+        .unwrap();
+    assert_eq!(wait(&service, job.job_id).await.state, JobState::Finished);
+    service
+        .set_override(
+            KEY,
+            10,
+            &OverrideRequest {
+                criterion: "style".into(),
+                rating: Some("correct".into()),
+                feedback: Some("Clear names.".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
+             "rubric_assessment": {"_q": {"points": 3.0}, "_s": {"points": 2.0}}},
+            {"user_id": 11, "submitted_at": null}
+        ])))
+        .mount(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp).unwrap();
+
+    // Dry run: any write would be answered 500 and counted.
+    let writes = Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let creates = Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let plan = publisher.publish_grades(KEY, false).await.unwrap();
+    drop((writes, creates));
+    assert!(plan.dry_run && plan.outcome.is_none());
+    assert_eq!(
+        plan.criteria.iter().map(|c| c.points).collect::<Vec<_>>(),
+        [3.0, 2.0]
+    );
+    assert_eq!(plan.grades.len(), 1);
+    assert_eq!(
+        (plan.grades[0].name.as_str(), plan.grades[0].score),
+        ("Ada Lovelace", 5.0),
+        "TA edit applied"
+    );
+    assert!(!plan.grades[0].changes);
+    assert_eq!(plan.mark_missing, ["Alan Turing"]);
+    assert_eq!(plan.existing_rubric, None);
+
+    Mock::given(method("POST"))
+        .and(path("/api/v1/courses/1/rubrics"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"rubric": {"id": 9, "data": [
+                {"id": "_q", "description": "Q1", "points": 3.0},
+                {"id": "_s", "description": "Style", "points": 2.0}
+            ]}}),
+        ))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(2)
+        .mount(&canvas)
+        .await;
+    let done = publisher.publish_grades(KEY, true).await.unwrap();
+    let outcome = done.outcome.unwrap();
+    assert!(!done.dry_run && outcome.created_rubric);
+    assert_eq!((outcome.posted, outcome.marked_missing), (1, 1));
+    assert_eq!(
+        outcome.mismatches,
+        Vec::<String>::new(),
+        "Canvas reads back what was posted"
+    );
+    let posted = canvas
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.method.as_str() == "PUT" && r.url.path().ends_with("/submissions/10"))
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&posted.body).unwrap();
+    assert_eq!(body["rubric_assessment"]["_s"]["comments"], "Clear names.");
+}
