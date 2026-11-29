@@ -11,6 +11,7 @@ publish = false
 base64.workspace = true
 flate2.workspace = true
 jsonschema.workspace = true
+lazy-regex.workspace = true
 reqwest.workspace = true
 rstructor = { workspace = true, features = ["derive", "openai"] }
 schemars.workspace = true

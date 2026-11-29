@@ -10,6 +10,7 @@ pub mod catalog;
 mod grader;
 pub mod local;
 pub mod probe;
+pub mod reasoning;
 pub mod rubric_gen;
 pub mod schema;
 

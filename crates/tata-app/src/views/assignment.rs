@@ -45,6 +45,8 @@ struct StudentRow {
     converted: Cell,
     graded: Cell,
     score: Option<String>,
+    /// Score as a share of the maximum, 0–1.
+    share: Option<f64>,
     /// What conversion noticed (unreadable files, skipped figures).
     warnings: Vec<String>,
 }
@@ -164,6 +166,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                 None => Cell::Empty,
             };
             let mut score_text = None;
+            let mut share = None;
             let graded = match grade_results.iter().find(|r| r.student_id == student.id) {
                 Some(r) => match &r.outcome {
                     Ok(v) => {
@@ -181,6 +184,8 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                                 "{:.1} / {:.1}",
                                 scored.report.total, scored.report.max
                             ));
+                            share = (scored.report.max > 0.0)
+                                .then(|| scored.report.total / scored.report.max);
                         }
                         Cell::Ok(None)
                     }
@@ -196,6 +201,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                 converted,
                 graded,
                 score: score_text,
+                share,
                 warnings,
             })
         })
@@ -789,6 +795,16 @@ fn table(state: &Entity<AppState>, rows: &[StudentRow], cx: &App) -> impl IntoEl
                             div()
                                 .text_size(theme.text_size(TextSize::Sm))
                                 .font_weight(FontWeight::MEDIUM)
+                                // Only low scores are tinted, so they stand out.
+                                .when_some(row.share, |d, share| {
+                                    if share < 0.6 {
+                                        d.text_color(theme.colors.danger)
+                                    } else if share < 0.8 {
+                                        d.text_color(theme.colors.warning)
+                                    } else {
+                                        d
+                                    }
+                                })
                                 .child(row.score.clone().unwrap_or_else(|| "—".to_owned())),
                         ),
                 )

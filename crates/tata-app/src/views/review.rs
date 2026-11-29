@@ -29,7 +29,7 @@ use crate::{
     state::AppState,
     views::{
         layout::Width,
-        widgets::{label, tag},
+        widgets::{label, level_tone, rating_chip, tag, tone_colors},
     },
 };
 
@@ -296,7 +296,7 @@ impl Render for ReviewView {
         let submission = div()
             .id("review-submission")
             .flex_1()
-            .min_w_0()
+            .when(!stacked, |d| d.min_w(gpui_kit::px(320.)))
             .min_h_0()
             .when(!stacked, gpui_kit::Styled::h_full)
             .overflow_y_scroll()
@@ -312,7 +312,13 @@ impl Render for ReviewView {
             .map(|d| match width {
                 // One column: the criteria share the height with the text.
                 Width::Compact => d.w_full().flex_1().min_h_0().border_t_1(),
-                Width::Medium | Width::Wide => d.w(gpui_kit::px(panel_width)).flex_none().h_full(),
+                // The panel gives way before the submission gets narrower
+                // than 320 px (a wide saved panel in a smaller window).
+                Width::Medium | Width::Wide => d
+                    .w(gpui_kit::px(panel_width))
+                    .flex_shrink(1.0)
+                    .min_w(gpui_kit::px(crate::state::PANEL_WIDTH.0))
+                    .h_full(),
             })
             .overflow_y_scroll()
             .border_color(theme.colors.border)
@@ -521,32 +527,33 @@ fn criteria_panel(
         // Ratings, highest first; the model's own choice carries a robot.
         let mut levels = div().flex().flex_wrap().gap_1();
         let overridden = !c.rating.eq_ignore_ascii_case(&c.model_rating);
-        for level in &c.levels {
+        for (index, level) in c.levels.iter().enumerate() {
             let chosen = level.eq_ignore_ascii_case(&c.rating);
             let models = level.eq_ignore_ascii_case(&c.model_rating);
             let state = state.clone();
             let criterion = c.criterion.clone();
             let value = level.clone();
-            let mut button = Button::new(
-                SharedString::from(format!("rate-{}-{level}", c.criterion)),
-                level.clone(),
-            )
-            .size(ControlSize::Sm)
-            .variant(if chosen {
-                ButtonVariant::Primary
-            } else {
-                ButtonVariant::Secondary
-            })
-            .on_click(move |_, _, cx| {
-                let value = value.clone();
-                state.update(cx, |s, cx| s.set_rating(student_id, &criterion, value, cx));
-            });
-            if models && overridden {
-                button = button.icon(IconName::Bot);
+            let icon = if models && overridden {
+                Some(IconName::Bot)
             } else if chosen {
-                button = button.icon(IconName::Check);
-            }
-            levels = levels.child(button);
+                Some(IconName::Check)
+            } else {
+                None
+            };
+            levels = levels.child(
+                rating_chip(
+                    SharedString::from(format!("rate-{}-{level}", c.criterion)),
+                    level.clone(),
+                    level_tone(index, c.levels.len()),
+                    chosen,
+                    icon,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    let value = value.clone();
+                    state.update(cx, |s, cx| s.set_rating(student_id, &criterion, value, cx));
+                }),
+            );
         }
         let points_tone = if c.points >= c.max_points {
             Tone::Success
@@ -640,7 +647,7 @@ fn criteria_panel(
         let reasoning = c
             .model_reasoning
             .as_deref()
-            .map(tata_llm::schema::Reasoning::parse);
+            .map(tata_llm::reasoning::Reasoning::parse);
         let theme = cx.theme();
 
         let mut card = div()
@@ -727,42 +734,53 @@ fn criteria_panel(
             card = card.child(header);
             if expanded {
                 let id = &c.criterion;
-                let sections = [
-                    (IconName::Info, "Notes", "pre", r.preamble),
-                    (
-                        IconName::MessageSquareDiff,
-                        "Differences",
-                        "diff",
-                        r.differences,
-                    ),
-                    (IconName::Target, "Why this rating", "why", r.rating),
-                    // The drafted feedback only when it did not become the
-                    // feedback.
-                    (
-                        IconName::Lightbulb,
-                        "Model's note",
-                        "note",
-                        r.feedback.filter(|_| c.model_feedback.is_none()),
-                    ),
-                ];
+                let md = |key: &str, text: String| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(cx.theme().colors.fg_muted)
+                        .child(
+                            MarkdownRenderer::new(
+                                SharedString::from(format!("cot-{key}-{id}")),
+                                SharedString::from(text),
+                            )
+                            .text_size(TextSize::Xs),
+                        )
+                };
+                let section = |icon, title: &'static str| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(label(icon, title, cx))
+                };
                 let mut parts = div().flex().flex_col().gap_3().pl_2();
-                for (icon, title, key, text) in sections {
-                    let Some(text) = text else { continue };
+                if let Some(text) = r.preamble {
+                    parts = parts.child(section(IconName::Info, "Notes").child(md("pre", text)));
+                }
+                let d = r.differences;
+                if !d.is_empty() {
+                    let mut list = section(IconName::MessageSquareDiff, "Differences");
+                    if let Some(text) = d.intro {
+                        list = list.child(md("intro", text));
+                    }
+                    for (n, item) in d.items.into_iter().enumerate() {
+                        list = list.child(difference_row(item, &format!("cot-item{n}-{id}"), cx));
+                    }
+                    if let Some(text) = d.outro {
+                        list = list.child(md("outro", text));
+                    }
+                    parts = parts.child(list);
+                }
+                if let Some(text) = r.rating {
+                    parts = parts
+                        .child(section(IconName::Target, "Why this rating").child(md("why", text)));
+                }
+                // The drafted feedback only when it did not become the
+                // feedback.
+                if let Some(text) = r.feedback.filter(|_| c.model_feedback.is_none()) {
                     parts = parts.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(label(icon, title, cx))
-                            .child(
-                                div().text_color(cx.theme().colors.fg_muted).child(
-                                    MarkdownRenderer::new(
-                                        SharedString::from(format!("cot-{key}-{id}")),
-                                        SharedString::from(text),
-                                    )
-                                    .text_size(TextSize::Xs),
-                                ),
-                            ),
+                        section(IconName::Lightbulb, "Model's note").child(md("note", text)),
                     );
                 }
                 card = card.child(parts);
@@ -771,6 +789,50 @@ fn criteria_panel(
         column = column.child(card);
     }
     column.into_any_element()
+}
+
+/// One difference: an icon colored by its kind, then the text.
+fn difference_row(item: tata_llm::reasoning::Difference, id: &str, cx: &App) -> impl IntoElement {
+    use tata_llm::reasoning::DiffKind;
+    let theme = cx.theme();
+    if item.kind == Some(DiffKind::Heading) {
+        return div()
+            .pt_1()
+            .text_size(theme.text_size(TextSize::Xs))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(item.text)
+            .into_any_element();
+    }
+    let (icon, color) = match item.kind {
+        Some(DiffKind::Met) => (IconName::CircleCheck, tone_colors(Tone::Success, cx).1),
+        Some(DiffKind::Cosmetic) => (IconName::Brush, theme.colors.fg_subtle),
+        Some(DiffKind::Functional) => (IconName::TriangleAlert, tone_colors(Tone::Warning, cx).1),
+        Some(DiffKind::Missing) => (IconName::CircleX, tone_colors(Tone::Danger, cx).1),
+        Some(DiffKind::Heading) | None => (IconName::Dot, theme.colors.fg_subtle),
+    };
+    div()
+        .flex()
+        .items_start()
+        .gap_1p5()
+        .child(
+            div()
+                .pt_0p5()
+                .child(Icon::new(icon).size(IconSize::Sm).color(color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(theme.colors.fg_muted)
+                .child(
+                    MarkdownRenderer::new(
+                        SharedString::from(id.to_owned()),
+                        SharedString::from(item.text),
+                    )
+                    .text_size(TextSize::Xs),
+                ),
+        )
+        .into_any_element()
 }
 
 /// The field and the stored text to put back with Discard.

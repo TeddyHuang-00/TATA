@@ -116,70 +116,6 @@ pub fn normalize_ratings(reply: &mut Value, schema: &Value) {
     }
 }
 
-/// A model's reasoning split along [`CHAIN_OF_THOUGHT`]'s template.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Reasoning {
-    /// Text before the first section (or all of it when the model ignored
-    /// the template).
-    pub preamble: Option<String>,
-    pub differences: Option<String>,
-    /// Why the rating was chosen.
-    pub rating: Option<String>,
-    /// The feedback the model drafted while reasoning.
-    pub feedback: Option<String>,
-}
-
-impl Reasoning {
-    /// Splits `text` at `1. DIFFERENCES:`, `2. RATING:`, `3. FEEDBACK:`
-    /// (numbers, bold, and case optional; each at the start of a line).
-    pub fn parse(text: &str) -> Self {
-        let mut out = Self::default();
-        let mut current: Option<usize> = None;
-        let mut parts: [String; 4] = Default::default();
-        for line in text.lines() {
-            if let Some((section, rest)) = section_heading(line) {
-                current = Some(section);
-                parts[section].push_str(rest);
-                parts[section].push('\n');
-            } else {
-                let part = &mut parts[current.unwrap_or(0)];
-                part.push_str(line);
-                part.push('\n');
-            }
-        }
-        let tidy = |s: &str| {
-            let s = s.trim();
-            (!s.is_empty()).then(|| s.to_owned())
-        };
-        out.preamble = tidy(&parts[0]);
-        out.differences = tidy(&parts[1]);
-        out.rating = tidy(&parts[2]);
-        out.feedback = tidy(&parts[3]);
-        out
-    }
-}
-
-/// `(section index 1–3, text after the colon)` when `line` opens a section.
-fn section_heading(line: &str) -> Option<(usize, &str)> {
-    let mut rest = line.trim_start();
-    rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-    rest = rest.strip_prefix(['.', ')']).unwrap_or(rest).trim_start();
-    rest = rest.trim_start_matches(['*', '#', '_']).trim_start();
-    for (index, label) in [(1, "DIFFERENCES"), (2, "RATING"), (3, "FEEDBACK")] {
-        let Some(head) = rest.get(..label.len()) else {
-            continue;
-        };
-        if !head.eq_ignore_ascii_case(label) {
-            continue;
-        }
-        let after = rest[label.len()..].trim_start_matches(['*', '_']);
-        if let Some(body) = after.strip_prefix(':') {
-            return Some((index, body.trim_start_matches(['*', '_']).trim()));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -235,29 +171,5 @@ mod tests {
         normalize_ratings(&mut reply, &schema);
         assert_eq!(reply["style"]["rating"], "correct");
         assert_eq!(reply["q1_load_data"]["rating"], "nope");
-    }
-
-    #[test]
-    fn reasoning_splits_into_sections() {
-        let r = Reasoning::parse(
-            "1. DIFFERENCES: The output is `144`.\n- one\n\n2. RATING: correct — exact.\n\n3. \
-             FEEDBACK: None needed.",
-        );
-        assert_eq!(r.preamble, None);
-        assert_eq!(
-            r.differences.as_deref(),
-            Some("The output is `144`.\n- one")
-        );
-        assert_eq!(r.rating.as_deref(), Some("correct — exact."));
-        assert_eq!(r.feedback.as_deref(), Some("None needed."));
-
-        let bold = Reasoning::parse("Intro\n**Differences:** none\n**Rating**: full");
-        assert_eq!(bold.preamble.as_deref(), Some("Intro"));
-        assert_eq!(bold.differences.as_deref(), Some("none"));
-        assert_eq!(bold.rating.as_deref(), Some("full"));
-
-        let free = Reasoning::parse("The rating is partial because the plot lacks labels.");
-        assert_eq!(free.differences, None);
-        assert!(free.preamble.is_some());
     }
 }
