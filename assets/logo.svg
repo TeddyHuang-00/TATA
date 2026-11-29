@@ -1,16 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="TATA">
   <rect width="512" height="512" rx="116" fill="#1d1f23"/>
-  <!-- Legs -->
-  <rect x="182" y="300" width="32" height="76" rx="12" fill="#aeb8c3"/>
-  <rect x="298" y="300" width="32" height="76" rx="12" fill="#aeb8c3"/>
-  <!-- Body thickness -->
-  <polygon points="72,250 256,342 440,250 440,272 256,364 72,272" fill="#c3ccd6"/>
-  <polygon points="72,250 164,296 164,318 72,272" fill="#cfa800"/>
-  <!-- Body: a wide diamond with a yellow rear -->
-  <polygon points="72,250 256,158 440,250 256,342" fill="#f4f6f8"/>
-  <polygon points="72,250 164,204 164,296" fill="#ffd400"/>
-  <!-- Face -->
-  <polygon points="176,250 256,210 336,250 256,290" fill="#16191f"/>
-  <circle cx="232" cy="250" r="14" fill="#2fc8ff"/>
-  <circle cx="280" cy="250" r="14" fill="#2fc8ff"/>
+  <g transform="translate(256 256) scale(1.16) translate(-256 -265)">
+    <!-- Legs: sharp triangles tilting outward -->
+    <polygon points="172,304 222,326 154,372" fill="#aeb8c3"/>
+    <polygon points="340,304 290,326 358,372" fill="#aeb8c3"/>
+    <!-- Slab edge -->
+    <polygon points="72,250 256,342 440,250 440,272 256,364 72,272" fill="#c3ccd6"/>
+    <polygon points="72,250 164,296 164,318 72,272" fill="#cfa800"/>
+    <!-- Body: a wide diamond with a yellow rear -->
+    <polygon points="72,250 256,158 440,250 256,342" fill="#f4f6f8"/>
+    <polygon points="72,250 164,204 164,296" fill="#ffd400"/>
+    <!-- Face -->
+    <polygon points="176,250 256,210 336,250 256,290" fill="#16191f"/>
+    <circle cx="232" cy="250" r="14" fill="#2fc8ff"/>
+    <circle cx="280" cy="250" r="14" fill="#2fc8ff"/>
+  </g>
 </svg>
