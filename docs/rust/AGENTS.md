@@ -40,10 +40,13 @@ Secrets come from the environment or the workspace `.env`
 | `set_override` | write | Change a criterion's rating/feedback, or `clear` to restore the model's |
 | `run_stages`, `job_status`, `list_jobs`, `cancel_job` | write / read | Background runs; poll until the job is no longer `running` |
 | `get_rubric`, `validate_rubric`, `save_rubric` | read / write | Library rubrics |
+| `draft_rubric` | write (model) | Draft a rubric from the assignment's instructions; `save_as` stores it |
 | `rename` | write | A local name for a course or assignment (Canvas keeps its own) |
-
-Publishing grades to Canvas will be added in phase 7. Agents may publish, but
-it will be a dry run unless the call sets `confirm: true`.
+| `analyze_assignment` | read | Class statistics and per-criterion breakdown |
+| `check_similarity`, `list_similar_pairs`, `compare_pair` | write / read | Overlap within one assignment; a pair side by side with shared spans |
+| `set_similarity_template` | write | Starter file (any convertible format) whose text never counts; rechecks |
+| `check_course_similarity`, `course_similarity` | write / read | Every assignment of a course; repeat pairs and students, `unchecked` with reasons |
+| `publish_grades` | write (Canvas) | Dry run unless `confirm: true` |
 
 ## CLI with `--json`
 
@@ -56,6 +59,8 @@ tata override 12345/67890 4242 style --rating correct
 tata override 12345/67890 4242 style --clear
 tata --json run 12345/67890 -s convert,grade,score   # progress on stderr only
 tata rename 12345/67890 "Lab 1"           # or a course: tata rename 12345 "CS 1010"
+tata similarity 12345/67890 --template starter.ipynb   # or --no-template
+tata integrity 12345 --check              # check every assignment, then the course view
 tata --json model presets                 # provider presets (models.dev catalog, bundled)
 tata model available deepseek             # models the server offers now
 tata model test deepseek                  # a one-word request

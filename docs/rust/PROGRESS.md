@@ -212,6 +212,16 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - **Shortcuts** (`keys.rs`, `?` overlay), close to the v1 TUI; letter keys bound with `Tata && !ElyInput` so typing never triggers them. `KeyBinding::new` cannot parse `secondary-`, so a macro picks cmd/ctrl.
 - Driving the app with keys on niri: run it under XWayland (`env -u WAYLAND_DISPLAY`) and use `xdotool key --window`.
 
+## UI round (2026-11-29, after v2.2.0)
+- **Layout**: the sidebar's header and footer stay fixed (only the list scrolls); the sidebar and the grading panel resize by dragging their edges (remembered). Assignments and library items sort naturally (2.08 before 10.07).
+- **Review**: figures appear in place (`tata_convert::figure_files` maps markers back to saved images from file names, so old conversions resolve without reconverting), captioned "sent to the model" or "not sent: visual grading is off"; rendered pages follow. Grades by component: rating (model's choice marked), feedback editable (Save / Discard / Use the model's), reasoning split by `tata_llm::schema::Reasoning` into Differences / Why this rating, open where points were lost. ←/→ and [/] step through students.
+- **Service fix**: a rating or feedback equal to the model's is stored as no edit, so restoring one half keeps the other (clicking the model's rating used to wipe an edited feedback).
+- **Similarity**: starter template per assignment (`set_similarity_template`; any convertible file, checked by converting, copied to `template/`, results rechecked); CLI `--template/--no-template`, MCP `set_similarity_template`. Course page: Check all assignments (`check_course_similarity`, CLI `integrity --check`, MCP), numbers instead of a long caption, assignments left out with reasons, pair rows with names on their own line and one chip per assignment (unusual ones first, "+N more"), 30 pairs per page, and the repeat-students list (computed before but never shown).
+- **Library**: rename (updates every setting that names the item) and delete (refused while in use); Draft with AI next to the rubric picker (service `draft_rubric` was CLI/MCP only).
+- **Feedback**: action errors and finished runs show as toasts instead of replacing the window with "Workspace unavailable".
+- **Text and icons**: stage buttons, table cells, publish facts and lists, similarity channels, class results as tags/numbers; conversion warnings and long errors on hover; publish errors split into a list with the hint apart; Cancel after arming a send.
+- Not verified by hand: dragging (synthetic pointer events do not reach the window under niri), the native file picker, and Draft with AI (needs a model; not run against the real workspace).
+
 ## Open risks / notes
 
 - Local 27B grading is model-bound (~7 min/submission with thinking). Consider defaulting `max_parallel` to Ollama's `OLLAMA_NUM_PARALLEL`, or suggesting a smaller/faster model in setup.

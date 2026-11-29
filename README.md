@@ -157,13 +157,18 @@ Open **TATA** (`tata-gui`). Setup walks you through three steps:
 1. Choose a **rubric** and a **model** at the top (the card turns amber until both are set). Write
    or edit rubrics in the **Library**, or draft one from the assignment's instructions.
 2. Press **Run all**. Stop finishes the students in progress.
-3. **Review**: click a student, check each criterion, click another rating to correct it.
-4. **Similarity**: check for shared code and prose; open a pair to compare.
+3. **Review**: click a student. Figures sit where they were in the submission (marked when the
+   model did not see them). Each criterion shows its rating, the feedback (edit it and Save), and
+   the model's reasoning split into differences and why. Click another rating to correct it.
+4. **Similarity**: give the starter notebook or handout as a template (any format TATA reads) so its
+   text does not count, then check for shared code and prose; open a pair to compare. The course
+   page checks every assignment at once and shows pairs who overlap again and again.
 5. **Publish**: read the dry run, then send.
 
-Rename a course or assignment with the pencil by its title (the name changes in TATA only). Press
-**?** for keyboard shortcuts: **J/K** move between assignments, **F/P/G/S** run single stages,
-**Esc** backs up a level, and more.
+Rename a course or assignment with the pencil by its title (the name changes in TATA only). Drag
+the edge of the sidebar or the grading panel to resize it. Press **?** for keyboard shortcuts:
+**J/K** move between assignments, **←/→** between students, **F/P/G/S** run single stages, **Esc**
+backs up a level, and more.
 
 ## 🤖 For scripts and agents
 
@@ -176,6 +181,7 @@ tata run 12345/67890                    # fetch, convert, grade, score
 tata grade 12345/67890 4242             # one student's criteria
 tata override 12345/67890 4242 style --rating correct
 tata similarity 12345/67890 --check
+tata integrity 12345 --check            # every assignment of a course
 tata publish 12345/67890                # dry run; add --yes to send
 tata model presets deepseek             # provider presets; 'model test <name>' tries one
 tata rename 12345/67890 "Lab 1"         # a local name
