@@ -89,7 +89,7 @@ jobs:
           for f in dl/*.tar.xz; do tar -xJf "$f" -C dl; done
           for target in x86_64:amd64 aarch64:arm64; do
             triple=${target%%:*}-unknown-linux-gnu arch=${target##*:}
-            for pkg in tata:tata-cli tata-gui:tata-app; do
+            for pkg in tata-cli:tata-cli tata-gui:tata-app; do
               name=${pkg%%:*} dir=dl/${pkg##*:}-$triple
               # nfpm expands variables in version and arch, not in file paths.
               rm -rf stage && mkdir stage && cp "$dir"/tata* stage/
@@ -97,6 +97,10 @@ jobs:
                 ARCH=$arch VERSION=$VERSION ./nfpm package -f "packaging/nfpm-$name.yaml" -p "$fmt" -t out/
               done
             done
+          done
+          # `tata`: installs both, for any architecture.
+          for fmt in deb rpm; do
+            ARCH=all VERSION=$VERSION ./nfpm package -f packaging/nfpm-tata.yaml -p "$fmt" -t out/
           done
           (cd out && for f in *; do sha256sum "$f" > "$f.sha256"; done)
           ls -l out
@@ -106,9 +110,6 @@ jobs:
     needs: setup
     if: inputs.aur != false
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        package: [tata-bin, tata-gui-bin]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -126,12 +127,13 @@ jobs:
               -e "s/@SHA_CLI_AARCH64@/$(sha tata-cli-aarch64-unknown-linux-gnu)/" \
               -e "s/@SHA_APP_X86_64@/$(sha tata-app-x86_64-unknown-linux-gnu)/" \
               -e "s/@SHA_APP_AARCH64@/$(sha tata-app-aarch64-unknown-linux-gnu)/" \
-              "packaging/aur/${{ matrix.package }}.PKGBUILD" > aur/PKGBUILD
+              packaging/aur/PKGBUILD > aur/PKGBUILD
           cat aur/PKGBUILD
+      # One split package base: tata-cli-bin, tata-gui-bin, and tata-bin (both).
       - name: Publish to the AUR
         uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
         with:
-          pkgname: ${{ matrix.package }}
+          pkgname: tata-bin
           pkgbuild: aur/PKGBUILD
           commit_username: TeddyHuang-00
           commit_email: TeddyHuang-00@users.noreply.github.com
@@ -181,7 +183,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           gh label create automerge --repo "$TAP" --color 0e8a16 \
             --description "Opened by a release; pr-pull or merge once tests pass" 2>/dev/null || true
-          # The formula (bottled by brew test-bot, published by brew pr-pull) and
+          # The tata-cli formula (bottled by brew test-bot, published by brew pr-pull) and
           # the cask (nothing to bottle) go in separate pull requests.
           open_pr() { # branch, file, title
             git checkout -q main
@@ -195,8 +197,8 @@ jobs:
           }
           mkdir -p Formula Casks
           sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA_SOURCE@/$source_sha/" \
-            ../tata/packaging/homebrew/tata.rb > Formula/tata.rb
-          open_pr "tata-$VERSION" Formula/tata.rb "tata $VERSION"
+            ../tata/packaging/homebrew/tata-cli.rb > Formula/tata-cli.rb
+          open_pr "tata-cli-$VERSION" Formula/tata-cli.rb "tata-cli $VERSION"
           git checkout -q main
           sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA_APP_ZIP@/$zip_sha/" \
             ../tata/packaging/homebrew/tata-gui.rb > Casks/tata-gui.rb

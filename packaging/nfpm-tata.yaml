@@ -1,7 +1,7 @@
-# The command-line tool and MCP server. Built by .github/workflows/publish-packages.yml
-# from the release binaries: ARCH and VERSION come from the environment; the binary is staged in stage/.
+# `tata`: installs both the command-line tool and the desktop app. Built by
+# .github/workflows/publish-packages.yml; VERSION comes from the environment.
 name: tata
-arch: ${ARCH}
+arch: all
 platform: linux
 version: ${VERSION}
 section: education
@@ -9,12 +9,17 @@ priority: optional
 maintainer: TeddyHuang-00 <TeddyHuang-00@users.noreply.github.com>
 description: |
   Grade Canvas assignments with AI, and stay in control.
-  The TATA command-line tool and MCP server.
+  Installs the TATA command-line tool and desktop app.
 homepage: https://github.com/TeddyHuang-00/TATA
 license: MIT
+depends:
+  - tata-cli (= ${VERSION})
+  - tata-gui (= ${VERSION})
+overrides:
+  rpm:
+    depends:
+      - tata-cli = ${VERSION}
+      - tata-gui = ${VERSION}
 contents:
-  - src: stage/tata
-    dst: /usr/bin/tata
-    file_info: { mode: 0755 }
   - src: LICENSE
     dst: /usr/share/licenses/tata/LICENSE

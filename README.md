@@ -89,14 +89,26 @@ from inside the app.
 
 ## 📦 Install
 
-| System | Desktop app | Command-line tool and MCP server |
-|---|---|---|
-| macOS (Homebrew) | `brew install --cask teddyhuang-00/app/tata-gui` | `brew install teddyhuang-00/app/tata` |
-| Arch Linux (AUR) | `yay -S tata-gui-bin` | `yay -S tata-bin` |
-| Debian / Ubuntu | `.deb` from the [latest release][latest] | `.deb` from the [latest release][latest] |
-| Fedora / openSUSE | `.rpm` from the [latest release][latest] | `.rpm` from the [latest release][latest] |
-| macOS / Linux (script) | `curl -LsSf https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.sh \| sh` | same with `tata-cli-installer.sh` |
-| Windows (PowerShell) | `irm https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.ps1 \| iex` | same with `tata-cli-installer.ps1` |
+| System | Both | Desktop app only | Command line only |
+|---|---|---|---|
+| macOS (Homebrew) | `brew install teddyhuang-00/app/tata-cli teddyhuang-00/app/tata-gui` | `brew install --cask teddyhuang-00/app/tata-gui` | `brew install teddyhuang-00/app/tata-cli` |
+| Arch Linux (AUR) | `yay -S tata-bin` | `yay -S tata-gui-bin` | `yay -S tata-cli-bin` |
+| Debian / Ubuntu | `tata` `.deb` | `tata-gui` `.deb` | `tata-cli` `.deb` |
+| Fedora / openSUSE | `tata` `.rpm` | `tata-gui` `.rpm` | `tata-cli` `.rpm` |
+
+The `.deb` and `.rpm` files are on the [latest release][latest]; install `tata` together with the
+other two, e.g. `sudo apt install ./tata_*.deb ./tata-cli_*_amd64.deb ./tata-gui_*_amd64.deb`.
+Without a package manager, use the install scripts (macOS and Linux, then Windows):
+
+```sh
+curl -LsSf https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.sh | sh   # app
+curl -LsSf https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-cli-installer.sh | sh   # CLI
+```
+
+```powershell
+irm https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.ps1 | iex
+irm https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-cli-installer.ps1 | iex
+```
 
 Every channel has builds for Intel/AMD and ARM. There is nothing else to install: no Python, no
 packages. On macOS, the release also has `TATA-<version>-macos-universal.zip` with **TATA.app**
