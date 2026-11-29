@@ -520,9 +520,9 @@ mod tests {
     fn courses_and_assignments_round_trip_and_layer_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace::init(tmp.path()).unwrap();
-        let course = ws.add_course(271_218, "ITCS 5153 — Applied AI").unwrap();
+        let course = ws.add_course(12_345, "CS 1010 — Intro to AI").unwrap();
         // Adding twice returns the same course.
-        assert_eq!(ws.add_course(271_218, "ignored").unwrap(), course);
+        assert_eq!(ws.add_course(12_345, "ignored").unwrap(), course);
         let lab = ws.add_assignment(&course, 42, "Lab 1").unwrap();
         ws.add_assignment(&course, 7, "Exam").unwrap();
 
@@ -538,7 +538,7 @@ mod tests {
         // Workspace says ollama; course overrides; assignment adds the rubric.
         fs::write(
             course.dir.join(COURSE_FILE),
-            "[course]\nid = 271218\nname = 'ITCS 5153'\n[grading]\nmax_parallel = 3\n",
+            "[course]\nid = 12345\nname = 'CS 1010'\n[grading]\nmax_parallel = 3\n",
         )
         .unwrap();
         fs::write(

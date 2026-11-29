@@ -16,7 +16,7 @@ pub struct AssignmentKey {
 impl std::str::FromStr for AssignmentKey {
     type Err = String;
 
-    /// Parses `course/assignment`, e.g. `271218/3051819`.
+    /// Parses `course/assignment`, e.g. `12345/67890`.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let (c, a) = s
             .split_once('/')

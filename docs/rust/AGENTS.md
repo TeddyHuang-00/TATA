@@ -49,11 +49,11 @@ it will be a dry run unless the call sets `confirm: true`.
 Every command accepts `--json` and prints the same shapes the MCP tools return:
 
 ```sh
-tata --json status 271218/3051819           # students, stage state, scores
-tata --json grade 271218/3051819 48650      # one student's criteria
-tata override 271218/3051819 48650 style --rating correct
-tata override 271218/3051819 48650 style --clear
-tata --json run 271218/3051819 -s convert,grade,score   # progress on stderr only
+tata --json status 12345/67890           # students, stage state, scores
+tata --json grade 12345/67890 4242      # one student's criteria
+tata override 12345/67890 4242 style --rating correct
+tata override 12345/67890 4242 style --clear
+tata --json run 12345/67890 -s convert,grade,score   # progress on stderr only
 ```
 
 Exit codes: `0` success, `1` error (with `--json`, `{"error": "…"}` on stdout),

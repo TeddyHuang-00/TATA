@@ -276,7 +276,7 @@ fn course_section(
     section.max_w(px(260.))
 }
 
-/// Canvas course names are long ("202680-Fall 2026-ITCS-5153-051:…");
+/// Canvas course names are long ("202610-Spring 2026-CS-1010-001:…");
 /// keep the part a person would say.
 pub fn short_course_name(name: &str) -> String {
     let parts: Vec<&str> = name.split('-').collect();
@@ -360,12 +360,12 @@ mod tests {
     #[test]
     fn course_names_are_shortened() {
         assert_eq!(
-            short_course_name("202680-Fall 2026-ITCS-5153-051:ITCS-5153-081_Combined"),
-            "ITCS 5153 · Fall 2026"
+            short_course_name("202610-Spring 2026-CS-1010-001:CS-1010-002_Combined"),
+            "CS 1010 · Spring 2026"
         );
         assert_eq!(
-            short_course_name("Sandbox Course-nhuang1"),
-            "Sandbox Course-nhuang1"
+            short_course_name("Sandbox Course-jdoe"),
+            "Sandbox Course-jdoe"
         );
     }
 }

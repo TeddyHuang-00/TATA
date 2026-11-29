@@ -67,10 +67,7 @@ fn v1_file_names_map_to_students() {
     assert_eq!(student_of("415019"), Some(415_019));
     assert_eq!(student_of("md"), None);
     assert_eq!(student_of("12abc.py"), None);
-    assert_eq!(
-        library_name(Path::new("a/ITCS5153-6-13.toml")),
-        "ITCS5153-6-13"
-    );
+    assert_eq!(library_name(Path::new("a/CS1010-6-13.toml")), "CS1010-6-13");
     assert_eq!(
         library_name(Path::new("a/my rubric (v2).toml")),
         "my rubric -v2-"

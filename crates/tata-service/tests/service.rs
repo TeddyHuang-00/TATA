@@ -313,8 +313,8 @@ async fn unknown_things_have_helpful_errors() {
             .contains("no rubric")
     );
     assert!(service.job_status(42).is_err());
-    assert!("271218/3051819".parse::<AssignmentKey>().is_ok());
-    assert!("271218".parse::<AssignmentKey>().is_err());
+    assert!("12345/67890".parse::<AssignmentKey>().is_ok());
+    assert!("12345".parse::<AssignmentKey>().is_err());
 }
 
 #[tokio::test]

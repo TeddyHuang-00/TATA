@@ -46,7 +46,7 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 
 ## Phase 2 — done
 
-`crates/tata-canvas`, 13 tests (wiremock) + `examples/canvas_smoke.rs` (read-only, verified against the real UNCC Canvas on 2026-11-28: profile, 16 courses / 5 teaching, assignment listing with pagination).
+`crates/tata-canvas`, 13 tests (wiremock) + `examples/canvas_smoke.rs` (read-only, verified against a real Canvas site on 2026-11-28: profile, 16 courses / 5 teaching, assignment listing with pagination).
 
 - `CanvasClient`: profile, courses (+ enrollment roles), assignments, submissions (+user), streaming atomic downloads. Link-header pagination; exponential-backoff retries on 429 / 5xx / 403 with `X-Rate-Limit-Remaining: 0`; errors worded for TAs (bad URL, rejected token, no access).
 - `fetch::fetch_assignment`: replaces `canvas_fetch.fetch_assignment` + `.cache/fetch.json` + `alias.toml` seeding.
@@ -59,7 +59,7 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 ## Phase 3 — done
 
 `crates/tata-convert`, 23 tests + examples `corpus` (bulk check), `convert_one`, `render_one`.
-**Real corpus (data/271218): all 2572 supported files convert, 0 failures, 5.8 s total** (notebooks/HTML/text ≈ 0.5 s; PDFs ≈ 11 ms each).
+**Real corpus (one real course): all 2572 supported files convert, 0 failures, 5.8 s total** (notebooks/HTML/text ≈ 0.5 s; PDFs ≈ 11 ms each).
 
 | Format | Library | Python equivalent |
 |---|---|---|
@@ -85,7 +85,7 @@ Findings while checking against real data:
 - `crates/tata-llm` (12 tests): runtime per-rubric JSON schema (reasoning → rating enum with level guidance → feedback), struct-llm forced tool call / `json_schema` / `json` modes, jsonschema validation + up to 2 re-asks, retries with backoff (Retry-After), image shedding on context overflow, friendly errors, token usage; `local::ollama_models` detection.
 - `crates/tata-pipeline` (9 tests incl. end-to-end with a mocked model): fetch/convert/grade/score stages, input-hash caching in the store, typed events, cancellation, per-student failures, hooks (any executable), env/keyring secrets trait.
 - `crates/tata-cli` → `tata` binary: `init`, `courses`, `assignments`, `import`, `run [-s stages]`, `scores`.
-- Real run (2026-11-28, UNCC Canvas, assignment 3051819, 56 submissions): init+import+fetch+convert **1.5 s**; rerun fully cached. Grading with local Ollama qwen3.8 (27B) is slow (~7 min/student, model-bound); first 8 graded: 6 identical to the Python run, 2 one "partial" stricter (mean |Δ| 4.7/100).
+- Real run (2026-11-28, a real Canvas course, 56 submissions): init+import+fetch+convert **1.5 s**; rerun fully cached. Grading with local Ollama qwen3.8 (27B) is slow (~7 min/student, model-bound); first 8 graded: 6 identical to the Python run, 2 one "partial" stricter (mean |Δ| 4.7/100).
 - `RUSTSEC-2026-0436` (calamine via anytomd) mitigated: Office files need a ZIP signature; panics caught per file; ignored in deny.toml until anytomd updates.
 
 ### Intentional behavior changes
@@ -97,7 +97,7 @@ Findings while checking against real data:
 
 `crates/tata-app` → `tata-gui` (gpui + Ely). Screens, all checked on the real workspace:
 - **Setup** (first run, or sidebar "Setup & import"): Canvas URL + token → keyring, live "Connected as …"; default provider, Ollama auto-detect with one-click model; teaching courses → assignments → Import.
-- **Shell**: sidebar of courses (names shortened, e.g. "ITCS 5153 · Fall 2026") → assignments, running indicator.
+- **Shell**: sidebar of courses (names shortened, e.g. "CS 1010 · Spring 2026") → assignments, running indicator.
 - **Assignment page**: Run all / Stop, per-stage buttons, rubric & model chips (amber when missing), counts, live progress, student table (on time/late/missing, converted, graded, score, inline errors).
 - **Review**: rendered submission | per-criterion cards with one-click rating override (saved to store, "edited" badge), feedback, model reasoning, Previous/Next.
 - Launch args: `tata-gui setup`, `tata-gui <course>/<assignment>[/<student>]`; `TATA_WORKSPACE` honored.
@@ -114,7 +114,7 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - `tata mcp`: 17 tools (rmcp 3.12, stdio, no chrono), read-only/destructive/idempotent/open-world annotations, workflow instructions. Checked with a JSON-RPC client on the real workspace; `crates/tata-cli/tests/mcp.rs` covers it in CI.
 - App: overrides and review data via the service, "edited via MCP/CLI/app" badges, live refresh from other processes (verified with a CLI override while the review was open), "Running in MCP/CLI" when another front end holds the lock.
 
-## Real grading run results (2026-11-28, 3051819, local Ollama qwen3.8)
+## Real grading run results (2026-11-28, one essay assignment, local Ollama qwen3.8)
 
 - First pass, `max_parallel = 8`: 46 graded, 10 timed out (requests queued behind Ollama's serial processing passed the 10-min client timeout). Fixed in `fix(llm)`: timeouts are reported as such and not retried.
 - Retry with `max_parallel = 2`: the remaining 10 graded in 14 min 40 s (~1.5 min each), 0 failures; the 46 done were skipped. **All 56 graded.** Follow-up: default local providers to low parallelism.
@@ -126,7 +126,7 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - Store migration 3 (`similarity_pairs`, `similarity_runs`); `[plagiarism] template_file` for starter code.
 - Service `check_similarity` / `similarity` / `compare_pair`; CLI `tata similarity [--check] [--min]`, `tata compare`; MCP `check_similarity`, `list_similar_pairs`, `compare_pair`.
 - App: Students / Similarity tab, ranked pairs, side-by-side view with shared passages highlighted.
-- Real data: on Python's processed files the same essay pairs surface as copydetect's; on 3051819 (56 essays) nothing reaches 80 %, top pair 35 % = stock phrases (verified in the side-by-side view).
+- Real data: on Python's processed files the same essay pairs surface as copydetect's; on one essay assignment (56 essays) nothing reaches 80 %, top pair 35 % = stock phrases (verified in the side-by-side view).
 
 ### Intentional behavior changes
 - Channels with < 60 covered characters are not judged (copydetect rated a 33-char one-liner 97 % against longer essays containing it).
@@ -135,7 +135,7 @@ Usage guide: [AGENTS.md](AGENTS.md).
 ### Added after the core
 - **Course-wide aggregate** (`aggregate.rs`): logit z-scores per assignment, Stouffer across assignments for pairs, Gumbel-fitted best matches for students. CLI `tata integrity <course>`, MCP `course_similarity`, app course page (click a course in the sidebar) with per-assignment chips that open the comparison.
 - **Class-wide boilerplate** (`drop_common`): passages in ≥ 30 % of submissions (≥ 5) are ignored, as MOSS does, so unconfigured starter notebooks stop making every pair look copied. Similarity stays a share of the whole submission.
-- Real course, 5 assignments: flagged pairs per assignment 0 / 4 / 0 / 1 / 0 (before class-wide boilerplate: 3042864 had 174); course aggregate flags 4 recurring pairs in 15 ms.
+- Real course, 5 assignments: flagged pairs per assignment 0 / 4 / 0 / 1 / 0 (before class-wide boilerplate: one lab had 174); course aggregate flags 4 recurring pairs in 15 ms.
 
 ### Intentional behavior changes (aggregate)
 - **False-discovery-rate control.** Flags use Benjamini–Hochberg at α instead of a plain p < α; with ~1,500 pairs the plain rule flagged ~15–19 pairs by chance (it did on the real course).
@@ -150,7 +150,7 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - `tata-canvas::publish`: `plan` (reads only) / `execute` (writes, then re-reads to verify). Rubric rescaled to `points_possible` on the half-point grid; generic rating labels (Correct/Partial/Incorrect for lab-prompt assignments, else Perfect/Flawed/Invalid); criterion descriptions never sent; effective grades (TA edits + their feedback) posted with per-criterion comments; non-submitters marked `missing` (excused untouched); existing late deductions reported; an attached Canvas rubric is checked during the dry run and every name/point mismatch listed.
 - Service `publish_grades(key, confirm)`, CLI `tata publish [--yes]`, MCP `publish_grades {confirm}` (destructive/open-world), app Publish tab (dry run on open, two-step send).
 - **Tested against wiremock only; the real course received dry runs (GETs) only** — per the user's instruction not to publish during development.
-- Real dry run of 3051819 found its Canvas rubric (4/2/2/2 points, differently spelled names) does not match the local rubric (equal weights): publishing is refused with the full list of differences.
+- A real dry run found its Canvas rubric (4/2/2/2 points, differently spelled names) does not match the local rubric (equal weights): publishing is refused with the full list of differences.
 
 ### Intentional behavior changes
 - Grades include TA overrides and their feedback (Python published raw model ratings).
@@ -158,7 +158,7 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - An attached rubric is validated during the dry run, not only at send time.
 
 ### Analysis — done
-- Service `analysis` (mean, median, sample stdev, range, grade bands; per criterion average, full/zero-credit rates, rating counts; TA edits included), CLI `tata analyze`, MCP `analyze_assignment`, app insights card on the Students tab. Real 3051819: mean 92.0, median 100, no zero-credit answers.
+- Service `analysis` (mean, median, sample stdev, range, grade bands; per criterion average, full/zero-credit rates, rating counts; TA edits included), CLI `tata analyze`, MCP `analyze_assignment`, app insights card on the Students tab. Real essay assignment: mean 92.0, median 100, no zero-credit answers.
 
 ### Rubric drafting — done
 - `tata-llm::rubric_gen` with **rstructor** (fixed output shape; grading keeps struct-llm's runtime schema). Same two calls as Python (audit of values the assignment leaves open, then the rubric). Service `draft_rubric` (never overwrites), CLI `tata rubric draft [--save-as]`, MCP `draft_rubric`. Library names are checked before the model call and may contain dots.
@@ -168,7 +168,7 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - App Library page: Rubrics / Prompts / Models edited as text with live validation (rubric problems or criteria preview with total; provider problems); Save only when valid and changed.
 
 ### Deferred (user decision 2026-11-29)
-- **Exam mode** — deferred; the Python version stays available for exams until it is ported generically (question mapping from the keys file). Exam mode (`exam.py`): real data exists (3058432 Midterm: per-student Markdown with per-question variant headings, variant keys TOML, Python's graded results and exported grade/comment CSVs) for a parity test. Python hardcodes this exam's question ranges; a port would take question mapping from the keys file instead.
+- **Exam mode** — deferred; the Python version stays available for exams until it is ported generically (question mapping from the keys file). Exam mode (`exam.py`): real data exists (a midterm: per-student Markdown with per-question variant headings, variant keys TOML, Python's graded results and exported grade/comment CSVs) for a parity test. Python hardcodes this exam's question ranges; a port would take question mapping from the keys file instead.
 
 ## Phase 8 — done
 - **Packaging** — cargo-dist 0.34: `tata` and `tata-gui` for macOS (arm64/x86_64), Linux x86_64, Windows x86_64, shell + PowerShell installers, on version tags (`.github/workflows/release.yml`). Linux builds install gpui's system libraries. Release sizes: tata 43 MB, tata-gui 92 MB.

@@ -70,12 +70,12 @@ Pick the assignment in the sidebar.
 ## For scripts and agents
 
 ```sh
-tata --json status 271218/3051819          # every student, stage state, score
-tata run 271218/3051819                    # fetch, convert, grade, score
-tata grade 271218/3051819 48650            # one student's criteria
-tata override 271218/3051819 48650 style --rating correct
-tata similarity 271218/3051819 --check
-tata publish 271218/3051819                # dry run; add --yes to send
+tata --json status 12345/67890          # every student, stage state, score
+tata run 12345/67890                    # fetch, convert, grade, score
+tata grade 12345/67890 4242            # one student's criteria
+tata override 12345/67890 4242 style --rating correct
+tata similarity 12345/67890 --check
+tata publish 12345/67890                # dry run; add --yes to send
 tata mcp                                   # MCP server over stdio
 ```
 
