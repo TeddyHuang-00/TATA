@@ -127,6 +127,8 @@ enum Command {
         #[arg(long)]
         min: Option<f64>,
     },
+    /// Pairs and students who overlap unusually across a course's checked assignments.
+    Integrity { course: u64 },
     /// Show what two students' submissions share.
     Compare {
         target: AssignmentKey,
@@ -206,6 +208,20 @@ fn main() -> ExitCode {
         )
         .with_writer(std::io::stderr)
         .init();
+    // `tata … | head` closes stdout early; exit quietly instead of panicking.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        if message.contains("failed printing to stdout") && message.contains("Broken pipe") {
+            std::process::exit(0);
+        }
+        default_hook(info);
+    }));
     let cli = Cli::parse();
     let json = cli.json;
     let runtime = match tokio::runtime::Runtime::new() {
@@ -495,6 +511,37 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 println!("{} pair(s) at or above {:.0} %", r.pairs.len(), r.threshold);
                 for p in &r.pairs {
                     println!("{:5.1} %  {} ↔ {}", p.score, p.name_a, p.name_b);
+                }
+            })?;
+        }
+        Command::Integrity { course } => {
+            let report = open(&root, Source::Cli)?.course_similarity(course)?;
+            emit(json, &report, |r| {
+                println!("{} checked assignment(s)", r.assignments.len());
+                println!("\nPairs (combined z, p):");
+                for p in &r.pairs {
+                    let flag = if p.flagged { "FLAG" } else { "    " };
+                    let shares: Vec<String> = p
+                        .evidence
+                        .iter()
+                        .map(|e| format!("{:.0}%", e.similarity))
+                        .collect();
+                    println!(
+                        "{flag} z={:5.2} p={:.4}  {} ↔ {}  [{}]",
+                        p.combined_z,
+                        p.p_value,
+                        p.name_a,
+                        p.name_b,
+                        shares.join(" ")
+                    );
+                }
+                println!("\nStudents (best match per assignment):");
+                for st in r.students.iter().take(10) {
+                    let flag = if st.flagged { "FLAG" } else { "    " };
+                    println!(
+                        "{flag} z={:5.2} p={:.4}  {}",
+                        st.combined_z, st.p_value, st.name
+                    );
                 }
             })?;
         }
