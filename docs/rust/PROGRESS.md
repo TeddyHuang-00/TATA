@@ -178,6 +178,16 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - **Python removed** (user decision 2026-11-29). The last commit with it is tagged `prototype` (pushed). Exam mode still needs v1 until it is ported.
 - Rubric drafting now uses grading's 10-minute timeout and one retry (a stalled local server took 22 minutes to fail).
 
+## Release readiness (2026-11-29)
+- **VCS** — jj; the Python version is tagged `prototype` (pushed); `main` is the Rust app.
+- **Practices shared with the other projects** — nightly rustfmt config (std/external/crate groups, crate-level imports, wrapped comments); every dependency inherited from the workspace (`cargo autoinherit --prefer-simple-dotted`), manifests sorted (`cargo sort`, `sort-derives`); clippy all/pedantic/nursery with `unwrap_used`/`expect_used` denied outside tests; typos and machete; `just format/check/fix/test/release`; git-cliff release notes.
+- **Toolchain** — no pin: CI and release builds use the newest stable (`rustup update` in dist's build setup), nightly for rustfmt only; MSRV declared in Cargo.toml/clippy.toml. Renovate groups Cargo and Actions updates (not dist's generated release.yml, not the pinned Ely revision).
+- **CI** (`ci.yml`) — format, hygiene (typos, machete, cargo sort, cargo-deny), clippy, tests on Linux/macOS/Windows.
+- **Updates** — `tata-update` (axoupdater): the app checks GitHub at launch and installs through the official installer (or links the download for source builds); `tata update [--check]`. Installers and updates only replace binaries in `~/.cargo/bin`; existing workspaces are never reseeded (deleted starter items stay deleted).
+- **Layout** — three widths: the sidebar folds to a rail under 900 px; review, library, similarity, and the assignment header rearrange instead of clipping; 640×480 minimum.
+- **Privacy** — docs and tests use neutral example ids; no course, student, or institution data in the tree.
+- **Logo** — `assets/logo.svg`, original design.
+
 ## Open risks / notes
 
 - Local 27B grading is model-bound (~7 min/submission with thinking). Consider defaulting `max_parallel` to Ollama's `OLLAMA_NUM_PARALLEL`, or suggesting a smaller/faster model in setup.
