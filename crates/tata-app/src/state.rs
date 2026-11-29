@@ -38,6 +38,9 @@ pub struct Preferences {
     pub ui_scale: f32,
     #[serde(default)]
     pub density: Density,
+    /// Courses folded in the sidebar.
+    #[serde(default)]
+    pub collapsed_courses: std::collections::BTreeSet<u64>,
 }
 
 const fn default_scale() -> f32 {
@@ -270,6 +273,8 @@ pub struct AppState {
     pub density: Density,
     /// Settings, when open, at this section.
     pub settings: Option<SettingsSection>,
+    /// Courses folded in the sidebar (saved in preferences).
+    pub collapsed: std::collections::BTreeSet<u64>,
     /// A newer release of TATA, when one was found at startup.
     pub update: Option<UpdateState>,
     pub pipeline: Option<Pipeline>,
@@ -309,6 +314,7 @@ impl AppState {
             ui_scale: prefs.ui_scale,
             density: prefs.density,
             settings: None,
+            collapsed: prefs.collapsed_courses,
             update: None,
             pipeline: None,
             service: None,
@@ -350,6 +356,17 @@ impl AppState {
         self.appearance = prefs.appearance;
         self.ui_scale = prefs.ui_scale;
         self.density = prefs.density;
+        cx.notify();
+    }
+
+    /// Folds or unfolds a course in the sidebar, and remembers it.
+    pub fn toggle_course(&mut self, course_id: u64, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&course_id) {
+            self.collapsed.insert(course_id);
+        }
+        let mut prefs = Preferences::load();
+        prefs.collapsed_courses.clone_from(&self.collapsed);
+        prefs.save();
         cx.notify();
     }
 
@@ -571,6 +588,10 @@ impl AppState {
 
     pub fn select(&mut self, course_id: u64, assignment_id: u64, cx: &mut Context<Self>) {
         self.settings = None;
+        // Never hide the open assignment in a folded course.
+        if self.collapsed.contains(&course_id) {
+            self.toggle_course(course_id, cx);
+        }
         self.selected = Some((course_id, assignment_id));
         self.reviewing = None;
         self.comparing = None;
