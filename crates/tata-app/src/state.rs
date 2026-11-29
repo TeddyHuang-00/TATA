@@ -32,6 +32,37 @@ impl Runtime {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Preferences {
     pub workspace: Option<PathBuf>,
+    #[serde(default)]
+    pub appearance: Appearance,
+}
+
+/// Light, dark, or whatever the system uses.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    /// The next choice for the theme button.
+    pub const fn next(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::System => "Theme: system",
+            Self::Light => "Theme: light",
+            Self::Dark => "Theme: dark",
+        }
+    }
 }
 
 impl Preferences {
@@ -170,6 +201,8 @@ pub enum UpdateState {
 }
 
 pub struct AppState {
+    /// The chosen theme (saved in preferences).
+    pub appearance: Appearance,
     /// A newer release of TATA, when one was found at startup.
     pub update: Option<UpdateState>,
     pub pipeline: Option<Pipeline>,
@@ -204,6 +237,7 @@ impl AppState {
     /// on first run).
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut state = Self {
+            appearance: Preferences::load().appearance,
             update: None,
             pipeline: None,
             service: None,
@@ -235,6 +269,15 @@ impl AppState {
             Self::check_for_update(cx);
         }
         state
+    }
+
+    /// Switches to the next theme and remembers it.
+    pub fn cycle_appearance(&mut self, cx: &mut Context<Self>) {
+        self.appearance = self.appearance.next();
+        let mut prefs = Preferences::load();
+        prefs.appearance = self.appearance;
+        prefs.save();
+        cx.notify();
     }
 
     /// Asks GitHub for a newer release (once, in the background).
@@ -365,10 +408,9 @@ impl AppState {
         match opened {
             Ok(pipeline) => {
                 if std::env::var_os("TATA_WORKSPACE").is_none() {
-                    Preferences {
-                        workspace: Some(root),
-                    }
-                    .save();
+                    let mut prefs = Preferences::load();
+                    prefs.workspace = Some(root);
+                    prefs.save();
                 }
                 self.service = Some(Service::new(pipeline.clone()));
                 self.pipeline = Some(pipeline);
