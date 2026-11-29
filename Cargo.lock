@@ -7566,6 +7566,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "rstructor"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e91ae7960d27a910e7cc3c87869dac0439b9685a27c2a15248ff26afc528764"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "reqwest 0.13.5",
+ "rstructor_derive",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rstructor_derive"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2a73a5133e66600a8cc43e1da6037d59d10424630d196b863dcbb31e02b1870"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8129,6 +8159,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_path_to_error"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
+dependencies = [
+ "itoa",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -8961,6 +9002,7 @@ dependencies = [
  "jsonschema",
  "pretty_assertions",
  "reqwest 0.13.5",
+ "rstructor",
  "serde",
  "serde_json",
  "struct-llm",
@@ -9012,6 +9054,7 @@ dependencies = [
  "tata-canvas",
  "tata-convert",
  "tata-core",
+ "tata-llm",
  "tata-pipeline",
  "tata-plagiarism",
  "tempfile",

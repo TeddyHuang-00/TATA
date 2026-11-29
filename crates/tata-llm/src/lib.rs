@@ -8,6 +8,7 @@
 
 mod grader;
 pub mod local;
+pub mod rubric_gen;
 pub mod schema;
 
 pub use grader::{GradeError, GradeInput, GradeOutput, Grader, ImageInput, MAX_IMAGES, Usage};
