@@ -9085,6 +9085,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tata-canvas",
+ "tata-convert",
  "tata-core",
  "tata-llm",
  "tata-pipeline",

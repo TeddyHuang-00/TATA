@@ -27,6 +27,7 @@ gpui-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tata-canvas.workspace = true
+tata-convert.workspace = true
 tata-core.workspace = true
 tata-llm.workspace = true
 tata-pipeline.workspace = true

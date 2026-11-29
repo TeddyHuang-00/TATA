@@ -1,7 +1,10 @@
 //! Reviewing one student's grade: their submission on the left, each
 //! criterion on the right with a one-click rating override.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use ely_core::{
     buttons::{Button, ButtonVariant},
@@ -34,11 +37,23 @@ use crate::{
 struct Loaded {
     key: (u64, u64, u64),
     name: String,
-    markdown: SharedString,
+    /// The converted submission, cut at its figures.
+    pieces: Vec<Piece>,
+    /// Pages rendered for visual grading (PDFs and the like).
+    pages: Vec<PathBuf>,
+    /// Images go to the model with the text.
+    visual: bool,
     /// The grade as the service reports it (same view as CLI and MCP).
     grade: Option<GradeView>,
     /// Students in review order, for previous/next.
     order: Vec<u64>,
+}
+
+/// Part of a submission as shown.
+enum Piece {
+    Text(SharedString),
+    /// Figure number and its saved image, when found.
+    Figure(usize, Option<PathBuf>),
 }
 
 /// Dragging the edge between the submission and the grading panel.
@@ -113,6 +128,47 @@ fn load(
             .unwrap_or_else(|_| {
                 "*This submission has not been converted yet. Run Convert first.*".to_owned()
             });
+    let images_dir = assignment.screenshots_dir().join(student_id.to_string());
+    let figures = tata_convert::figure_files(
+        &assignment.raw_dir().join(student_id.to_string()),
+        &images_dir,
+    );
+    let pieces = tata_convert::notebook::split_figures(&markdown)
+        .into_iter()
+        .map(|p| match p {
+            tata_convert::notebook::Piece::Text(t) => Piece::Text(t.to_owned().into()),
+            tata_convert::notebook::Piece::Figure(n) => Piece::Figure(n, figures.get(&n).cloned()),
+        })
+        .collect();
+    let mut pages: Vec<PathBuf> = std::fs::read_dir(&images_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            !figures.values().any(|f| f == p)
+                && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.rsplit_once("_p")
+                        .is_some_and(|(stem, _)| tata_convert::is_page_render(n, stem))
+                })
+        })
+        .collect();
+    pages.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let (stem, n) = name.rsplit_once("_p").unwrap_or_default();
+        (
+            stem.to_owned(),
+            n.trim_end_matches(".png")
+                .parse::<u32>()
+                .unwrap_or_default(),
+        )
+    });
+    let visual = pipeline
+        .workspace
+        .settings(assignment)
+        .is_ok_and(|s| s.processing.visual_evaluation);
     let grade = state.service.as_ref().and_then(|service| {
         let key = AssignmentKey {
             course_id: assignment.course_id,
@@ -123,7 +179,9 @@ fn load(
     Some(Loaded {
         key,
         name,
-        markdown: markdown.into(),
+        pieces,
+        pages,
+        visual,
         grade,
         order: order.iter().map(|s| s.id).collect(),
     })
@@ -227,10 +285,10 @@ impl Render for ReviewView {
             .overflow_y_scroll()
             .px_8()
             .py_6()
-            .child(
-                MarkdownRenderer::new("submission", loaded.markdown.clone())
-                    .text_size(TextSize::Sm),
-            );
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(submission_pieces(loaded, cx));
 
         let criteria = div()
             .id("review-criteria")
@@ -281,6 +339,95 @@ impl Render for ReviewView {
             )
             .into_any_element()
     }
+}
+
+/// The submission's text with its figures in place, then any page renders.
+fn submission_pieces(loaded: &Loaded, cx: &App) -> Vec<gpui_kit::AnyElement> {
+    let theme = cx.theme();
+    let seen = if loaded.visual {
+        (IconName::Eye, "sent to the model")
+    } else {
+        (
+            IconName::EyeOff,
+            "not sent: visual grading is off, so the model sees only a placeholder",
+        )
+    };
+    let picture = |id: SharedString, path: &PathBuf, caption: String| {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded(theme.radius(Radius::Md))
+            .border_1()
+            .border_color(theme.colors.border)
+            .bg(theme.colors.surface)
+            .child(
+                gpui_kit::StyledImage::object_fit(
+                    gpui_kit::img(path.clone()),
+                    gpui_kit::ObjectFit::Contain,
+                )
+                .id(id)
+                .max_w_full()
+                .max_h(gpui_kit::px(560.)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(theme.text_size(TextSize::Xs))
+                    .text_color(theme.colors.fg_subtle)
+                    .child(Icon::new(seen.0).size(IconSize::Xs))
+                    .child(div().flex_1().min_w_0().child(caption)),
+            )
+            .into_any_element()
+    };
+    let mut out = Vec::new();
+    for (i, piece) in loaded.pieces.iter().enumerate() {
+        match piece {
+            Piece::Text(text) => out.push(
+                MarkdownRenderer::new(SharedString::from(format!("submission-{i}")), text.clone())
+                    .text_size(TextSize::Sm)
+                    .into_any_element(),
+            ),
+            Piece::Figure(n, Some(path)) => out.push(picture(
+                SharedString::from(format!("figure-{i}")),
+                path,
+                format!("Figure {n} · {}", seen.1),
+            )),
+            Piece::Figure(n, None) => out.push(
+                tag(
+                    IconName::ImageOff,
+                    format!("Figure {n} (image not found; convert again)"),
+                    Tone::Warning,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+        }
+    }
+    if !loaded.pages.is_empty() {
+        out.push(
+            div()
+                .pt_4()
+                .child(label(
+                    IconName::FileImage,
+                    format!("Rendered pages ({})", loaded.pages.len()),
+                    cx,
+                ))
+                .into_any_element(),
+        );
+        for (i, page) in loaded.pages.iter().enumerate() {
+            out.push(picture(
+                SharedString::from(format!("page-{i}")),
+                page,
+                format!("Page image {} · {}", i + 1, seen.1),
+            ));
+        }
+    }
+    out
 }
 
 /// Feedback fields for the student on screen, one per criterion.
