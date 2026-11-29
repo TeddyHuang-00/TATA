@@ -117,6 +117,13 @@ enum Command {
         #[command(subcommand)]
         action: RubricAction,
     },
+    /// Publish grades to Canvas. Without --yes this is a dry run that sends nothing.
+    Publish {
+        target: AssignmentKey,
+        /// Actually send the grades (after reviewing the dry run).
+        #[arg(long)]
+        yes: bool,
+    },
     /// Pairs of students whose submissions overlap (--check to recompute).
     Similarity {
         target: AssignmentKey,
@@ -511,6 +518,67 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 println!("{} pair(s) at or above {:.0} %", r.pairs.len(), r.threshold);
                 for p in &r.pairs {
                     println!("{:5.1} %  {} ↔ {}", p.score, p.name_a, p.name_b);
+                }
+            })?;
+        }
+        Command::Publish { target, yes } => {
+            let report = open(&root, Source::Cli)?
+                .publish_grades(target, yes)
+                .await?;
+            emit(json, &report, |r| {
+                println!(
+                    "{} — {} grade(s) out of {} pts{}",
+                    r.key,
+                    r.grades.len(),
+                    r.points_possible,
+                    if r.dry_run {
+                        "  (DRY RUN: nothing sent)"
+                    } else {
+                        ""
+                    }
+                );
+                match r.existing_rubric {
+                    Some(id) => println!("rubric: reuse Canvas rubric {id}"),
+                    None => println!("rubric: create on Canvas"),
+                }
+                for c in &r.criteria {
+                    let levels: Vec<String> =
+                        c.ratings.iter().map(|(l, p)| format!("{l} {p}")).collect();
+                    println!("  {} ({} pts): {}", c.name, c.points, levels.join(" / "));
+                }
+                let changing = r.grades.iter().filter(|g| g.changes).count();
+                println!("{changing} grade(s) differ from Canvas:");
+                for g in r.grades.iter().filter(|g| g.changes) {
+                    let now = g.current.map_or_else(|| "—".to_owned(), |c| c.to_string());
+                    println!("  {:<32} {now} → {}", g.name, g.score);
+                }
+                if !r.mark_missing.is_empty() {
+                    println!("mark missing: {}", r.mark_missing.join(", "));
+                }
+                for (who, why) in &r.skipped {
+                    println!("skip {who}: {why}");
+                }
+                if !r.late_deductions.is_empty() {
+                    println!(
+                        "existing late deductions kept: {}",
+                        r.late_deductions.join(", ")
+                    );
+                }
+                match &r.outcome {
+                    None => println!("\nRun again with --yes to send these grades."),
+                    Some(o) if o.mismatches.is_empty() => {
+                        println!("\nPosted {} grade(s); Canvas verified.", o.posted);
+                    }
+                    Some(o) => {
+                        println!(
+                            "\nPosted {}; {} row(s) differ on Canvas:",
+                            o.posted,
+                            o.mismatches.len()
+                        );
+                        for m in &o.mismatches {
+                            println!("  {m}");
+                        }
+                    }
                 }
             })?;
         }

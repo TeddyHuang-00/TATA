@@ -306,6 +306,12 @@ pub async fn plan(
         .map(|s| s.user_id)
         .collect();
     mark_missing.sort_unstable();
+    // Check an attached rubric now (read-only), so a dry run already shows a
+    // mismatch instead of the confirmed run failing halfway.
+    let existing_rubric = assignment.rubric_settings.map(|r| r.id);
+    if let Some(id) = existing_rubric {
+        criterion_ids(&client.rubric(course_id, id).await?, &criteria)?;
+    }
     let mut late_deductions: Vec<u64> = submissions
         .values()
         .filter(|s| s.points_deducted.unwrap_or(0.0) > 0.0)
@@ -318,7 +324,7 @@ pub async fn plan(
         title: assignment.name,
         points_possible,
         criteria,
-        existing_rubric: assignment.rubric_settings.map(|r| r.id),
+        existing_rubric,
         grades: planned,
         skipped,
         mark_missing,
@@ -343,35 +349,42 @@ fn criterion_ids(
     rubric: &models::Rubric,
     criteria: &[PublicCriterion],
 ) -> Result<Vec<String>, PublishError> {
-    criteria
-        .iter()
-        .map(|c| {
-            let exact = rubric.data.iter().find(|r| r.description == c.name);
-            let found = exact.or_else(|| {
-                let prefixed: Vec<_> = rubric
-                    .data
-                    .iter()
-                    .filter(|r| r.description.len() >= TRUNCATED_NAME_MIN && c.name.starts_with(&r.description))
-                    .collect();
-                (prefixed.len() == 1).then(|| prefixed[0])
-            });
-            let found = found.ok_or_else(|| {
-                PublishError::Mismatch(format!(
-                    "Canvas rubric {} has no criterion '{}'; refusing to post mismatched assessments",
-                    rubric.id, c.name
-                ))
-            })?;
-            if (found.points - c.points).abs() > EPS {
-                return Err(PublishError::Mismatch(format!(
-                    "criterion '{}' is {} pts on Canvas but {} pts here; refusing to post",
-                    c.name,
-                    num(found.points),
-                    num(c.points)
-                )));
-            }
-            Ok(found.id.clone())
-        })
-        .collect()
+    let mut ids = Vec::new();
+    let mut problems = Vec::new();
+    for c in criteria {
+        let exact = rubric.data.iter().find(|r| r.description == c.name);
+        let found = exact.or_else(|| {
+            let prefixed: Vec<_> = rubric
+                .data
+                .iter()
+                .filter(|r| {
+                    r.description.len() >= TRUNCATED_NAME_MIN && c.name.starts_with(&r.description)
+                })
+                .collect();
+            (prefixed.len() == 1).then(|| prefixed[0])
+        });
+        match found {
+            None => problems.push(format!("no criterion named '{}'", c.name)),
+            Some(f) if (f.points - c.points).abs() > EPS => problems.push(format!(
+                "'{}' is {} pts on Canvas but {} pts here",
+                c.name,
+                num(f.points),
+                num(c.points)
+            )),
+            Some(f) => ids.push(f.id.clone()),
+        }
+    }
+    if problems.is_empty() {
+        Ok(ids)
+    } else {
+        Err(PublishError::Mismatch(format!(
+            "the rubric attached on Canvas (id {}) does not match this assignment's rubric, so \
+             nothing will be posted: {}. Align the rubric on Canvas (or remove it so TATA can \
+             create one), or change the local rubric",
+            rubric.id,
+            problems.join("; ")
+        )))
+    }
 }
 
 /// Performs a plan: rubric, grades, missing marks, then verification.
@@ -655,6 +668,6 @@ mod tests {
             .mount(&server)
             .await;
         let err = execute(&client, &planned).await.unwrap_err().to_string();
-        assert!(err.contains("refusing to post"), "{err}");
+        assert!(err.contains("does not match") && err.contains("4 pts on Canvas"), "{err}");
     }
 }
