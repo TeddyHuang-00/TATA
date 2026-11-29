@@ -99,7 +99,7 @@ const MIGRATIONS: &[M<'static>] = &[
 ];
 
 /// Similarity of two students' submissions to one assignment.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SimilarityPair {
     pub student_a: u64,
     pub student_b: u64,
@@ -115,7 +115,7 @@ pub struct SimilarityPair {
 pub const RUN_LOCK_STALE_SECS: i64 = 90;
 
 /// Which front end made a change. Records the channel only, never a person.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Hash, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Gui,
@@ -153,7 +153,7 @@ impl Source {
 }
 
 /// Who currently runs an assignment's pipeline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RunLock {
     pub source: Source,
     pub pid: u32,
@@ -163,7 +163,7 @@ pub struct RunLock {
 }
 
 /// Pipeline stages whose per-student results are cached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Stage {
     Fetch,
     Convert,
@@ -189,7 +189,7 @@ impl Stage {
 }
 
 /// A student in a course roster.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Student {
     pub id: u64,
     pub name: String,
@@ -206,7 +206,7 @@ impl Student {
 }
 
 /// Canvas metadata about one submission.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Submission {
     pub student_id: u64,
     /// RFC 3339 timestamp, absent if never submitted.
@@ -218,7 +218,7 @@ pub struct Submission {
 }
 
 /// A stored stage result.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StageResult {
     pub student_id: u64,
     pub stage: Stage,
@@ -230,7 +230,7 @@ pub struct StageResult {
 }
 
 /// A TA's correction to one criterion of a graded submission.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GradeOverride {
     pub criterion: String,
     /// Replacement rating label, if changed.

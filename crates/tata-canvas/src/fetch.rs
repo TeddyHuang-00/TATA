@@ -36,7 +36,7 @@ pub const URL_FILE: &str = "submission-url.txt";
 pub const DESCRIPTION_FILE: &str = "description.html";
 
 /// Progress reported while fetching.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FetchEvent {
     /// Canvas listed this many submission records.
     Listed { total: usize },
@@ -48,7 +48,7 @@ pub enum FetchEvent {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StudentOutcome {
     /// New or changed files were downloaded.
     Downloaded {
@@ -62,7 +62,7 @@ pub enum StudentOutcome {
 }
 
 /// Totals for one fetch.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FetchSummary {
     pub downloaded: usize,
     pub unchanged: usize,

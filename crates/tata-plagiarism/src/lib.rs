@@ -27,7 +27,7 @@ pub const K: usize = 25;
 pub const MIN_COVERAGE: usize = 60;
 
 /// Fingerprints of one channel of one submission.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Fingerprints {
     /// Hash → positions (in the normalized string) where it starts.
     positions: HashMap<u64, Vec<usize>>,
@@ -119,7 +119,7 @@ fn copied_slices(mut starts: Vec<usize>) -> Vec<Range<usize>> {
 }
 
 /// How much of each side of a pair is shared, for one channel.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct ChannelScore {
     /// Share of the first submission found in the second, 0–1.
     pub a: f64,
@@ -163,14 +163,14 @@ fn channel_score(a: &Fingerprints, b: &Fingerprints) -> Option<ChannelScore> {
 }
 
 /// One submission, ready to compare.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct Document {
     pub code: Fingerprints,
     pub text: Fingerprints,
 }
 
 /// Hashes that belong to the assignment itself (instructions, starter code).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Boilerplate {
     code: HashSet<u64>,
     text: HashSet<u64>,
@@ -205,7 +205,7 @@ impl Document {
 }
 
 /// Similarity of one pair of submissions.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PairScore {
     pub a: u64,
     pub b: u64,

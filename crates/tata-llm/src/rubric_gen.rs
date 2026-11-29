@@ -66,7 +66,7 @@ names and points.
 - Points across all criteria sum to the assignment total (100 unless the assignment states \
 otherwise).";
 
-#[derive(Instructor, Serialize, Deserialize, Debug)]
+#[derive(Debug, Deserialize, Instructor, Serialize)]
 #[llm(description = "Parameters the assignment's questions depend on but never fix.")]
 struct UnstatedParameters {
     #[llm(
@@ -76,7 +76,7 @@ struct UnstatedParameters {
     unstated_parameters: Vec<String>,
 }
 
-#[derive(Instructor, Serialize, Deserialize, Debug)]
+#[derive(Debug, Deserialize, Instructor, Serialize)]
 #[llm(description = "One rubric criterion.")]
 struct DraftCriterion {
     #[llm(description = "Short, distinctive criterion name.")]
@@ -89,7 +89,7 @@ struct DraftCriterion {
     pts: f64,
 }
 
-#[derive(Instructor, Serialize, Deserialize, Debug)]
+#[derive(Debug, Deserialize, Instructor, Serialize)]
 #[llm(description = "A grading rubric.")]
 struct DraftRubric {
     #[llm(description = "The criteria, in the order a grader should check them.")]
@@ -105,7 +105,7 @@ pub enum RubricGenError {
 }
 
 /// The draft plus what the audit found the assignment leaves open.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct Draft {
     pub rubric: Rubric,
     pub unstated: Vec<String>,

@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 /// A normalized channel of a document.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Normalized {
     pub chars: Vec<char>,
     /// Original byte range for each normalized char.
@@ -122,7 +122,7 @@ pub fn text(source: &str, base: usize, out: &mut Normalized) {
 }
 
 /// A submission split into its code and its prose.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Split {
     pub code: Normalized,
     pub text: Normalized,

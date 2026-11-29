@@ -8,25 +8,28 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[package.metadata.dist]
+dist = true
+
 [[bin]]
 name = "tata-gui"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
+directories.workspace = true
+ely-core.workspace = true
+ely-documents.workspace = true
+futures.workspace = true
+gpui-kit.workspace = true
+keyring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tata-canvas.workspace = true
 tata-core.workspace = true
 tata-llm.workspace = true
 tata-pipeline.workspace = true
 tata-service.workspace = true
-gpui-kit.workspace = true
-ely-core.workspace = true
-ely-documents.workspace = true
-anyhow.workspace = true
-directories = "6"
-futures.workspace = true
-keyring = "4"
-serde.workspace = true
-serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
@@ -35,6 +38,3 @@ tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
-
-[package.metadata.dist]
-dist = true

@@ -8,11 +8,11 @@ license.workspace = true
 publish = false
 
 [dependencies]
-tata-core.workspace = true
 futures.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tata-core.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

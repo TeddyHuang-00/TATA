@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// One table row, rebuilt from the store and the live job.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct StudentRow {
     id: u64,
     name: String,
@@ -39,7 +39,7 @@ struct StudentRow {
     score: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Cell {
     Empty,
     Working,

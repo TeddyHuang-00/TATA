@@ -61,7 +61,7 @@ fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> MigrateError + '_ {
 }
 
 /// What a migration did (or, in a dry run, would do).
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
     pub dry_run: bool,
     pub canvas_url: Option<String>,
@@ -71,7 +71,7 @@ pub struct Report {
     pub notes: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct LibraryItem {
     pub kind: &'static str,
     /// Name in the v2 library.
@@ -81,7 +81,7 @@ pub struct LibraryItem {
     pub problems: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryOutcome {
     Copied,
@@ -92,14 +92,14 @@ pub enum LibraryOutcome {
     Renamed,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CourseReport {
     pub id: u64,
     pub name: String,
     pub assignments: Vec<AssignmentReport>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct AssignmentReport {
     pub id: u64,
     pub name: String,
@@ -107,7 +107,7 @@ pub struct AssignmentReport {
     pub outcome: AssignmentOutcome,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AssignmentOutcome {
     Migrated {
@@ -731,7 +731,7 @@ impl Setting {
 
 /// `[course]`, `[assignment]`, and `[student]` display names from v1's
 /// `alias.toml` files (closer files win).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Debug, Default)]
 struct Aliases(BTreeMap<String, BTreeMap<u64, String>>);
 
 impl Aliases {

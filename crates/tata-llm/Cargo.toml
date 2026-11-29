@@ -8,14 +8,14 @@ license.workspace = true
 publish = false
 
 [dependencies]
-tata-core.workspace = true
-base64 = "0.22"
-jsonschema = { version = "0.63", default-features = false }
+base64.workspace = true
+jsonschema.workspace = true
 reqwest.workspace = true
+rstructor = { workspace = true, features = ["derive", "openai"] }
 serde.workspace = true
 serde_json.workspace = true
-struct-llm = "0.2"
-rstructor = { version = "0.6", default-features = false, features = ["derive", "openai"] }
+struct-llm.workspace = true
+tata-core.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

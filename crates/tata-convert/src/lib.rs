@@ -15,7 +15,7 @@ pub mod render;
 use std::path::Path;
 
 /// Result of converting a file or a submission.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Converted {
     pub markdown: String,
     pub images: Vec<Image>,
@@ -24,7 +24,7 @@ pub struct Converted {
 }
 
 /// An image extracted from a submission.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Image {
     /// Unique file name within the submission, e.g. `lab_fig2.png`.
     pub name: String,
@@ -46,7 +46,7 @@ pub enum ConvertError {
 }
 
 /// Kinds of files a submission can contain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Format {
     Notebook,
     Html,
@@ -100,7 +100,7 @@ impl Format {
 }
 
 /// Conversion switches (from `[processing]` settings).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Options {
     /// Drop inline base64 images from the Markdown.
     pub remove_base64_images: bool,
