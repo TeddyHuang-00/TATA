@@ -144,6 +144,7 @@ enum Update {
 pub enum AssignmentTab {
     Students,
     Similarity,
+    Publish,
 }
 
 /// The app's model.

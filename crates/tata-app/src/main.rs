@@ -54,11 +54,12 @@ fn main() {
             if let [course, assignment, ref rest @ ..] = target[..] {
                 state.update(cx, |s, cx| {
                     s.select(course, assignment, cx);
-                    // `<course>/<assignment>/similarity[/<a>/<b>]` opens the similarity tab.
-                    if std::env::args()
-                        .nth(1)
-                        .is_some_and(|a| a.contains("/similarity"))
-                    {
+                    // `…/publish` opens the publish tab (a dry run);
+                    // `…/similarity[/<a>/<b>]` the similarity tab.
+                    let arg = std::env::args().nth(1).unwrap_or_default();
+                    if arg.ends_with("/publish") {
+                        s.set_tab(state::AssignmentTab::Publish, cx);
+                    } else if arg.contains("/similarity") {
                         s.set_tab(state::AssignmentTab::Similarity, cx);
                         if let [a, b] = rest[..] {
                             s.compare(Some((a, b)), cx);
