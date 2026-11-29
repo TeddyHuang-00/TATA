@@ -56,6 +56,11 @@ enum Command {
         #[arg(long)]
         canvas: Option<String>,
     },
+    /// Model providers: presets, available models, and a quick test.
+    Model {
+        #[command(subcommand)]
+        action: ModelAction,
+    },
     /// Store the Canvas token or a model's API key in the system keyring
     /// (where the app keeps them too).
     Secret {
@@ -176,6 +181,21 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum ModelAction {
+    /// Providers you can add a model from (local servers first).
+    Presets {
+        /// Only presets whose name or id contains this.
+        search: Option<String>,
+    },
+    /// Models a saved model's server offers right now.
+    Available { name: String },
+    /// Send a saved model a one-word request.
+    Test { name: String },
+    /// Download the current model catalog (presets work offline without it).
+    Refresh,
+}
+
+#[derive(Subcommand)]
 enum SecretAction {
     /// Save a secret; you are prompted for it (it is not echoed), or pipe it
     /// in on standard input.
@@ -255,6 +275,51 @@ fn open(root: &std::path::Path, source: Source) -> Result<Service> {
         Arc::new(tata_secrets::KeyringSecrets),
         source,
     )?)
+}
+
+async fn model(root: &std::path::Path, action: ModelAction, json: bool) -> Result<ExitCode> {
+    let service = open(root, Source::Cli)?;
+    match action {
+        ModelAction::Presets { search } => {
+            let needle = search.unwrap_or_default().to_lowercase();
+            let presets: Vec<_> = service
+                .model_presets()
+                .into_iter()
+                .filter(|p| {
+                    p.name.to_lowercase().contains(&needle) || p.id.to_lowercase().contains(&needle)
+                })
+                .collect();
+            emit(json, &presets, |presets| {
+                for p in presets {
+                    println!("{:24} {:32} {}", p.id, p.name, p.base_url);
+                }
+            })?;
+        }
+        ModelAction::Available { name } => {
+            let provider = service.pipeline().workspace.provider(&name)?;
+            let key = service.pipeline().secrets.provider_key(&provider);
+            let models = service.available_models(&provider.base_url, key).await?;
+            emit(json, &models, |models| {
+                for m in models {
+                    println!("{m}");
+                }
+            })?;
+        }
+        ModelAction::Test { name } => {
+            let provider = service.pipeline().workspace.provider(&name)?;
+            let report = service.test_model(&provider, None).await?;
+            emit(json, &report, |r| {
+                println!("{} answered in {} ms.", r.model, r.millis);
+            })?;
+        }
+        ModelAction::Refresh => {
+            let count = service.refresh_catalog().await?;
+            emit(json, &serde_json::json!({ "presets": count }), |_| {
+                println!("Catalog updated: {count} presets.");
+            })?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn secret(root: &std::path::Path, action: SecretAction, json: bool) -> Result<ExitCode> {
@@ -549,6 +614,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
         Command::Update { check } => return update(check, json).await,
         Command::Secret { action } => return secret(&root, action, json),
+        Command::Model { action } => return model(&root, action, json).await,
         Command::Migrate { v1, dry_run } => {
             return migrate(&v1, &root, dry_run, json).await;
         }

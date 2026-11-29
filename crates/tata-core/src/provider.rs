@@ -90,6 +90,12 @@ impl Provider {
         }
     }
 
+    /// The provider file's text (without the name, which is the file name).
+    #[expect(clippy::expect_used, reason = "every field maps onto a TOML value")]
+    pub fn to_toml(&self) -> String {
+        toml::to_string(self).expect("a provider serializes to TOML")
+    }
+
     /// Field-level problems, for inline display.
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
