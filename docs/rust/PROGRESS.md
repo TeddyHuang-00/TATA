@@ -157,11 +157,18 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - POSTs are never retried (no duplicate rubric on a timeout).
 - An attached rubric is validated during the dry run, not only at send time.
 
+### Analysis — done
+- Service `analysis` (mean, median, sample stdev, range, grade bands; per criterion average, full/zero-credit rates, rating counts; TA edits included), CLI `tata analyze`, MCP `analyze_assignment`, app insights card on the Students tab. Real 3051819: mean 92.0, median 100, no zero-credit answers.
+
+### Rubric drafting — done
+- `tata-llm::rubric_gen` with **rstructor** (fixed output shape; grading keeps struct-llm's runtime schema). Same two calls as Python (audit of values the assignment leaves open, then the rubric). Service `draft_rubric` (never overwrites), CLI `tata rubric draft [--save-as]`, MCP `draft_rubric`. Library names are checked before the model call and may contain dots.
+- Real run note: Ollama could not load its model (GPU full: a game + the local basalt server); drafting used the already-running basalt server instead.
+
+### Library editors — done
+- App Library page: Rubrics / Prompts / Models edited as text with live validation (rubric problems or criteria preview with total; provider problems); Save only when valid and changed.
+
 ### Remaining in phase 7
-- Exam mode (`exam.py`: quiz-analysis CSV → per-question grading → SpeedGrader CSV).
-- Analysis report (`analysis.py`: per-criterion rating distributions).
-- Rubric generation with rstructor (`rubric_gen.py`).
-- Rubric / prompt / provider editors in the app.
+- Exam mode (`exam.py`): real data exists (3058432 Midterm: per-student Markdown with per-question variant headings, variant keys TOML, Python's graded results and exported grade/comment CSVs) for a parity test. Python hardcodes this exam's question ranges; a port would take question mapping from the keys file instead.
 
 ## Open risks / notes
 
