@@ -55,6 +55,15 @@ enum Command {
         #[arg(long)]
         canvas: Option<String>,
     },
+    /// Move a TATA v1 data folder into this workspace (created if needed),
+    /// keeping its grades. The v1 folder is not changed.
+    Migrate {
+        /// The v1 `data` folder (with rubrics/, prompt/, and course folders).
+        v1: PathBuf,
+        /// Show what would move without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Show the workspace, or one assignment's students and grading state.
     Status {
         /// <course id>/<assignment id>
@@ -207,6 +216,75 @@ fn open(root: &std::path::Path, source: Source) -> Result<Service> {
     Ok(Service::open(root, Arc::new(EnvSecrets), source)?)
 }
 
+async fn migrate(
+    v1: &std::path::Path,
+    root: &std::path::Path,
+    dry_run: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    use tata_migrate::{AssignmentOutcome, LibraryOutcome};
+    let report = tata_migrate::migrate(v1, root, dry_run, &|line| {
+        if !json {
+            eprintln!("{line}");
+        }
+    })
+    .await?;
+    emit(json, &report, |r| {
+        println!();
+        if r.dry_run {
+            println!("Dry run: nothing was written. Without --dry-run this would:");
+        } else {
+            println!("Migrated into {}:", root.display());
+        }
+        for item in &r.library {
+            match item.outcome {
+                LibraryOutcome::Copied => println!("  + {} {}", item.kind, item.name),
+                LibraryOutcome::Renamed => println!(
+                    "  + {} {} (the workspace already had a different one under the v1 name)",
+                    item.kind, item.name
+                ),
+                LibraryOutcome::AlreadyThere => {}
+            }
+            for p in &item.problems {
+                println!("      problem: {p}");
+            }
+        }
+        let (mut moved, mut kept, mut regrade) = (0, 0, 0);
+        for course in &r.courses {
+            for a in &course.assignments {
+                match &a.outcome {
+                    AssignmentOutcome::Migrated {
+                        grades,
+                        regrade: again,
+                        ..
+                    } => {
+                        moved += 1;
+                        kept += grades;
+                        regrade += again.len();
+                        for (student, why) in again {
+                            println!(
+                                "  {}/{} student {student} will be graded again: {why}",
+                                course.id, a.id
+                            );
+                        }
+                    }
+                    AssignmentOutcome::Skipped { reason } => {
+                        println!("  {}/{} {} skipped: {reason}", course.id, a.id, a.name);
+                    }
+                }
+            }
+        }
+        println!(
+            "{moved} assignment(s), {kept} grade(s) {}, {regrade} to grade again.",
+            if r.dry_run { "found" } else { "kept" }
+        );
+        for note in &r.notes {
+            println!("Note: {note}");
+        }
+    })?;
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Prints `value` as JSON, or as text via `human`.
 fn emit<T: Serialize>(json: bool, value: &T, human: impl FnOnce(&T)) -> Result<()> {
     if json {
@@ -339,6 +417,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             emit(json, &serde_json::json!({ "workspace": root }), |_| {
                 println!("Workspace ready at {root}");
             })?;
+        }
+        Command::Migrate { v1, dry_run } => {
+            return migrate(&v1, &root, dry_run, json).await;
         }
         Command::Status { target: None } => {
             let status = open(&root, Source::Cli)?.workspace_status()?;
