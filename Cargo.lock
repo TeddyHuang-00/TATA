@@ -8889,6 +8889,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tata-plagiarism"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "rayon",
+ "serde",
+]
+
+[[package]]
 name = "tata-service"
 version = "0.1.0"
 dependencies = [
