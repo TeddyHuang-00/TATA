@@ -1,5 +1,5 @@
 # The command-line tool and MCP server. Built by .github/workflows/publish-packages.yml
-# from the release binaries: ARCH, VERSION, and BIN_DIR come from the environment.
+# from the release binaries: ARCH and VERSION come from the environment; the binary is staged in stage/.
 name: tata
 arch: ${ARCH}
 platform: linux
@@ -13,7 +13,7 @@ description: |
 homepage: https://github.com/TeddyHuang-00/TATA
 license: MIT
 contents:
-  - src: ${BIN_DIR}/tata
+  - src: stage/tata
     dst: /usr/bin/tata
     file_info: { mode: 0755 }
   - src: LICENSE
