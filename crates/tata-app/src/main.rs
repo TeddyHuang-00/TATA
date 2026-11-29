@@ -46,6 +46,15 @@ fn main() {
             let state = state::init(cx);
             match std::env::args().nth(1).as_deref() {
                 Some("setup") => state.update(cx, |s, cx| s.open_setup(true, cx)),
+                // `tata-gui settings[/<section>]`, e.g. `settings/about`.
+                Some(arg) if arg == "settings" || arg.starts_with("settings/") => {
+                    let wanted = arg.strip_prefix("settings/").unwrap_or("appearance");
+                    let section = state::SettingsSection::ALL
+                        .into_iter()
+                        .find(|s| s.label().to_lowercase().starts_with(&wanted.to_lowercase()))
+                        .unwrap_or(state::SettingsSection::Appearance);
+                    state.update(cx, |s, cx| s.open_settings(section, cx));
+                }
                 Some(arg) if arg == "library" || arg.starts_with("library/") => {
                     state.update(cx, AppState::open_library);
                 }

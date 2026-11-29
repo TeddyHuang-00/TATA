@@ -7,6 +7,8 @@ pub mod library;
 pub mod publish;
 pub mod review;
 pub mod rubric_editor;
+pub mod settings;
+pub mod settings_form;
 pub mod setup;
 pub mod shell;
 pub mod similarity;

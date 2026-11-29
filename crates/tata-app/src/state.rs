@@ -33,7 +33,39 @@ pub struct Preferences {
     pub workspace: Option<PathBuf>,
     #[serde(default)]
     pub appearance: Appearance,
+    /// Zoom for the whole interface (1.0 = 100 %).
+    #[serde(default = "default_scale")]
+    pub ui_scale: f32,
+    #[serde(default)]
+    pub density: Density,
 }
+
+const fn default_scale() -> f32 {
+    1.0
+}
+
+/// How much room controls take.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl Density {
+    pub const fn ely(self) -> ely_core::theme::Density {
+        match self {
+            Self::Compact => ely_core::theme::Density::Compact,
+            Self::Standard => ely_core::theme::Density::Standard,
+            Self::Comfortable => ely_core::theme::Density::Comfortable,
+        }
+    }
+}
+
+/// Interface zoom levels offered in Settings.
+pub const UI_SCALES: [f32; 6] = [0.85, 0.9, 1.0, 1.1, 1.25, 1.5];
 
 /// Light, dark, or whatever the system uses.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -46,20 +78,13 @@ pub enum Appearance {
 }
 
 impl Appearance {
-    /// The next choice for the theme button.
-    pub const fn next(self) -> Self {
-        match self {
-            Self::System => Self::Light,
-            Self::Light => Self::Dark,
-            Self::Dark => Self::System,
-        }
-    }
+    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::System => "Theme: system",
-            Self::Light => "Theme: light",
-            Self::Dark => "Theme: dark",
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
         }
     }
 }
@@ -175,12 +200,50 @@ pub enum AssignmentTab {
     Students,
     Similarity,
     Publish,
+    Settings,
+}
+
+/// Sections of the Settings page.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsSection {
+    Appearance,
+    Canvas,
+    Models,
+    Grading,
+    Similarity,
+    About,
+}
+
+impl SettingsSection {
+    pub const ALL: [Self; 6] = [
+        Self::Appearance,
+        Self::Canvas,
+        Self::Models,
+        Self::Grading,
+        Self::Similarity,
+        Self::About,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Canvas => "Canvas",
+            Self::Models => "Models",
+            Self::Grading => "Grading defaults",
+            Self::Similarity => "Similarity",
+            Self::About => "About",
+        }
+    }
 }
 
 /// The app's model.
 /// A newer release, and how far installing it has come.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateState {
+    /// Asked for in About; no answer yet.
+    Checking,
+    /// Asked for in About: this is the newest release.
+    Current,
     /// `installable`: this copy came from the installer and can update
     /// itself; otherwise the user downloads the release.
     Available {
@@ -202,6 +265,11 @@ pub enum UpdateState {
 pub struct AppState {
     /// The chosen theme (saved in preferences).
     pub appearance: Appearance,
+    /// Interface zoom (saved in preferences).
+    pub ui_scale: f32,
+    pub density: Density,
+    /// Settings, when open, at this section.
+    pub settings: Option<SettingsSection>,
     /// A newer release of TATA, when one was found at startup.
     pub update: Option<UpdateState>,
     pub pipeline: Option<Pipeline>,
@@ -235,8 +303,12 @@ impl AppState {
     /// Opens the workspace remembered in preferences (or `~/TATA`, created
     /// on first run).
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let prefs = Preferences::load();
         let mut state = Self {
-            appearance: Preferences::load().appearance,
+            appearance: prefs.appearance,
+            ui_scale: prefs.ui_scale,
+            density: prefs.density,
+            settings: None,
             update: None,
             pipeline: None,
             service: None,
@@ -270,13 +342,52 @@ impl AppState {
         state
     }
 
-    /// Switches to the next theme and remembers it.
-    pub fn cycle_appearance(&mut self, cx: &mut Context<Self>) {
-        self.appearance = self.appearance.next();
+    /// Changes display preferences and remembers them.
+    pub fn set_display(&mut self, change: impl FnOnce(&mut Preferences), cx: &mut Context<Self>) {
         let mut prefs = Preferences::load();
-        prefs.appearance = self.appearance;
+        change(&mut prefs);
         prefs.save();
+        self.appearance = prefs.appearance;
+        self.ui_scale = prefs.ui_scale;
+        self.density = prefs.density;
         cx.notify();
+    }
+
+    /// Opens Settings at `section`.
+    pub fn open_settings(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.settings = Some(section);
+        self.library_open = false;
+        self.show_setup = false;
+        self.selected = None;
+        self.course_page = None;
+        cx.notify();
+    }
+
+    /// Checks for a newer release now (from About), reporting every outcome.
+    pub fn check_for_update_now(&mut self, cx: &mut Context<Self>) {
+        self.update = Some(UpdateState::Checking);
+        cx.notify();
+        run_io(
+            cx,
+            tata_update::check(tata_update::App::Desktop, env!("CARGO_PKG_VERSION")),
+            |state: &mut Self, result, cx| {
+                state.update = Some(match result {
+                    Ok(tata_update::Check::Available {
+                        latest,
+                        installable,
+                        ..
+                    }) => UpdateState::Available {
+                        latest,
+                        installable,
+                    },
+                    Ok(tata_update::Check::UpToDate { .. }) => UpdateState::Current,
+                    Err(e) => UpdateState::Failed {
+                        message: e.to_string(),
+                    },
+                });
+                cx.notify();
+            },
+        );
     }
 
     /// Asks GitHub for a newer release (once, in the background).
@@ -373,6 +484,9 @@ impl AppState {
     pub fn open_setup(&mut self, open: bool, cx: &mut Context<Self>) {
         self.show_setup = open;
         if open {
+            self.settings = None;
+        }
+        if open {
             self.library_open = false;
         }
         cx.notify();
@@ -456,6 +570,7 @@ impl AppState {
     }
 
     pub fn select(&mut self, course_id: u64, assignment_id: u64, cx: &mut Context<Self>) {
+        self.settings = None;
         self.selected = Some((course_id, assignment_id));
         self.reviewing = None;
         self.comparing = None;
@@ -467,6 +582,7 @@ impl AppState {
 
     /// Opens the library of rubrics, prompts, and providers.
     pub fn open_library(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
         self.library_open = true;
         self.selected = None;
         self.course_page = None;
@@ -476,6 +592,7 @@ impl AppState {
 
     /// Opens a course's overview (repeat overlap across assignments).
     pub fn open_course(&mut self, course_id: u64, cx: &mut Context<Self>) {
+        self.settings = None;
         self.library_open = false;
         self.course_page = Some(course_id);
         self.selected = None;

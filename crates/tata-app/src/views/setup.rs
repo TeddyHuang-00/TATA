@@ -55,6 +55,15 @@ pub struct SetupView {
     /// API key field for the chosen cloud provider.
     provider_key: Entity<TextInput>,
     key_saved: Option<Result<(), String>>,
+    /// Shown inside Settings: one card, without the page around it.
+    pub only: Option<SetupCard>,
+}
+
+/// One card of Setup, for embedding in Settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupCard {
+    Canvas,
+    Model,
 }
 
 impl SetupView {
@@ -102,6 +111,7 @@ impl SetupView {
             ollama: Ollama::Probing,
             provider_key,
             key_saved: None,
+            only: None,
         };
         run_io(
             cx,
@@ -532,6 +542,12 @@ impl Render for SetupView {
             }
         }
 
+        if let Some(only) = self.only {
+            return match only {
+                SetupCard::Canvas => canvas.into_any_element(),
+                SetupCard::Model => model.into_any_element(),
+            };
+        }
         let close = {
             let state = self.state.clone();
             Button::new("setup-done", "Done")

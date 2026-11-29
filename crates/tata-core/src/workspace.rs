@@ -127,6 +127,13 @@ pub struct Assignment {
     pub dir: PathBuf,
 }
 
+impl Course {
+    /// The course's settings file (`course.toml`).
+    pub fn config_path(&self) -> PathBuf {
+        self.dir.join(COURSE_FILE)
+    }
+}
+
 impl Assignment {
     /// Downloaded submissions, one file or folder per student.
     pub fn raw_dir(&self) -> PathBuf {
@@ -310,19 +317,37 @@ impl Workspace {
             .dir
             .parent()
             .map_or_else(PathBuf::new, |p| p.join(COURSE_FILE));
-        let paths = [
+        Self::resolve(&[
             self.root.join(WORKSPACE_FILE),
             course_file,
             assignment.config_path(),
-        ];
+        ])
+    }
+
+    /// Workspace defaults (built-in defaults < `tata.toml`).
+    pub fn default_settings(&self) -> Result<Settings, WorkspaceError> {
+        Self::resolve(&[self.root.join(WORKSPACE_FILE)])
+    }
+
+    /// A course's settings (workspace defaults < `course.toml`).
+    pub fn course_settings(&self, course: &Course) -> Result<Settings, WorkspaceError> {
+        Self::resolve(&[self.root.join(WORKSPACE_FILE), course.config_path()])
+    }
+
+    /// The settings file of the workspace itself (`tata.toml`).
+    pub fn config_path(&self) -> PathBuf {
+        self.root.join(WORKSPACE_FILE)
+    }
+
+    fn resolve(paths: &[PathBuf]) -> Result<Settings, WorkspaceError> {
         let mut layers = Vec::with_capacity(paths.len());
-        for path in &paths {
+        for path in paths {
             if path.is_file() {
                 layers.push(read_table(path)?);
             }
         }
         settings::resolve(&layers).map_err(|e| WorkspaceError::Toml {
-            path: assignment.config_path(),
+            path: paths.last().cloned().unwrap_or_default(),
             message: e.message().to_owned(),
         })
     }
