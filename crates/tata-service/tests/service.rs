@@ -561,3 +561,51 @@ async fn renames_stay_local_and_survive_reimport() {
     let again = ws.add_assignment(&course, 2, "Lab").unwrap();
     assert_eq!(again.name, "Lab 1: Loops");
 }
+
+#[tokio::test]
+async fn library_items_rename_with_their_users_and_delete_only_when_unused() {
+    let (_dir, _server, service) = fixture().await;
+    service
+        .set_grading_setup(
+            KEY,
+            &SettingsPatch {
+                rubric: Some("lab".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    service
+        .rename_library_item(LibraryKind::Rubric, "lab", "lab v2")
+        .unwrap();
+    assert_eq!(
+        service.grading_setup(KEY).unwrap().rubric.as_deref(),
+        Some("lab v2")
+    );
+    let err = service
+        .delete_library_item(LibraryKind::Rubric, "lab v2")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("still used by: Lab"), "{err}");
+    assert!(
+        service
+            .rename_library_item(LibraryKind::Rubric, "lab v2", "../x")
+            .is_err()
+    );
+
+    // The workspace's prompt list follows a renamed prompt.
+    service
+        .rename_library_item(LibraryKind::Prompt, "system", "house style")
+        .unwrap();
+    assert_eq!(service.grading_setup(KEY).unwrap().prompts, ["house style"]);
+    service
+        .delete_library_item(LibraryKind::Prompt, "exam")
+        .unwrap();
+    assert!(
+        !service
+            .pipeline()
+            .workspace
+            .library_names(LibraryKind::Prompt)
+            .unwrap()
+            .contains(&"exam".to_owned())
+    );
+}
