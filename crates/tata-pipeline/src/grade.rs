@@ -241,13 +241,14 @@ fn mime_of(path: &Path) -> String {
     .to_owned()
 }
 
-async fn grade_one(
+/// The input hash of one student's grade, and the images sent with it.
+fn student_hash(
     pipeline: &Pipeline,
     assignment: &Assignment,
     job: &Job,
     student_id: u64,
     markdown_path: &Path,
-) -> Result<(ItemStatus, Usage), PipelineError> {
+) -> Result<(String, Vec<std::path::PathBuf>), PipelineError> {
     let images = if job.visual {
         student_images(&assignment.screenshots_dir().join(student_id.to_string()))
     } else {
@@ -260,7 +261,75 @@ async fn grade_one(
     for image in &images {
         hash = hash.file(&pipeline.digests, image).map_err(io_err(image))?;
     }
-    let hash = hash.finish();
+    Ok((hash.finish(), images))
+}
+
+/// What happened to grades offered to [`adopt`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Adopted {
+    pub adopted: usize,
+    /// Students whose grade was not taken, and why.
+    pub rejected: Vec<(u64, String)>,
+}
+
+/// Records grades made elsewhere (e.g. by TATA v1) as current for the
+/// assignment's present rubric, prompts, model, and converted text, so the
+/// next run keeps them instead of grading again. A grade is taken only if it
+/// scores against the rubric, the student has converted text, and the student
+/// has no grade of their own yet.
+pub(crate) fn adopt(
+    pipeline: &Pipeline,
+    assignment: &Assignment,
+    grades: impl IntoIterator<Item = (u64, GradeResponse)>,
+) -> Result<Adopted, PipelineError> {
+    let settings = pipeline.workspace.settings(assignment)?;
+    let job = prepare(pipeline, assignment, &settings)?;
+    let already: std::collections::HashSet<u64> = pipeline
+        .store
+        .stage_results(assignment.id, StoreStage::Grade)?
+        .into_iter()
+        .filter(|r| r.outcome.is_ok())
+        .map(|r| r.student_id)
+        .collect();
+    let mut out = Adopted::default();
+    for (student_id, response) in grades {
+        let path = assignment.processed_dir().join(format!("{student_id}.md"));
+        let reason = if already.contains(&student_id) {
+            Some("already graded here".to_owned())
+        } else if !path.is_file() {
+            Some("no converted submission".to_owned())
+        } else {
+            tata_core::score::score(&job.rubric, &response)
+                .err()
+                .map(|e| format!("does not fit the rubric: {e}"))
+        };
+        if let Some(reason) = reason {
+            out.rejected.push((student_id, reason));
+            continue;
+        }
+        let (hash, _) = student_hash(pipeline, assignment, &job, student_id, &path)?;
+        let record = GradeRecord {
+            response,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            images_dropped: 0,
+        };
+        pipeline
+            .store
+            .record_ok(assignment.id, student_id, StoreStage::Grade, &hash, &record)?;
+        out.adopted += 1;
+    }
+    Ok(out)
+}
+
+async fn grade_one(
+    pipeline: &Pipeline,
+    assignment: &Assignment,
+    job: &Job,
+    student_id: u64,
+    markdown_path: &Path,
+) -> Result<(ItemStatus, Usage), PipelineError> {
+    let (hash, images) = student_hash(pipeline, assignment, job, student_id, markdown_path)?;
     let cached: Option<GradeRecord> =
         pipeline
             .store

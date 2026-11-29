@@ -30,7 +30,7 @@ use tata_core::{
 use tokio_util::sync::CancellationToken;
 
 pub use convert::ConvertRecord;
-pub use grade::{GradeRecord, load_grades};
+pub use grade::{Adopted, GradeRecord, load_grades};
 pub use score::{StudentScore, score_student};
 
 /// Pipeline stages, in order.
@@ -272,6 +272,15 @@ impl Pipeline {
     }
 
     /// Runs `stages` in order, stopping at the first error or cancellation.
+    /// Takes grades made elsewhere as current (see [`Adopted`]).
+    pub fn adopt_grades(
+        &self,
+        assignment: &Assignment,
+        grades: impl IntoIterator<Item = (u64, tata_core::score::GradeResponse)>,
+    ) -> Result<Adopted, PipelineError> {
+        grade::adopt(self, assignment, grades)
+    }
+
     pub async fn run_stages(
         &self,
         stages: &[Stage],
