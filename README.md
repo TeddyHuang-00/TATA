@@ -24,6 +24,7 @@ rubric with a language model, and lets you review and correct every grade before
 <details>
 <summary><kbd>Table of contents</kbd></summary>
 
+- [📖 User guide](docs/guide.md)
 - [✨ Features](#-features)
 - [📦 Install](#-install)
 - [🚀 First run](#-first-run)
@@ -84,7 +85,7 @@ afterwards.
 
 Follows your system theme (or pick one in Settings, along with interface size and density), and
 rearranges itself for narrow windows. Updates arrive from inside the app (Settings → About).
-Everything is a form: no configuration files to edit by hand.
+Everything is a form: the app never asks you to edit a file by hand.
 
 <div align="right"><a href="#readme-top">↑ Back to top</a></div>
 
@@ -188,8 +189,8 @@ tata rename 12345/67890 "Lab 1"         # a local name
 tata mcp                                # MCP server over stdio
 ```
 
-See [docs/rust/AGENTS.md](docs/rust/AGENTS.md) for the MCP tools and the JSON contract. Every change
-records whether it came from the app, the CLI, or MCP.
+See [docs/agents.md](docs/agents.md) for the command line, the MCP tools, and the JSON contract.
+Every change records whether it came from the app, the CLI, or MCP.
 
 ## 🗂️ Your workspace
 
@@ -224,14 +225,15 @@ Your v1 folder is not modified, and running the command twice is safe.
 
 Not carried over: the Canvas token (paste it in Setup), v1 hook scripts, and exams. **Exam mode**
 (grading Canvas quiz exports per question) is not in TATA 2 yet; for exams, keep using v1 from the
-`prototype` tag (`git checkout prototype`, then follow its README).
+`prototype` tag (`git checkout prototype`, then read `docs/README-python.md` there).
 
 ## 🛠️ Building from source
 
 ```sh
 cargo run --release -p tata-app          # the desktop app
 cargo run --release -p tata-cli -- --help
-just check                               # format, lint, test, licenses (as CI)
+just check                               # format, lint, licenses (as CI)
+just test                                # check, then every test
 ```
 
 On Linux the app needs the usual graphics headers (Wayland/X11, Vulkan, fontconfig); see
@@ -244,8 +246,7 @@ cargo run -p tata-migrate --example demo_workspace -- /tmp/tata-demo
 TATA_WORKSPACE=/tmp/tata-demo cargo run -p tata-app -- 10001/20003
 ```
 
-Progress of the rewrite and every intentional change in behavior are in
-[docs/rust/PROGRESS.md](docs/rust/PROGRESS.md).
+How to build, test, and release TATA is in [docs/development.md](docs/development.md).
 
 ## 🏷️ The name
 

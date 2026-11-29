@@ -1,0 +1,255 @@
+# TATA user guide
+
+This guide covers everything you do in the desktop app, in the order you meet it. For installing,
+see the [README](../README.md#-install); for the command line and MCP, see
+[agents.md](agents.md).
+
+- [Concepts](#concepts)
+- [Setting up](#setting-up)
+- [Rubrics and prompts](#rubrics-and-prompts)
+- [Models](#models)
+- [Grading an assignment](#grading-an-assignment)
+- [Reviewing grades](#reviewing-grades)
+- [Similarity and academic integrity](#similarity-and-academic-integrity)
+- [Publishing to Canvas](#publishing-to-canvas)
+- [Settings](#settings)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Your workspace on disk](#your-workspace-on-disk)
+- [Hooks](#hooks)
+- [Troubleshooting](#troubleshooting)
+
+## Concepts
+
+| Word | Meaning |
+|---|---|
+| **Workspace** | One folder (default `~/TATA`) holding your courses, library, settings, and grades. |
+| **Library** | Rubrics and prompts shared by every assignment. Models (language-model connections) live in Settings → Models. |
+| **Rubric** | The criteria an assignment is graded on: what earns credit, how many points, and the rating scale. |
+| **Prompt** | Plain instructions sent to the model before every submission (house style, tone of feedback). |
+| **Stages** | Fetch (download from Canvas) → Convert (to text) → Grade (the model rates each criterion) → Score (ratings to points and a report). |
+| **Edit** | A change you (or the CLI, or an agent) make to a rating or feedback. Edits survive later runs and are labeled with where they came from. |
+
+Settings apply in layers: **workspace → course → assignment**. Set the model once for a course and
+pick only the rubric per assignment; a field that follows a level above can be reset to it.
+
+## Setting up
+
+The first time TATA opens, Setup asks for three things:
+
+1. **Canvas.** Your Canvas address and an access token (Canvas → Account → Settings → *New
+   Access Token*). The token is kept in your system keyring, never in a file.
+2. **A grading model.** A running [Ollama](https://ollama.com) is found automatically; pick one of
+   its models, or choose a cloud provider and paste its key.
+3. **Assignments.** Your teaching courses are listed; import the assignments you grade.
+
+Open Setup again any time with **Import assignments** in the sidebar (or **C**).
+
+## Rubrics and prompts
+
+Open the **Library** (**L**). Rubrics are edited as cards, one per criterion:
+
+- **Name** and **points**.
+- **What earns credit**: written for the model. Say what a full answer contains and what a partial
+  one misses.
+- **Rating scale**:
+
+  | Scale | Levels (best first) |
+  |---|---|
+  | Binary | correct, incorrect |
+  | Ternary | correct, partial, incorrect |
+  | Likert | completely correct, somewhat correct, neutral, somewhat incorrect, completely incorrect |
+
+- **Grading rule** (how a level becomes points):
+
+  | Rule | Points |
+  |---|---|
+  | Standard | A fixed share of the points (ternary: 1, ½, 0; Likert: 1, ¾, ¼, 0, 0). |
+  | Strict | Only the top level earns points. |
+  | Round up | Standard, rounded up to a whole point. |
+  | Half up | Standard, rounded up to a half point. |
+  | Custom | Your own points per level, listed from the lowest level to the highest. |
+
+The model is told that **cosmetic** differences (variable names, formatting, equivalent calls,
+statement order) never lower a rating; **functional** differences (wrong operations or arguments)
+and **missing** work do.
+
+**Draft with AI** (next to the rubric picker on an assignment) has the assignment's model write a
+rubric from the instructions. It is saved under a new name and chosen for the assignment; review
+it in the Library before grading. Values the instructions leave open (a dataset, a threshold) are
+listed so you can decide how strict to be.
+
+In the Library you can rename an item (type a new name in the field at the top; every setting that
+uses it follows) or delete it (refused while an assignment still uses it).
+
+## Models
+
+Settings → **Models** lists the language models TATA can use.
+
+- **Add a model**: pick a provider from the list (its address is filled in), paste the key if it
+  needs one (kept in the keyring), choose a model from what the provider offers, and **Test**.
+- **Make default** sets the workspace default; courses and assignments can choose another.
+- Local models are free and private but slow on large rubrics. Keep **Students graded at once** low
+  (1–2) for a local server; raise it for cloud services.
+- Vision models can also see page images and figures when **Page images** is on (assignment
+  Settings tab).
+
+## Grading an assignment
+
+Click an assignment in the sidebar. At the top, choose the **rubric** and **model** (the card is
+amber until both are set). Then press **Run all** (**Ctrl+Enter**). The icons next to it run a
+single stage (**F**, **P**, **G**, **S**); **Stop** (**X**) finishes the students in progress and
+stops.
+
+Running again only redoes what changed: a new submission, a different rubric, prompt, or model.
+Students that failed are retried.
+
+The **Students** tab shows each student's submission (on time, late, missing), conversion and
+grading state, and score. Hover a warning to see what conversion noticed; hover an error for the
+full message. **Class results** show the mean, median, range, grade bands, and how each criterion
+went.
+
+## Reviewing grades
+
+Click a student to open the review. The submission is on the left; figures appear where they
+were, each marked *sent to the model* or *not sent* (with page images off, the model sees only a
+placeholder). Rendered pages of PDFs and documents follow the text.
+
+Each criterion on the right has:
+
+- **Rating**: green, amber, and red from best to worst; the chosen one is filled. A robot marks
+  the model's choice when you picked another. Click a level to change it; click the model's level
+  to go back.
+- **Feedback to the student**: edit it and **Save feedback**, **Discard** your typing, or **Use the
+  model's feedback** to go back.
+- **Model's reasoning**: the differences it found (each marked met, cosmetic, functional, or
+  missing), and why it chose the rating. Open by default where points were lost.
+
+Saved edits survive later runs. Move between students with **←/→** (or **[ / ]**); drag the edge
+between the two panes to resize them.
+
+## Similarity and academic integrity
+
+The **Similarity** tab compares every pair of submissions for shared code and prose.
+
+- Text from the assignment's instructions never counts, nor do passages that most of the class
+  shares.
+- Give the **starter template** (the notebook, script, or handout students started from; any
+  format TATA reads) so its text does not count either.
+- **Check** compares the class (seconds). Pairs above the threshold (Settings → Similarity) are
+  red; click a pair to see both submissions with the shared passages highlighted.
+
+A **course page** (click the course name in the sidebar) has two tabs. **Academic integrity**
+looks across assignments: **Check all assignments** checks every one in the background with
+progress. Pairs who overlap more than chance explains, again and again, are flagged (at a 1 %
+false-discovery rate), as are students whose best match is repeatedly unusual. Each chip is one
+assignment and its overlap; click it to open that pair, or that assignment's Similarity tab.
+**Settings** holds the course's defaults.
+
+A flag is a reason to look, not a verdict: open the pairs and read them.
+
+## Publishing to Canvas
+
+The **Publish** tab always starts with a dry run that sends nothing: the rubric to attach, every
+grade that differs from Canvas, and students to mark missing. **Send to Canvas…** then **Confirm**
+sends; Cancel backs out. Canvas is read back afterwards to verify.
+
+Grades include your edits and feedback. If the assignment already has a rubric on Canvas that does
+not match yours (names or points), nothing is sent and the differences are listed.
+
+## Settings
+
+Settings (press **,**) has Appearance (theme, interface size, density), Canvas, Models, grading and
+similarity defaults, and About (version and updates). Course and assignment pages have the same
+grading and similarity fields as forms; **Reset to …** returns a field to the level above.
+
+## Keyboard shortcuts
+
+Press **?** in the app for this list. Letter keys work when no text field has focus.
+
+| Keys | Action |
+|---|---|
+| ? | Show shortcuts |
+| Esc / Backspace | Back up one level |
+| , | Settings |
+| L | Library |
+| C | Import assignments |
+| R | Reload the workspace |
+| A / F2 | Rename the open course or assignment |
+| J / K, Alt+↓ / Alt+↑ | Next or previous assignment |
+| Ctrl+B | Show or hide the sidebar |
+| Ctrl+Enter | Run all stages |
+| F / P / G / S | Fetch, convert, grade, or score only |
+| X | Stop the run |
+| 1 – 4 | Students, Similarity, Publish, Settings (on a course: 1 integrity, 2 settings) |
+| → / ], ← / [ | Next or previous student while reviewing |
+
+On macOS, Ctrl is ⌘.
+
+## Your workspace on disk
+
+```text
+tata.toml                       workspace settings and the Canvas address
+library/rubrics/*.toml          rubrics
+library/prompts/*.md            prompts
+library/providers/*.toml        models
+hooks/                          hook scripts (optional)
+courses/<course>/course.toml    course settings
+courses/<course>/<assignment>/
+  assignment.toml               assignment settings
+  description.html              the instructions from Canvas
+  template/                     the similarity starter template
+  raw/<student>/                downloaded files
+  processed/<student>.md        converted text
+  screenshots/<student>/        figures and page images
+  scored/<student>.<ext>        score reports (Markdown, plain text, or HTML)
+.tata/state.db                  grades, edits, progress, similarity
+```
+
+Everything a person writes is TOML or Markdown and can be kept in version control; `.tata/` is
+machine state. The app never asks you to edit these files, but you may.
+
+## Hooks
+
+Hooks let a script inspect or adjust the pipeline. Put scripts in `hooks/` and mount them in a
+settings file:
+
+```toml
+[hooks.mounts]
+after_preprocess_file = "strip_names.py"
+before_grade_submission = ["add_context.sh", "trim.py"]
+```
+
+A hook receives a JSON object on stdin and may print a replacement object on stdout (no output
+keeps it unchanged); a non-zero exit fails that step. Every payload carries `assignment_id`. Scripts
+in a list run in order. `.py` files run with Python; anything else is executed directly, from the
+workspace root with `TATA_HOOK_MOUNT_POINT` and `TATA_HOOK_PROJECT_ROOT` set. Hooks time out after
+10 minutes.
+
+| Point | Payload |
+|---|---|
+| `before_preprocess` | `students` (the count) |
+| `after_preprocess_file` | `student_id`, `markdown` (return a changed `markdown`) |
+| `after_preprocess` | `converted`, `failed`, `cancelled` |
+| `before_grade` | `students` |
+| `before_grade_submission` | `student_id`, `student_text`, `reference_text`, `system_prompt` |
+| `after_grade_submission` | `student_id`, `result` (the model's reply) |
+| `after_grade` | `graded`, `failed`, `cancelled` |
+| `before_score` | `graded` |
+| `after_score` | `scored`, `failed`, `cancelled` |
+
+Only `after_preprocess_file`, `before_grade_submission`, and `after_grade_submission` change what
+runs next; the others observe a step or stop it. Changing one of those three scripts redoes the
+students it touches, like any other input.
+
+## Troubleshooting
+
+- **A local model times out.** Lower *Students graded at once* to 1–2; local servers answer one
+  request at a time.
+- **"Running in CLI/MCP".** Another front end holds the assignment's run lock; it is released when
+  that run ends (or 90 seconds after a crash).
+- **A figure shows "image not found".** Convert the assignment again.
+- **Publishing refuses with a rubric mismatch.** Align the rubric on Canvas, remove it so TATA can
+  create one, or change the local rubric.
+- **macOS says TATA cannot be opened.** See the README's install section.
+- **Exams.** Exam mode is not in TATA 2 yet. The v1 Python app is at the `prototype` tag
+  (`git checkout prototype`); its own instructions are `docs/README-python.md` there.

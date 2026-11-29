@@ -153,7 +153,6 @@ impl Default for Plagiarism {
 #[serde(rename_all = "snake_case")]
 pub enum HookPoint {
     BeforePreprocess,
-    BeforePreprocessFile,
     AfterPreprocessFile,
     AfterPreprocess,
     BeforeGrade,
@@ -162,10 +161,6 @@ pub enum HookPoint {
     AfterGrade,
     BeforeScore,
     AfterScore,
-    BeforeAnalyze,
-    AfterAnalyze,
-    BeforePlagiarism,
-    AfterPlagiarism,
 }
 
 /// One script or several run in order.
@@ -185,7 +180,7 @@ impl OneOrMany {
     }
 }
 
-/// Hook scripts (see `docs/hooks.md`): JSON on stdin, JSON on stdout.
+/// Hook scripts (see `docs/guide.md#hooks`): JSON on stdin, JSON on stdout.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Hooks {
