@@ -116,8 +116,9 @@ Usage guide: [AGENTS.md](AGENTS.md).
 
 ## Real grading run results (2026-11-28, 3051819, local Ollama qwen3.8)
 
-- 56 submissions, `max_parallel = 8`: 46 graded, 10 timed out (requests queued behind Ollama's serial processing passed the 10-min client timeout). Fixed in `fix(llm)`: timeouts are reported as such and not retried. **Next: rerun to grade the remaining 10** (`tata run 271218/3051819 -s grade,score`; cached students are skipped), and default local providers to low parallelism.
-- Parity vs. Python on the 46: 29 identical, 12 lower (7 × −25, 5 × −12.5), 5 higher (+12.5); mean 91.8 vs 95.7. Likely cause: level guidance now reaches the model (stricter "partial"), plus run-to-run variance of a local model. **Next: review a few −25 cases in the review screen before trusting the stricter prompt.**
+- First pass, `max_parallel = 8`: 46 graded, 10 timed out (requests queued behind Ollama's serial processing passed the 10-min client timeout). Fixed in `fix(llm)`: timeouts are reported as such and not retried.
+- Retry with `max_parallel = 2`: the remaining 10 graded in 14 min 40 s (~1.5 min each), 0 failures; the 46 done were skipped. **All 56 graded.** Follow-up: default local providers to low parallelism.
+- Parity vs. Python (55 students graded by both): 36 identical, 13 lower (1 × −37.5, 7 × −25, 5 × −12.5), 6 higher (5 × +12.5, 1 × +25); mean 91.8 vs 95.2. Likely cause: level guidance now reaches the model (stricter "partial"), plus run-to-run variance of a local model. Follow-up: review the −25/−37.5 cases before trusting the stricter prompt. One student (a newer submission) exists only in the Rust run.
 
 ## Open risks / notes
 
