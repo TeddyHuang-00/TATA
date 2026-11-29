@@ -498,3 +498,13 @@ pub struct Analysis {
     /// Students with at least one hand edit.
     pub edited: usize,
 }
+
+/// A rubric drafted by the model from the assignment instructions.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RubricDraft {
+    /// Saved to the library under this name, when one was given.
+    pub saved_as: Option<String>,
+    /// Values the assignment leaves to students (graded as their choice).
+    pub unstated: Vec<String>,
+    pub rubric: RubricView,
+}
