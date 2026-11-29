@@ -84,6 +84,7 @@ release VERSION="": test
     sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
     cargo update --workspace --quiet
     git cliff {{ CLIFF_OPTS }} --tag "v$version" -o CHANGELOG.md
+    typos CHANGELOG.md
     jj commit -m "chore(release): v$version"
     jj bookmark set main -r @-
     jj git push --bookmark main

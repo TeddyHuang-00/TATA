@@ -1,3 +1,5 @@
 [default]
 # "PNGs" splits into "PN" + "Gs"; ":big_sur" is Homebrew's name for macOS 11.
 extend-ignore-re = ["PNGs", "big_sur"]
+# A v1 commit subject, quoted verbatim in CHANGELOG.md.
+extend-words = { maintanence = "maintanence" }
