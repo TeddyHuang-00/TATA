@@ -192,10 +192,11 @@ jobs:
             git checkout -q -B "$1"
             git add "$2"
             # Already on the tap (e.g. a re-run after the merge): nothing to do.
-            if git diff --cached --quiet main; then echo "$2 is up to date"; return; fi
+            # Each skip unstages the file, or it would ride along into the next branch.
+            if git diff --cached --quiet main; then echo "$2 is up to date"; git reset -q; return; fi
             # Already in an open pull request: leave it, so its bottles keep building.
             if git fetch -q origin "$1" 2>/dev/null && git diff --cached --quiet FETCH_HEAD -- "$2"; then
-              echo "$1 already proposes this $2"; return
+              echo "$1 already proposes this $2"; git reset -q; return
             fi
             git commit -q -m "$3"
             git push -q --force origin "$1"

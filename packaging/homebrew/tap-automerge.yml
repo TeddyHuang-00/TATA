@@ -19,18 +19,23 @@ jobs:
       - name: Publish or merge
         env:
           # A personal token: labels added with GITHUB_TOKEN do not start workflows.
+          # REST calls only, so the token needs no org scopes.
           GH_TOKEN: ${{ secrets.GH_PAT }}
           REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
-          pr=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --label automerge \
-            --json number --jq '.[0].number // empty')
+          pr=$(gh api "repos/$REPO/pulls?state=open&head=$OWNER:$BRANCH" \
+            --jq '[.[] | select(any(.labels[]; .name == "automerge"))][0].number // empty')
           if [ -z "$pr" ]; then
             echo "No open automerge pull request for $BRANCH."
             exit 0
           fi
-          if gh pr diff "$pr" --repo "$REPO" --name-only | grep -q '^Formula/'; then
-            gh pr edit "$pr" --repo "$REPO" --add-label pr-pull
+          if gh api "repos/$REPO/pulls/$pr/files" --jq '.[].filename' | grep -q '^Formula/'; then
+            gh api -X POST "repos/$REPO/issues/$pr/labels" -f 'labels[]=pr-pull' > /dev/null
+            echo "Labeled #$pr pr-pull."
           else
-            gh pr merge "$pr" --repo "$REPO" --squash --delete-branch
+            gh api -X PUT "repos/$REPO/pulls/$pr/merge" -f merge_method=squash > /dev/null
+            gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" || true
+            echo "Merged #$pr."
           fi
