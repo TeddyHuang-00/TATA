@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.1] - 2026-11-29
+
+TATA 2.1.1 is about getting it: Homebrew (formula `tata-cli`, cask `tata-gui` with a proper TATA.app), the AUR (`tata-bin`, `tata-cli-bin`, `tata-gui-bin`), and `.deb`/`.rpm` packages, each with a meta package that installs both the app and the CLI. Release builds are now cached.
+
+### 🐛 Bug Fixes
+
+- *(ci)* Stage binaries for nfpm, which does not expand paths
+
+### 💼 Other
+
+- Publish a macOS app, .deb/.rpm, the AUR, and the Homebrew tap
+- Meta packages that install both the app and the CLI
+
+### 📚 Documentation
+
+- Install with Homebrew, the AUR, .deb/.rpm; open the unsigned macOS app
+- *(rust)* Log distribution channels and release caching
+
+### ⚙️ Miscellaneous Tasks
+
+- Cache release builds, warmed from main
+- Leave cache room for release builds
+
 ## [2.1.0] - 2026-11-29
 
 TATA 2.1 adds a dark theme, a rubric editor with one card per criterion, dropdowns for choosing rubrics and models, a new logo, and builds for ARM Linux and ARM Windows.
