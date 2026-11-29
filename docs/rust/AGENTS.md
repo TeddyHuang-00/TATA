@@ -66,3 +66,7 @@ Only one front end runs an assignment's pipeline at a time. A second attempt
 is refused with "MCP is already running this assignment", and the app shows
 "Running in MCP". If a process crashes, its lock expires after 90 seconds.
 Reads and overrides are always allowed.
+
+## Updating
+
+`tata update --check` reports whether a newer release exists (`--json` for agents); `tata update` installs it with the official installer. Only the program changes; the workspace is never touched.
