@@ -175,7 +175,7 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - **README** rewritten for TATA 2 (install, first run, grading loop, CLI/MCP, workspace, coming from v1).
 - **Migration** — `tata migrate <v1-data> [--dry-run]` (crate `tata-migrate`): library (a differing existing item is kept and v1's added as `<name>-v1`; a fresh workspace's seeds give way), Canvas address (not the token), courses/assignments with alias names, grading settings, instructions (Markdown → `description.html`), submissions in `raw/<student>/` (a text body becomes `submission.html`), roster names, submission records (file time as `submitted_at` until the next fetch). It converts locally, then `Pipeline::adopt_grades` records each v1 grade under the hash a grading run would compute now, so runs keep them. Exams and Python hooks are reported, not moved. Idempotent; never changes the v1 folder.
   - Real run (this term): 43 assignments in 3.6 min, **2383 / 2441 grades kept**. The 58 not kept are students v1 graded twice (late file graded separately); v2 merges their files into one submission, so they regrade.
-- **Python removed** (user decision 2026-11-29). The last commit with it is tagged `python-v1` (local tag; push it with `git push origin python-v1`). Exam mode still needs v1 until it is ported.
+- **Python removed** (user decision 2026-11-29). The last commit with it is tagged `prototype` (pushed). Exam mode still needs v1 until it is ported.
 - Rubric drafting now uses grading's 10-minute timeout and one retry (a stalled local server took 22 minutes to fail).
 
 ## Open risks / notes
