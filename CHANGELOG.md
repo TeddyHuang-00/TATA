@@ -385,7 +385,7 @@ All notable changes to this project will be documented in this file.
 - *(provider)* Update stale deepseek-v4-flash references in docs and test fixtures
 - Remove outdated schema headers
 - *(tui)* V10 docs & gate hygiene — two-tab README, mdformat glob, decision log
-- Dependencies maintanence
+- Dependencies maintenance
 - *(providers)* Switch ollama grading mode to json_mode
 - *(tests)* Clear pre-existing ruff 0.16.10 lint and format drift
 - Dependencies maintenance
