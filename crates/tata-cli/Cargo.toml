@@ -29,6 +29,7 @@ tata-core.workspace = true
 tata-migrate.workspace = true
 tata-pipeline.workspace = true
 tata-service.workspace = true
+tata-update.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 tokio-util.workspace = true
 tracing-subscriber.workspace = true

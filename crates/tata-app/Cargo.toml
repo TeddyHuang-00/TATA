@@ -30,6 +30,7 @@ tata-core.workspace = true
 tata-llm.workspace = true
 tata-pipeline.workspace = true
 tata-service.workspace = true
+tata-update.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 toml.workspace = true

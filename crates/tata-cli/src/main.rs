@@ -56,6 +56,13 @@ enum Command {
         #[arg(long)]
         canvas: Option<String>,
     },
+    /// Update TATA to the newest release (only the program; your workspace
+    /// is not touched).
+    Update {
+        /// Only report whether a newer release exists.
+        #[arg(long)]
+        check: bool,
+    },
     /// Move a TATA v1 data folder into this workspace (created if needed),
     /// keeping its grades. The v1 folder is not changed.
     Migrate {
@@ -219,6 +226,44 @@ fn open(root: &std::path::Path, source: Source) -> Result<Service> {
         );
     }
     Ok(Service::open(root, Arc::new(EnvSecrets), source)?)
+}
+
+async fn update(check_only: bool, json: bool) -> Result<ExitCode> {
+    use tata_update::{App, Check};
+    let found = tata_update::check(App::Cli, env!("CARGO_PKG_VERSION")).await?;
+    let installable = matches!(
+        found,
+        Check::Available {
+            installable: true,
+            ..
+        }
+    );
+    if check_only || !installable {
+        emit(json, &found, |c| match c {
+            Check::UpToDate { current } => println!("TATA {current} is the newest release."),
+            Check::Available {
+                current,
+                latest,
+                installable,
+            } => {
+                println!("TATA {latest} is available (you have {current}).");
+                if *installable {
+                    println!("Run `tata update` to install it.");
+                } else {
+                    println!("Download it from {}", tata_update::RELEASES_URL);
+                }
+            }
+        })?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !json {
+        eprintln!("Installing the newest release…");
+    }
+    let version = tata_update::install(App::Cli).await?;
+    emit(json, &serde_json::json!({ "installed": version }), |_| {
+        println!("Installed TATA {version}. Your workspace was not touched.");
+    })?;
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn migrate(
@@ -423,6 +468,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 println!("Workspace ready at {root}");
             })?;
         }
+        Command::Update { check } => return update(check, json).await,
         Command::Migrate { v1, dry_run } => {
             return migrate(&v1, &root, dry_run, json).await;
         }

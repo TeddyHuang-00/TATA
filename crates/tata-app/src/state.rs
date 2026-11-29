@@ -148,7 +148,30 @@ pub enum AssignmentTab {
 }
 
 /// The app's model.
+/// A newer release, and how far installing it has come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateState {
+    /// `installable`: this copy came from the installer and can update
+    /// itself; otherwise the user downloads the release.
+    Available {
+        latest: String,
+        installable: bool,
+    },
+    Installing {
+        latest: String,
+    },
+    /// Installed; the new version starts with the next launch.
+    Installed {
+        version: String,
+    },
+    Failed {
+        message: String,
+    },
+}
+
 pub struct AppState {
+    /// A newer release of TATA, when one was found at startup.
+    pub update: Option<UpdateState>,
     pub pipeline: Option<Pipeline>,
     /// The shared operations layer (same calls as the CLI and MCP server).
     pub service: Option<Service>,
@@ -181,6 +204,7 @@ impl AppState {
     /// on first run).
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut state = Self {
+            update: None,
             pipeline: None,
             service: None,
             courses: Vec::new(),
@@ -207,7 +231,57 @@ impl AppState {
         // First run: nothing imported yet, so start in setup.
         state.show_setup = state.courses.is_empty();
         Self::watch_store(cx);
+        if tata_update::enabled() {
+            Self::check_for_update(cx);
+        }
         state
+    }
+
+    /// Asks GitHub for a newer release (once, in the background).
+    fn check_for_update(cx: &Context<Self>) {
+        run_io(
+            cx,
+            tata_update::check(tata_update::App::Desktop, env!("CARGO_PKG_VERSION")),
+            |state: &mut Self, result, cx| match result {
+                Ok(tata_update::Check::Available {
+                    latest,
+                    installable,
+                    ..
+                }) => {
+                    state.update = Some(UpdateState::Available {
+                        latest,
+                        installable,
+                    });
+                    cx.notify();
+                }
+                Ok(tata_update::Check::UpToDate { .. }) => {}
+                // Offline or rate-limited: try again next launch.
+                Err(e) => tracing::debug!("update check: {e}"),
+            },
+        );
+    }
+
+    /// Installs the available release with the official installer. Only the
+    /// program files change; the workspace is untouched.
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some(UpdateState::Available { latest, .. }) = self.update.clone() else {
+            return;
+        };
+        self.update = Some(UpdateState::Installing { latest });
+        cx.notify();
+        run_io(
+            cx,
+            tata_update::install(tata_update::App::Desktop),
+            |state: &mut Self, result, cx| {
+                state.update = Some(match result {
+                    Ok(version) => UpdateState::Installed { version },
+                    Err(e) => UpdateState::Failed {
+                        message: e.to_string(),
+                    },
+                });
+                cx.notify();
+            },
+        );
     }
 
     /// Polls the store's change counter so edits and runs from the CLI or an
