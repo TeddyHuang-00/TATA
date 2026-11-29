@@ -947,9 +947,15 @@ impl AppState {
                         .body(if failed == 0 {
                             "Every assignment is included.".to_owned()
                         } else {
-                            format!("{failed} could not be checked; see Not included.")
+                            format!(
+                                "{failed} could not be checked; see Not included (hover for why)."
+                            )
                         })
-                        .severity(Severity::Success),
+                        .severity(if failed == 0 {
+                            Severity::Success
+                        } else {
+                            Severity::Warning
+                        }),
                     cx,
                 );
                 s.revision += 1;

@@ -1,4 +1,4 @@
-//! User hook scripts (see `docs/hooks.md`).
+//! User hook scripts (see `docs/guide.md#hooks`).
 //!
 //! A hook gets a JSON object on stdin and may print a replacement object on
 //! stdout (empty output keeps the payload). A non-zero exit fails the step.
@@ -131,13 +131,14 @@ impl HookRunner {
             let _ = stdin.write_all(input.as_bytes()).await;
             drop(stdin);
         };
-        let ((), output) = tokio::join!(
-            write,
-            tokio::time::timeout(TIMEOUT, child.wait_with_output())
-        );
-        let output = output
-            .map_err(|_| fail(format!("timed out after {}s", TIMEOUT.as_secs())))?
-            .map_err(|e| fail(e.to_string()))?;
+        // Cover the stdin write too: a child left holding stdin open outlives a
+        // wait-only timeout.
+        let output = tokio::time::timeout(TIMEOUT, async move {
+            tokio::join!(write, child.wait_with_output()).1
+        })
+        .await
+        .map_err(|_| fail(format!("timed out after {}s", TIMEOUT.as_secs())))?
+        .map_err(|e| fail(e.to_string()))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(fail(format!(

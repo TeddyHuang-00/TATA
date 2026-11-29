@@ -177,6 +177,19 @@ fn report_view(
     let s = state.read(cx);
     let progress = s.course_checks.get(&course_id).cloned();
     let failures = s.check_failures.clone();
+    // A failed re-check keeps its old results, so it never reaches `unchecked`.
+    let failed_chips: Vec<(u64, String, &str)> = failures
+        .iter()
+        .filter(|(id, _)| !report.unchecked.iter().any(|u| u.key.assignment_id == **id))
+        .map(|(id, reason)| {
+            let name = report
+                .assignments
+                .iter()
+                .find(|a| a.key.assignment_id == *id)
+                .map_or_else(|| format!("Assignment {id}"), |a| a.name.clone());
+            (*id, name, reason.as_str())
+        })
+        .collect();
     let check = {
         let state = state.clone();
         Button::new(
@@ -240,13 +253,9 @@ fn report_view(
                 cx,
             )),
     );
-    if let Some(p) = &progress {
+    if let Some(p) = progress.as_ref().filter(|p| p.total > 0) {
         #[allow(clippy::cast_precision_loss)]
-        let fraction = if p.total == 0 {
-            0.0
-        } else {
-            p.done as f32 / p.total as f32
-        };
+        let fraction = p.done as f32 / p.total as f32;
         column = column.child(
             div()
                 .flex()
@@ -266,7 +275,7 @@ fn report_view(
                 ))),
         );
     }
-    if !report.unchecked.is_empty() {
+    if !report.unchecked.is_empty() || !failed_chips.is_empty() {
         let mut list = div().flex().flex_wrap().gap_1();
         for u in &report.unchecked {
             // The last course check knows why better than "not checked yet".
@@ -291,6 +300,14 @@ fn report_view(
                         if failed { Tone::Warning } else { Tone::Neutral },
                         cx,
                     )),
+            );
+        }
+        for (id, name, reason) in failed_chips {
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("check-failed-{id}")))
+                    .tooltip(Tooltip::text(format!("{name}: {reason}")))
+                    .child(tag(IconName::CircleAlert, short(&name), Tone::Warning, cx)),
             );
         }
         column = column.child(
