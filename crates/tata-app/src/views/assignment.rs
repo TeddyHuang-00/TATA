@@ -624,7 +624,32 @@ fn grading_setup(state: &Entity<AppState>, assignment: &Assignment, cx: &App) ->
                     LibraryKind::Rubric,
                     "rubric",
                     current_rubric.as_deref(),
-                )),
+                ))
+                .child(div().pl_2().child({
+                    let drafting = s.drafting.contains(&assignment.id);
+                    let state = state.clone();
+                    let target = assignment.clone();
+                    Button::new(
+                        "draft-rubric",
+                        if drafting {
+                            "Drafting…"
+                        } else {
+                            "Draft with AI"
+                        },
+                    )
+                    .icon(IconName::WandSparkles)
+                    .variant(if current_rubric.is_none() {
+                        ButtonVariant::Secondary
+                    } else {
+                        ButtonVariant::Ghost
+                    })
+                    .loading(drafting)
+                    .disabled(drafting || current_provider.is_none())
+                    .on_click(move |_, _, cx| {
+                        let target = target.clone();
+                        state.update(cx, |s, cx| s.draft_rubric(&target, cx));
+                    })
+                })),
         )
         .child(
             div()

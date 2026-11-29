@@ -324,6 +324,8 @@ pub struct AppState {
     data_version: i64,
     /// Short messages in the window's corner (failed actions, finished runs).
     pub toaster: Entity<Toaster>,
+    /// Assignments whose rubric a model is drafting.
+    pub drafting: std::collections::BTreeSet<u64>,
 }
 
 /// What the rename dialog renames.
@@ -364,6 +366,7 @@ impl AppState {
             renaming: None,
             data_version: 0,
             toaster: cx.new(|_| Toaster::default()),
+            drafting: std::collections::BTreeSet::new(),
         };
         // TATA_WORKSPACE (shared with the CLI) wins over the remembered folder.
         let from_env = std::env::var_os("TATA_WORKSPACE").map(PathBuf::from);
@@ -858,6 +861,97 @@ impl AppState {
         cx.notify();
     }
 
+    /// Has the assignment's model draft a rubric from its instructions
+    /// (minutes on a local model), saves it to the library under a new
+    /// name, and chooses it for the assignment.
+    pub fn draft_rubric(&mut self, assignment: &Assignment, cx: &mut Context<Self>) {
+        let (Some(service), Some(pipeline)) = (self.service.clone(), &self.pipeline) else {
+            return;
+        };
+        if !self.drafting.insert(assignment.id) {
+            return;
+        }
+        let taken = pipeline
+            .workspace
+            .library_names(tata_core::workspace::LibraryKind::Rubric)
+            .unwrap_or_default();
+        let base: String = assignment
+            .name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let base = format!("{} draft", if base.is_empty() { "rubric" } else { &base });
+        let name = (1..=taken.len() + 1)
+            .map(|n| {
+                if n == 1 {
+                    base.clone()
+                } else {
+                    format!("{base} {n}")
+                }
+            })
+            .find(|n| !taken.contains(n))
+            .unwrap_or(base);
+        let key = AssignmentKey {
+            course_id: assignment.course_id,
+            assignment_id: assignment.id,
+        };
+        let id = assignment.id;
+        self.toast(
+            Toast::new("Drafting a rubric")
+                .body("The model reads the instructions; this can take a few minutes."),
+            cx,
+        );
+        cx.notify();
+        run_io(
+            cx,
+            async move {
+                let draft = service
+                    .draft_rubric(key, Some(&name))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                service
+                    .set_grading_setup(
+                        key,
+                        &tata_service::SettingsPatch {
+                            rubric: Some(name.clone()),
+                            ..tata_service::SettingsPatch::default()
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>((name, draft.unstated))
+            },
+            move |state: &mut Self, result, cx| {
+                state.drafting.remove(&id);
+                match result {
+                    Ok((name, unstated)) => {
+                        let mut body = format!(
+                            "Saved as '{name}' and chosen for this assignment. Review it in the \
+                             Library before grading."
+                        );
+                        if !unstated.is_empty() {
+                            body.push_str(" Left to students' choice: ");
+                            body.push_str(&unstated.join("; "));
+                            body.push('.');
+                        }
+                        state.toast(
+                            Toast::new("Rubric drafted")
+                                .body(body)
+                                .severity(Severity::Success),
+                            cx,
+                        );
+                    }
+                    Err(e) => state.fail(&e, cx),
+                }
+                state.revision += 1;
+                state.reload(cx);
+            },
+        );
+    }
+
     /// Opens an assignment's Similarity tab.
     pub fn open_similarity(&mut self, course_id: u64, assignment_id: u64, cx: &mut Context<Self>) {
         self.select(course_id, assignment_id, cx);
@@ -1051,7 +1145,7 @@ impl AppState {
 }
 
 /// Sort key that puts numbers in numeric order ("2.08" before "10.07").
-fn natural_key(name: &str) -> Vec<(String, u64)> {
+pub fn natural_key(name: &str) -> Vec<(String, u64)> {
     let mut parts = Vec::new();
     let (mut text, mut digits) = (String::new(), String::new());
     for ch in name.chars() {
