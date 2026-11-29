@@ -490,83 +490,93 @@ fn rail(state: &Entity<AppState>, unfold: OnClick, cx: &App) -> impl IntoElement
 fn sidebar(state: &Entity<AppState>, fold: OnClick, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let s = state.read(cx);
-    let mut column = div()
+    // Header and footer stay put; only the course list scrolls.
+    let head = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_5()
+        .pt_4()
+        .pb_2()
+        .child(logo(28.))
+        .child(
+            div()
+                .flex_1()
+                .text_size(theme.text_size(TextSize::Lg))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("TATA"),
+        )
+        .child(
+            IconButton::new("fold-sidebar", IconName::ChevronsLeft)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .tooltip("Hide courses")
+                .on_click(fold),
+        );
+    let mut list = div()
         .id("course-list")
-        .size_full()
+        .flex_1()
+        .min_h_0()
         .flex()
         .flex_col()
         .gap_4()
-        .p_3()
-        .overflow_y_scroll()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .pt_1()
-                .child(logo(28.))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(theme.text_size(TextSize::Lg))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("TATA"),
-                )
-                .child(
-                    IconButton::new("fold-sidebar", IconName::ChevronsLeft)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm)
-                        .tooltip("Hide courses")
-                        .on_click(fold),
-                ),
-        );
+        .px_3()
+        .py_2()
+        .overflow_y_scroll();
     for node in &s.courses {
-        column = column.child(course_section(state, node, s.selected, cx));
+        list = list.child(course_section(state, node, s.selected, cx));
     }
     if s.courses.is_empty() && s.error.is_none() {
-        column = column.child(div().px_2().child(Caption::new("No courses yet.")));
+        list = list.child(div().px_2().child(Caption::new("No courses yet.")));
     }
     let open = state.clone();
     let library = state.clone();
-    column.child(
-        div()
-            .mt_auto()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .children(
-                s.update
-                    .clone()
-                    .filter(|u| !matches!(u, UpdateState::Checking | UpdateState::Current))
-                    .map(|u| update_card(state, u, cx)),
-            )
-            .child(
-                ely_core::buttons::Button::new("open-library", "Library")
-                    .icon(IconName::BookOpen)
-                    .variant(ely_core::buttons::ButtonVariant::Ghost)
-                    .full_width()
-                    .on_click(move |_, _, cx| library.update(cx, AppState::open_library)),
-            )
-            .child(
-                ely_core::buttons::Button::new("open-setup", "Import assignments")
-                    .icon(IconName::Download)
-                    .variant(ely_core::buttons::ButtonVariant::Ghost)
-                    .full_width()
-                    .on_click(move |_, _, cx| open.update(cx, |s, cx| s.open_setup(true, cx))),
-            )
-            .child({
-                let settings = state.clone();
-                ely_core::buttons::Button::new("open-settings", "Settings")
-                    .icon(IconName::Settings)
-                    .variant(ely_core::buttons::ButtonVariant::Ghost)
-                    .full_width()
-                    .on_click(move |_, _, cx| {
-                        settings
-                            .update(cx, |s, cx| s.open_settings(SettingsSection::Appearance, cx));
-                    })
-            }),
-    )
+    let foot = div()
+        .flex_none()
+        .p_3()
+        .border_t_1()
+        .border_color(theme.colors.border)
+        .flex()
+        .flex_col()
+        .gap_1()
+        .children(
+            s.update
+                .clone()
+                .filter(|u| !matches!(u, UpdateState::Checking | UpdateState::Current))
+                .map(|u| update_card(state, u, cx)),
+        )
+        .child(
+            ely_core::buttons::Button::new("open-library", "Library")
+                .icon(IconName::BookOpen)
+                .variant(ely_core::buttons::ButtonVariant::Ghost)
+                .full_width()
+                .on_click(move |_, _, cx| library.update(cx, AppState::open_library)),
+        )
+        .child(
+            ely_core::buttons::Button::new("open-setup", "Import assignments")
+                .icon(IconName::Download)
+                .variant(ely_core::buttons::ButtonVariant::Ghost)
+                .full_width()
+                .on_click(move |_, _, cx| open.update(cx, |s, cx| s.open_setup(true, cx))),
+        )
+        .child({
+            let settings = state.clone();
+            ely_core::buttons::Button::new("open-settings", "Settings")
+                .icon(IconName::Settings)
+                .variant(ely_core::buttons::ButtonVariant::Ghost)
+                .full_width()
+                .on_click(move |_, _, cx| {
+                    settings.update(cx, |s, cx| s.open_settings(SettingsSection::Appearance, cx));
+                })
+        });
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(head)
+        .child(list)
+        .child(foot)
 }
 
 fn course_section(
