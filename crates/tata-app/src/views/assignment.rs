@@ -55,6 +55,8 @@ pub struct AssignmentView {
     built_for: Option<(u64, usize, bool, u64)>,
     similarity: Entity<SimilarityView>,
     publish: Entity<PublishView>,
+    /// Class statistics, rebuilt with the rows.
+    analysis: Option<tata_service::Analysis>,
 }
 
 impl AssignmentView {
@@ -72,6 +74,7 @@ impl AssignmentView {
             built_for: None,
             similarity,
             publish,
+            analysis: None,
         };
         view.refresh(cx);
         view
@@ -96,6 +99,14 @@ impl AssignmentView {
         }
         self.built_for = Some(key);
         self.rows = build_rows(state, assignment).unwrap_or_default();
+        self.analysis = state.service.as_ref().and_then(|service| {
+            service
+                .analysis(tata_service::AssignmentKey {
+                    course_id: assignment.course_id,
+                    assignment_id: assignment.id,
+                })
+                .ok()
+        });
     }
 }
 
@@ -275,6 +286,9 @@ impl Render for AssignmentView {
                     .child(tabs(&self.state, tab))
                     .child(grading_setup(&self.state, &assignment, cx))
                     .child(status)
+                    .when_some(self.analysis.as_ref(), |page, a| {
+                        page.child(insights(a, cx))
+                    })
                     .child(table(&self.state, &self.rows, cx)),
                 AssignmentTab::Similarity => page
                     .child(tabs(&self.state, tab))
@@ -344,6 +358,75 @@ fn header(
     }
 
     page
+}
+
+/// Class results at a glance: spread and how each criterion went.
+fn insights(a: &tata_service::Analysis, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let bands: Vec<String> = a
+        .bands
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(b, n)| format!("{b}: {n}"))
+        .collect();
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border)
+        .child(
+            div()
+                .flex()
+                .gap_6()
+                .text_size(theme.text_size(TextSize::Sm))
+                .child(format!(
+                    "Mean {:.1} / {}",
+                    a.mean,
+                    tata_core::rubric::fmt_pts(a.max_points)
+                ))
+                .child(format!("Median {:.1}", a.median))
+                .child(format!("Range {:.0}–{:.0}", a.lowest, a.highest))
+                .child(Caption::new(bands.join(" · "))),
+        );
+    for c in &a.criteria {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let full = c.full_credit.clamp(0.0, 100.0) as u32;
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .text_size(theme.text_size(TextSize::Xs))
+                .child(div().w(px(280.)).truncate().child(c.name.clone()))
+                .child(
+                    div()
+                        .w(px(200.))
+                        .h(px(8.))
+                        .rounded(theme.radius(Radius::Sm))
+                        .bg(theme.colors.sunken)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(2.0 * f32::from(u16::try_from(full).unwrap_or(100))))
+                                .rounded(theme.radius(Radius::Sm))
+                                .bg(theme.colors.success),
+                        ),
+                )
+                .child(Caption::new(format!(
+                    "{full} % full credit · avg {:.0} % · {}",
+                    c.mean_percent,
+                    c.ratings
+                        .iter()
+                        .map(|(l, n)| format!("{l} {n}"))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                ))),
+        );
+    }
+    card
 }
 
 /// Students / Similarity switch.
