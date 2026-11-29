@@ -2,6 +2,7 @@
 //! right.
 
 use ely_core::{
+    buttons::{ButtonVariant, IconButton},
     feedback::EmptyState,
     layout::Sidebar,
     primitives::{FocusScope, Icon, IconName},
@@ -9,16 +10,16 @@ use ely_core::{
     typography::Caption,
 };
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px,
 };
 
 use crate::{
     state::{AppState, CourseNode, UpdateState},
     views::{
-        assignment::AssignmentView, course::CourseView, library::LibraryView, review::ReviewView,
-        setup::SetupView,
+        assignment::AssignmentView, course::CourseView, layout::Width, library::LibraryView,
+        review::ReviewView, setup::SetupView,
     },
 };
 
@@ -31,6 +32,12 @@ pub struct Shell {
     library: Entity<LibraryView>,
     /// Created on first open (it needs the window for its text fields).
     setup: Option<Entity<SetupView>>,
+    /// The user's choice to fold (`true`) or unfold the sidebar; `None`
+    /// follows the window width.
+    sidebar_folded: Option<bool>,
+    /// Selection at the last render, to fold the sidebar after a pick on
+    /// narrow windows.
+    last_selected: Option<(u64, u64)>,
 }
 
 impl Shell {
@@ -55,6 +62,8 @@ impl Shell {
             course,
             library,
             setup: None,
+            sidebar_folded: None,
+            last_selected: None,
         }
     }
 
@@ -69,6 +78,24 @@ impl Render for Shell {
             let state = self.state.clone();
             self.setup = Some(cx.new(|cx| SetupView::new(state, window, cx)));
         }
+        let compact = Width::of(window) == Width::Compact;
+        let selected = self.state.read(cx).selected;
+        if selected != self.last_selected {
+            self.last_selected = selected;
+            if compact {
+                self.sidebar_folded = None;
+            }
+        }
+        let folded = self.sidebar_folded.unwrap_or(compact);
+        let toggle = cx.listener(move |shell: &mut Self, _: &ClickEvent, _, cx| {
+            shell.sidebar_folded = Some(!folded);
+            cx.notify();
+        });
+        let nav = if folded {
+            rail(&self.state, Box::new(toggle), cx).into_any_element()
+        } else {
+            sidebar(&self.state, Box::new(toggle), cx).into_any_element()
+        };
         let colors = &cx.theme().colors;
         let state = self.state.read(cx);
         let content = if let Some(error) = &state.error {
@@ -106,7 +133,7 @@ impl Render for Shell {
             .flex()
             .bg(colors.bg)
             .text_color(colors.fg)
-            .child(Sidebar::new("courses", false).child(sidebar(&self.state, cx)))
+            .child(Sidebar::new("courses", folded).child(nav))
             .child(div().flex_1().h_full().min_w_0().child(content))
     }
 }
@@ -131,7 +158,46 @@ fn welcome(no_courses: bool) -> impl IntoElement {
         .child(EmptyState::new("welcome", IconName::NotebookPen, title).body(body))
 }
 
-fn sidebar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// The folded sidebar: unfold, Library, Setup, and a dot for an update.
+fn rail(state: &Entity<AppState>, unfold: OnClick, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let library = state.clone();
+    let setup = state.clone();
+    let update = state.read(cx).update.is_some();
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .py_3()
+        .child(
+            IconButton::new("unfold-sidebar", IconName::PanelLeft)
+                .variant(ButtonVariant::Ghost)
+                .tooltip("Show courses")
+                .on_click(unfold),
+        )
+        .child(div().flex_1())
+        .when(update, |d| {
+            d.child(div().size(px(8.)).rounded_full().bg(theme.colors.accent))
+        })
+        .child(
+            IconButton::new("rail-library", IconName::BookOpen)
+                .variant(ButtonVariant::Ghost)
+                .tooltip("Library")
+                .on_click(move |_, _, cx| library.update(cx, AppState::open_library)),
+        )
+        .child(
+            IconButton::new("rail-setup", IconName::Settings)
+                .variant(ButtonVariant::Ghost)
+                .tooltip("Setup & import")
+                .on_click(move |_, _, cx| setup.update(cx, |s, cx| s.open_setup(true, cx))),
+        )
+}
+
+fn sidebar(state: &Entity<AppState>, fold: OnClick, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let s = state.read(cx);
     let mut column = div()
@@ -156,9 +222,17 @@ fn sidebar(state: &Entity<AppState>, cx: &App) -> impl IntoElement + use<> {
                 )
                 .child(
                     div()
+                        .flex_1()
                         .text_size(theme.text_size(TextSize::Lg))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("TATA"),
+                )
+                .child(
+                    IconButton::new("fold-sidebar", IconName::ChevronsLeft)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .tooltip("Hide courses")
+                        .on_click(fold),
                 ),
         );
     for node in &s.courses {

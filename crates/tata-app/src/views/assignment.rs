@@ -24,7 +24,9 @@ use tata_pipeline::{ConvertRecord, ItemStatus, Stage};
 
 use crate::{
     state::{AppState, AssignmentTab},
-    views::{publish::PublishView, shell::short_course_name, similarity::SimilarityView},
+    views::{
+        layout::Width, publish::PublishView, shell::short_course_name, similarity::SimilarityView,
+    },
 };
 
 /// One table row, rebuilt from the store and the live job.
@@ -211,7 +213,8 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
 }
 
 impl Render for AssignmentView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = Width::of(window) == Width::Compact;
         let state = self.state.read(cx);
         let Some(assignment) = state.selected_assignment().cloned() else {
             return div().into_any_element();
@@ -227,7 +230,14 @@ impl Render for AssignmentView {
 
         let elsewhere = state.running_elsewhere(assignment.id);
         let tab = state.tab;
-        let page = header(&self.state, &assignment, course, running, elsewhere);
+        let page = header(
+            &self.state,
+            &assignment,
+            course,
+            running,
+            elsewhere,
+            compact,
+        );
 
         let submitted = self.rows.iter().filter(|r| r.submitted).count();
         let graded = self.rows.iter().filter(|r| r.score.is_some()).count();
@@ -255,13 +265,16 @@ impl Render for AssignmentView {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap_3()
-                        .child(div().w(px(320.)).child(if job.running {
-                            ProgressBar::new("job-progress", job.fraction())
-                        } else {
-                            ProgressBar::new("job-progress", 1.0)
-                        }))
+                        .child(div().flex_1().min_w(px(160.)).max_w(px(320.)).child(
+                            if job.running {
+                                ProgressBar::new("job-progress", job.fraction())
+                            } else {
+                                ProgressBar::new("job-progress", 1.0)
+                            },
+                        ))
                         .child(
                             div()
                                 .text_size(theme.text_size(TextSize::Sm))
@@ -307,6 +320,7 @@ fn header(
     course: String,
     running: bool,
     elsewhere: Option<tata_core::store::Source>,
+    compact: bool,
 ) -> Page {
     let app_state = state.clone();
     let target = assignment.clone();
@@ -336,13 +350,16 @@ fn header(
             })
     };
 
-    let mut page = Page::new(assignment.name.clone())
+    let page = Page::new(assignment.name.clone())
         .subtitle(course)
         .action(primary);
+    // Narrow windows: the single stages move from the header (which does not
+    // wrap) to a row of their own.
+    let mut stages = Vec::new();
     for stage in Stage::ALL {
         let state = state.clone();
         let target = assignment.clone();
-        page = page.action(
+        stages.push(
             Button::new(
                 SharedString::from(format!("stage-{}", stage.label())),
                 stage.label(),
@@ -355,8 +372,11 @@ fn header(
             }),
         );
     }
-
-    page
+    if compact {
+        page.child(div().flex().flex_wrap().gap_1().children(stages))
+    } else {
+        stages.into_iter().fold(page, Page::action)
+    }
 }
 
 /// Class results at a glance: spread and how each criterion went.
@@ -379,6 +399,7 @@ fn insights(a: &tata_service::Analysis, cx: &App) -> impl IntoElement {
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap_6()
                 .text_size(theme.text_size(TextSize::Sm))
                 .child(format!(
@@ -396,10 +417,12 @@ fn insights(a: &tata_service::Analysis, cx: &App) -> impl IntoElement {
         card = card.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap_3()
+                .gap_x_3()
+                .gap_y_1()
                 .text_size(theme.text_size(TextSize::Xs))
-                .child(div().w(px(280.)).truncate().child(c.name.clone()))
+                .child(div().w(px(240.)).truncate().child(c.name.clone()))
                 .child(
                     div()
                         .w(px(200.))

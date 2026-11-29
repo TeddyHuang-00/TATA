@@ -17,7 +17,7 @@ use gpui_kit::{
 use tata_core::workspace::Assignment;
 use tata_service::{AssignmentKey, GradeView};
 
-use crate::state::AppState;
+use crate::{state::AppState, views::layout::Width};
 
 /// Everything shown for one student, loaded when the selection changes.
 struct Loaded {
@@ -106,7 +106,8 @@ fn load(
 }
 
 impl Render for ReviewView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = Width::of(window);
         self.ensure_loaded(cx);
         let Some(loaded) = &self.loaded else {
             return div().into_any_element();
@@ -189,11 +190,13 @@ impl Render for ReviewView {
                     )),
             );
 
+        let stacked = width == Width::Compact;
         let submission = div()
             .id("review-submission")
             .flex_1()
             .min_w_0()
-            .h_full()
+            .min_h_0()
+            .when(!stacked, gpui_kit::Styled::h_full)
             .overflow_y_scroll()
             .px_8()
             .py_6()
@@ -204,10 +207,13 @@ impl Render for ReviewView {
 
         let criteria = div()
             .id("review-criteria")
-            .w(gpui_kit::px(440.))
-            .h_full()
+            .map(|d| match width {
+                // One column: the criteria share the height with the text.
+                Width::Compact => d.w_full().flex_1().min_h_0().border_t_1(),
+                Width::Medium => d.w(gpui_kit::px(360.)).h_full().border_l_1(),
+                Width::Wide => d.w(gpui_kit::px(440.)).h_full().border_l_1(),
+            })
             .overflow_y_scroll()
-            .border_l_1()
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .p_4()
@@ -226,6 +232,7 @@ impl Render for ReviewView {
                     .flex_1()
                     .min_h_0()
                     .flex()
+                    .when(stacked, gpui_kit::Styled::flex_col)
                     .child(submission)
                     .child(criteria),
             )

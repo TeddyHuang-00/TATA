@@ -2,6 +2,7 @@
 
 pub mod assignment;
 pub mod course;
+pub mod layout;
 pub mod library;
 pub mod publish;
 pub mod review;
