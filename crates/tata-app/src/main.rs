@@ -89,6 +89,10 @@ fn main() {
                 ..WindowOptions::default()
             };
             let opened = gpui_kit::open_window(options, cx, |window, cx| {
+                // Follow a system theme change while running.
+                window
+                    .observe_window_appearance(|window, _| window.refresh())
+                    .detach();
                 cx.new(|cx| {
                     let shell = views::shell::Shell::new(state, cx);
                     window.focus(shell.focus_handle(), cx);

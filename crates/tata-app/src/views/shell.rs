@@ -6,7 +6,7 @@ use ely_core::{
     feedback::EmptyState,
     layout::Sidebar,
     primitives::{FocusScope, Icon, IconName},
-    theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
+    theme::{ActiveTheme, ControlSize, IconSize, Mode, Radius, TextSize, Theme},
     typography::Caption,
 };
 use gpui_kit::{
@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    state::{AppState, CourseNode, UpdateState},
+    state::{AppState, Appearance, CourseNode, UpdateState},
     views::{
         assignment::AssignmentView, course::CourseView, layout::Width, library::LibraryView,
         review::ReviewView, setup::SetupView,
@@ -78,6 +78,7 @@ impl Render for Shell {
             let state = self.state.clone();
             self.setup = Some(cx.new(|cx| SetupView::new(state, window, cx)));
         }
+        apply_appearance(self.state.read(cx).appearance, window, cx);
         let compact = Width::of(window) == Width::Compact;
         let selected = self.state.read(cx).selected;
         if selected != self.last_selected {
@@ -158,6 +159,26 @@ fn welcome(no_courses: bool) -> impl IntoElement {
         .child(EmptyState::new("welcome", IconName::NotebookPen, title).body(body))
 }
 
+/// Puts the theme in the chosen mode (following the system's when asked).
+fn apply_appearance(appearance: Appearance, window: &Window, cx: &mut App) {
+    let mode = match appearance {
+        Appearance::System => Mode::from(window.appearance()),
+        Appearance::Light => Mode::Light,
+        Appearance::Dark => Mode::Dark,
+    };
+    if cx.theme().mode() != mode {
+        Theme::set_mode(mode, cx);
+    }
+}
+
+const fn theme_icon(appearance: Appearance) -> IconName {
+    match appearance {
+        Appearance::System => IconName::Monitor,
+        Appearance::Light => IconName::Sun,
+        Appearance::Dark => IconName::Moon,
+    }
+}
+
 /// The TATA mark (`assets/logo.svg`), drawn at `size` px.
 pub fn logo(size: f32) -> impl IntoElement {
     static LOGO: std::sync::LazyLock<std::sync::Arc<gpui_kit::Image>> =
@@ -194,6 +215,14 @@ fn rail(state: &Entity<AppState>, unfold: OnClick, cx: &App) -> impl IntoElement
         .child(div().flex_1())
         .when(update, |d| {
             d.child(div().size(px(8.)).rounded_full().bg(theme.colors.accent))
+        })
+        .child({
+            let appearance = state.read(cx).appearance;
+            let theme_state = state.clone();
+            IconButton::new("rail-theme", theme_icon(appearance))
+                .variant(ButtonVariant::Ghost)
+                .tooltip(appearance.label())
+                .on_click(move |_, _, cx| theme_state.update(cx, AppState::cycle_appearance))
         })
         .child(
             IconButton::new("rail-library", IconName::BookOpen)
@@ -235,6 +264,17 @@ fn sidebar(state: &Entity<AppState>, fold: OnClick, cx: &App) -> impl IntoElemen
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("TATA"),
                 )
+                .child({
+                    let appearance = s.appearance;
+                    let theme_state = state.clone();
+                    IconButton::new("theme", theme_icon(appearance))
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .tooltip(appearance.label())
+                        .on_click(move |_, _, cx| {
+                            theme_state.update(cx, AppState::cycle_appearance);
+                        })
+                })
                 .child(
                     IconButton::new("fold-sidebar", IconName::ChevronsLeft)
                         .variant(ButtonVariant::Ghost)
