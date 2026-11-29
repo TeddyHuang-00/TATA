@@ -13,15 +13,16 @@ cask "tata-gui" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :big_sur"
+  depends_on macos: :big_sur
 
   app "TATA.app"
 
   # TATA is ad-hoc signed but not notarized (that needs a paid Apple
   # developer account), so macOS would refuse to open it from a download.
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/TATA.app"]
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:         ["-dr", "com.apple.quarantine", "{{appdir}}/TATA.app"],
+        must_succeed: false
   end
 
   # Only the app's preferences; the workspace (~/TATA by default) is yours.
