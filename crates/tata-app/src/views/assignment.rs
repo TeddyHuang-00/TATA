@@ -25,7 +25,7 @@ use gpui_kit::AppContext as _;
 
 use crate::{
     state::{AppState, AssignmentTab},
-    views::{shell::short_course_name, similarity::SimilarityView},
+    views::{publish::PublishView, shell::short_course_name, similarity::SimilarityView},
 };
 
 /// One table row, rebuilt from the store and the live job.
@@ -54,6 +54,7 @@ pub struct AssignmentView {
     /// What `rows` were built from, so unchanged state skips the rebuild.
     built_for: Option<(u64, usize, bool, u64)>,
     similarity: Entity<SimilarityView>,
+    publish: Entity<PublishView>,
 }
 
 impl AssignmentView {
@@ -64,11 +65,13 @@ impl AssignmentView {
         })
         .detach();
         let similarity = cx.new(|cx| SimilarityView::new(state.clone(), cx));
+        let publish = cx.new(|cx| PublishView::new(state.clone(), cx));
         let mut view = Self {
             state,
             rows: Vec::new(),
             built_for: None,
             similarity,
+            publish,
         };
         view.refresh(cx);
         view
@@ -276,6 +279,9 @@ impl Render for AssignmentView {
                 AssignmentTab::Similarity => page
                     .child(tabs(&self.state, tab))
                     .child(self.similarity.clone()),
+                AssignmentTab::Publish => page
+                    .child(tabs(&self.state, tab))
+                    .child(self.publish.clone()),
             })
             .into_any_element()
     }
@@ -346,6 +352,7 @@ fn tabs(state: &Entity<AppState>, current: AssignmentTab) -> impl IntoElement {
     for (tab, label, icon) in [
         (AssignmentTab::Students, "Students", IconName::Users),
         (AssignmentTab::Similarity, "Similarity", IconName::Search),
+        (AssignmentTab::Publish, "Publish", IconName::Upload),
     ] {
         let state = state.clone();
         row = row.child(
