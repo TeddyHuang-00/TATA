@@ -346,27 +346,69 @@ fn course_section(
     let s = state.read(cx);
     let course_id = node.course.id;
     let open_course = state.clone();
+    let folded = s.collapsed.contains(&course_id);
+    let toggle = state.clone();
     let mut section = div().flex().flex_col().gap_0p5().child(
         div()
-            .id(SharedString::from(format!("course-{course_id}")))
-            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
             .pb_1()
-            .cursor_pointer()
-            .text_size(theme.text_size(TextSize::Xs))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(
-                if s.course_page == Some(course_id) && s.selected.is_none() {
-                    theme.colors.accent
-                } else {
-                    theme.colors.fg_subtle
-                },
+            .child(
+                div()
+                    .id(SharedString::from(format!("fold-{course_id}")))
+                    .p_0p5()
+                    .rounded(theme.radius(Radius::Sm))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.colors.hover))
+                    .on_click(move |_, _, cx| {
+                        toggle.update(cx, |st, cx| st.toggle_course(course_id, cx));
+                    })
+                    .child(
+                        Icon::new(if folded {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(IconSize::Sm)
+                        .color(theme.colors.fg_subtle),
+                    ),
             )
-            .hover(|style| style.text_color(theme.colors.fg))
-            .on_click(move |_, _, cx| {
-                open_course.update(cx, |st, cx| st.open_course(course_id, cx));
-            })
-            .child(short_course_name(&node.course.name)),
+            .child(
+                div()
+                    .id(SharedString::from(format!("course-{course_id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .cursor_pointer()
+                    .text_size(theme.text_size(TextSize::Xs))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(
+                        if s.course_page == Some(course_id) && s.selected.is_none() {
+                            theme.colors.accent
+                        } else {
+                            theme.colors.fg_subtle
+                        },
+                    )
+                    .hover(|style| style.text_color(theme.colors.fg))
+                    .on_click(move |_, _, cx| {
+                        open_course.update(cx, |st, cx| st.open_course(course_id, cx));
+                    })
+                    .child(short_course_name(&node.course.name)),
+            )
+            .when(folded, |row| {
+                row.child(
+                    div()
+                        .pr_2()
+                        .text_size(theme.text_size(TextSize::Xs))
+                        .text_color(theme.colors.fg_subtle)
+                        .child(node.assignments.len().to_string()),
+                )
+            }),
     );
+    if folded {
+        return section.max_w(px(260.));
+    }
     for assignment in &node.assignments {
         let is_selected = selected == Some((node.course.id, assignment.id));
         let running = s.is_running(assignment.id);
@@ -376,6 +418,7 @@ fn course_section(
         section = section.child(
             div()
                 .id(SharedString::from(format!("assignment-{assignment_id}")))
+                .ml_3()
                 .flex()
                 .items_center()
                 .gap_2()
