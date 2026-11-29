@@ -192,6 +192,12 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &keys::SettingsTab, _, cx| {
                 shell.set_tab(AssignmentTab::Settings, cx);
             }))
+            .on_action(cx.listener(|shell, _: &keys::NextStudent, _, cx| {
+                shell.review.update(cx, |r, cx| r.step(1, cx));
+            }))
+            .on_action(cx.listener(|shell, _: &keys::PreviousStudent, _, cx| {
+                shell.review.update(cx, |r, cx| r.step(-1, cx));
+            }))
     }
 
     /// The `?` overlay listing [`keys::SHORTCUTS`].

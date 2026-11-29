@@ -30,6 +30,8 @@ actions!(
         SimilarityTab,
         PublishTab,
         SettingsTab,
+        NextStudent,
+        PreviousStudent,
     ]
 );
 
@@ -76,6 +78,10 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("1 – 4", "Students, similarity, publish, settings"),
         ],
     ),
+    (
+        "Reviewing a student",
+        &[("→ / ], ← / [", "Next or previous student")],
+    ),
 ];
 
 pub fn bind(cx: &mut App) {
@@ -108,5 +114,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("2", SimilarityTab, bare),
         KeyBinding::new("3", PublishTab, bare),
         KeyBinding::new("4", SettingsTab, bare),
+        KeyBinding::new("right", NextStudent, bare),
+        KeyBinding::new("]", NextStudent, bare),
+        KeyBinding::new("left", PreviousStudent, bare),
+        KeyBinding::new("[", PreviousStudent, bare),
     ]);
 }

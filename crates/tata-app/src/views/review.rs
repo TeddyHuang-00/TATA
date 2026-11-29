@@ -79,6 +79,23 @@ impl ReviewView {
         }
     }
 
+    /// Opens the next (`1`) or previous (`-1`) student, while reviewing.
+    pub fn step(&self, delta: isize, cx: &mut Context<Self>) {
+        let Some(loaded) = &self.loaded else { return };
+        if self.state.read(cx).reviewing.is_none() {
+            return;
+        }
+        let next = loaded
+            .order
+            .iter()
+            .position(|id| *id == loaded.key.1)
+            .and_then(|p| p.checked_add_signed(delta))
+            .and_then(|p| loaded.order.get(p).copied());
+        if next.is_some() {
+            self.state.update(cx, |s, cx| s.review(next, cx));
+        }
+    }
+
     fn expanded_for(&self, c: &tata_service::CriterionGrade) -> bool {
         (c.points < c.max_points) != self.expanded.contains(&c.criterion)
     }
