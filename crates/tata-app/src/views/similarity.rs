@@ -97,9 +97,16 @@ fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) ->
     let theme = cx.theme();
     let check = {
         let state = state.clone();
+        let checking = {
+            let s = state.read(cx);
+            s.selected
+                .is_some_and(|(_, a)| s.similarity_checking.contains(&a))
+        };
         Button::new(
             "check-similarity",
-            if report.computed_at.is_some() {
+            if checking {
+                "Checking…"
+            } else if report.computed_at.is_some() {
                 "Check again"
             } else {
                 "Check similarity"
@@ -111,6 +118,8 @@ fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) ->
         } else {
             ButtonVariant::Primary
         })
+        .loading(checking)
+        .disabled(checking)
         .on_click(move |_, _, cx| state.update(cx, AppState::check_similarity))
     };
     let threshold = report_threshold(state, cx);

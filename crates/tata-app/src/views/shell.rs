@@ -21,8 +21,8 @@ use tata_pipeline::Stage;
 use crate::{
     keys,
     state::{
-        AppState, Appearance, AssignmentTab, CourseNode, Density, RenameTarget, SettingsSection,
-        UpdateState,
+        AppState, Appearance, AssignmentTab, CourseNode, CourseTab, Density, RenameTarget,
+        SettingsSection, UpdateState,
     },
     views::{
         assignment::AssignmentView, course::CourseView, layout::Width, library::LibraryView,
@@ -106,6 +106,17 @@ impl Shell {
             if s.selected.is_some() {
                 s.reviewing = None;
                 s.set_tab(tab, cx);
+            } else if s.course_page.is_some() {
+                // A course has two tabs: integrity (1) and settings (2).
+                let course_tab = match tab {
+                    AssignmentTab::Students => Some(CourseTab::Integrity),
+                    AssignmentTab::Similarity => Some(CourseTab::Settings),
+                    _ => None,
+                };
+                if let Some(t) = course_tab {
+                    s.course_tab = t;
+                    cx.notify();
+                }
             }
         });
     }

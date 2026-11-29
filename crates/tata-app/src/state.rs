@@ -326,6 +326,31 @@ pub struct AppState {
     pub toaster: Entity<Toaster>,
     /// Assignments whose rubric a model is drafting.
     pub drafting: std::collections::BTreeSet<u64>,
+    /// Assignments whose similarity is being checked.
+    pub similarity_checking: std::collections::BTreeSet<u64>,
+    /// Course-wide checks in progress.
+    pub course_checks: BTreeMap<u64, CourseCheck>,
+    /// Why an assignment could not be checked, from the last course check.
+    pub check_failures: BTreeMap<u64, String>,
+    /// Which part of a course's page is showing.
+    pub course_tab: CourseTab,
+}
+
+/// Progress of a course-wide similarity check.
+#[derive(Clone, Debug)]
+pub struct CourseCheck {
+    pub done: usize,
+    pub total: usize,
+    /// The assignment being checked.
+    pub current: String,
+}
+
+/// Sections of a course's page.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CourseTab {
+    #[default]
+    Integrity,
+    Settings,
 }
 
 /// What the rename dialog renames.
@@ -367,6 +392,10 @@ impl AppState {
             data_version: 0,
             toaster: cx.new(|_| Toaster::default()),
             drafting: std::collections::BTreeSet::new(),
+            similarity_checking: std::collections::BTreeSet::new(),
+            course_checks: BTreeMap::new(),
+            check_failures: BTreeMap::new(),
+            course_tab: CourseTab::default(),
         };
         // TATA_WORKSPACE (shared with the CLI) wins over the remembered folder.
         let from_env = std::env::var_os("TATA_WORKSPACE").map(PathBuf::from);
@@ -821,44 +850,113 @@ impl AppState {
         cx.notify();
     }
 
-    /// Recomputes similarity for the open assignment (milliseconds).
+    /// Recomputes similarity for the open assignment, off the UI thread.
     pub fn check_similarity(&mut self, cx: &mut Context<Self>) {
-        let (Some(service), Some((course_id, assignment_id))) = (&self.service, self.selected)
+        let (Some(service), Some((course_id, assignment_id))) =
+            (self.service.clone(), self.selected)
         else {
             return;
         };
-        if let Err(e) = service.check_similarity(AssignmentKey {
+        if !self.similarity_checking.insert(assignment_id) {
+            return;
+        }
+        cx.notify();
+        let key = AssignmentKey {
             course_id,
             assignment_id,
-        }) {
-            self.fail(&e.to_string(), cx);
-        }
-        self.revision += 1;
-        cx.notify();
+        };
+        run_io(
+            cx,
+            async move { blocking(move || service.check_similarity(key).map(|_| ())).await },
+            move |state: &mut Self, result, cx| {
+                state.similarity_checking.remove(&assignment_id);
+                if let Err(e) = result {
+                    state.fail(&e, cx);
+                }
+                state.revision += 1;
+                cx.notify();
+            },
+        );
     }
 
-    /// Checks similarity on every assignment of a course (milliseconds each).
+    /// Checks similarity on every assignment of a course, one at a time off
+    /// the UI thread, reporting progress in `course_checks`.
     pub fn check_course(&mut self, course_id: u64, cx: &mut Context<Self>) {
-        let Some(service) = &self.service else { return };
-        match service.check_course_similarity(course_id) {
-            Ok(report) => {
-                let checked = report.assignments.len();
-                let left = report.unchecked.len();
-                self.toast(
+        let Some(service) = self.service.clone() else {
+            return;
+        };
+        if self.course_checks.contains_key(&course_id) {
+            return;
+        }
+        let assignments: Vec<(u64, String)> = self
+            .courses
+            .iter()
+            .find(|n| n.course.id == course_id)
+            .map_or_else(Vec::new, |n| {
+                n.assignments
+                    .iter()
+                    .map(|a| (a.id, a.name.clone()))
+                    .collect()
+            });
+        self.course_checks.insert(
+            course_id,
+            CourseCheck {
+                done: 0,
+                total: assignments.len(),
+                current: String::new(),
+            },
+        );
+        cx.notify();
+        let handle = Runtime::handle(cx);
+        cx.spawn(async move |this, cx| {
+            let mut failed = 0;
+            for (done, (assignment_id, name)) in assignments.iter().enumerate() {
+                let alive = this.update(cx, |s, cx| {
+                    if let Some(c) = s.course_checks.get_mut(&course_id) {
+                        c.done = done;
+                        c.current.clone_from(name);
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    return;
+                }
+                let service = service.clone();
+                let key = AssignmentKey {
+                    course_id,
+                    assignment_id: *assignment_id,
+                };
+                let result =
+                    blocking_on(&handle, move || service.check_similarity(key).map(|_| ())).await;
+                failed += usize::from(result.is_err());
+                let _ = this.update(cx, |s, cx| {
+                    match result {
+                        Ok(()) => s.check_failures.remove(assignment_id),
+                        Err(e) => s.check_failures.insert(*assignment_id, e),
+                    };
+                    // Results appear as they come in.
+                    s.revision += 1;
+                    cx.notify();
+                });
+            }
+            let _ = this.update(cx, |s, cx| {
+                s.course_checks.remove(&course_id);
+                let checked = assignments.len() - failed;
+                s.toast(
                     Toast::new(format!("Checked {checked} assignment(s)"))
-                        .body(if left == 0 {
+                        .body(if failed == 0 {
                             "Every assignment is included.".to_owned()
                         } else {
-                            format!("{left} could not be checked; see Not included.")
+                            format!("{failed} could not be checked; see Not included.")
                         })
                         .severity(Severity::Success),
                     cx,
                 );
-            }
-            Err(e) => self.fail(&e.to_string(), cx),
-        }
-        self.revision += 1;
-        cx.notify();
+                s.revision += 1;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Has the assignment's model draft a rubric from its instructions
@@ -1169,6 +1267,28 @@ pub fn natural_key(name: &str) -> Vec<(String, u64)> {
 /// Creates the state entity.
 pub fn init(cx: &mut App) -> Entity<AppState> {
     cx.new(AppState::new)
+}
+
+/// Runs blocking `work` (CPU or disk) on the runtime's blocking pool.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, tata_service::ServiceError> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// [`blocking`], started from outside the runtime.
+async fn blocking_on<T: Send + 'static>(
+    handle: &tokio::runtime::Handle,
+    work: impl FnOnce() -> Result<T, tata_service::ServiceError> + Send + 'static,
+) -> Result<T, String> {
+    handle
+        .spawn_blocking(work)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// Runs `work` on the tokio runtime and hands its result to `done` on the
