@@ -89,18 +89,36 @@ from inside the app.
 
 ## 📦 Install
 
-| System | Command |
-|---|---|
-| macOS / Linux | `curl -LsSf https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.sh \| sh` |
-| Windows (PowerShell) | `irm https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.ps1 \| iex` |
+| System | Desktop app | Command-line tool and MCP server |
+|---|---|---|
+| macOS (Homebrew) | `brew install --cask teddyhuang-00/app/tata-gui` | `brew install teddyhuang-00/app/tata` |
+| Arch Linux (AUR) | `yay -S tata-gui-bin` | `yay -S tata-bin` |
+| Debian / Ubuntu | `.deb` from the [latest release][latest] | `.deb` from the [latest release][latest] |
+| Fedora / openSUSE | `.rpm` from the [latest release][latest] | `.rpm` from the [latest release][latest] |
+| macOS / Linux (script) | `curl -LsSf https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.sh \| sh` | same with `tata-cli-installer.sh` |
+| Windows (PowerShell) | `irm https://github.com/TeddyHuang-00/TATA/releases/latest/download/tata-app-installer.ps1 \| iex` | same with `tata-cli-installer.ps1` |
 
-Builds for Intel/AMD and ARM on all three systems. Replace `tata-app` with `tata-cli` for the
-command-line tool and MCP server. There is nothing else to install: no Python, no packages.
+Every channel has builds for Intel/AMD and ARM. There is nothing else to install: no Python, no
+packages. On macOS, the release also has `TATA-<version>-macos-universal.zip` with **TATA.app**
+for both Apple Silicon and Intel.
 
-**Updating.** The app checks for a new release when it starts and offers to install it; on the
-command line, run `tata update`. Installing or updating only replaces the program in
-`~/.cargo/bin`: your workspace (courses, grades, rubrics, settings) is never touched. Set
-`TATA_NO_UPDATE_CHECK=1` to turn the check off.
+<details>
+<summary><b>macOS says TATA "cannot be opened"?</b></summary>
+
+TATA is not notarized by Apple (that needs a paid developer account), so macOS blocks it the first
+time. The Homebrew cask clears this for you. If you downloaded the app yourself, either:
+
+- open **System Settings → Privacy & Security**, scroll to the message about TATA, and click
+  **Open Anyway**; or
+- run `xattr -dr com.apple.quarantine /Applications/TATA.app` in Terminal.
+
+</details>
+
+**Updating.** With Homebrew, the AUR, or a .deb/.rpm, update with your package manager. Copies
+from the install script update themselves: the app offers new releases when it starts, and
+`tata update` does the same on the command line. Updating only replaces the program; your
+workspace (courses, grades, rubrics, settings) is never touched. Set `TATA_NO_UPDATE_CHECK=1` to
+turn the check off.
 
 You also need a language model:
 
@@ -214,3 +232,5 @@ makers.
 [MIT](LICENSE)
 
 <div align="right"><a href="#readme-top">↑ Back to top</a></div>
+
+[latest]: https://github.com/TeddyHuang-00/TATA/releases/latest
