@@ -107,6 +107,10 @@ pub struct Scoring {
 pub struct Plagiarism {
     /// Pairs at or above this similarity (0–1) are flagged.
     pub display_threshold: f64,
+    /// Starter code or notebook handed to students, relative to the
+    /// assignment folder; its contents never count as copying.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub template_file: Option<String>,
     /// File extensions compared as code.
     pub code_extensions: Vec<String>,
     /// Weight of fingerprint (winnowing) similarity in the blended score.
@@ -128,6 +132,7 @@ impl Default for Plagiarism {
     fn default() -> Self {
         Self {
             display_threshold: 0.8,
+            template_file: None,
             code_extensions: vec![".py".to_owned()],
             fingerprint_weight: 0.95,
             embedding_weight: 0.05,
