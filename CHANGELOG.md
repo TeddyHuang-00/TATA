@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.2.0] - 2026-11-29
+
+TATA 2.2.0 is about everyday use. A Settings page gathers appearance (theme, interface size, density), Canvas, models, grading defaults, and About (version and updates). Models are added from provider presets (from the models.dev catalog) with the provider's live model list and a Test button; keys stay in the system keyring, which the CLI now reads too. Nothing in the app is edited as a configuration file any more. Courses fold in the sidebar, courses and assignments can be renamed, and keyboard shortcuts are back (press ?).
+
+### 🚀 Features
+
+- *(cli)* Read secrets from the system keyring; tata secret
+- *(app)* Settings page with display settings, defaults, and About
+- *(app)* Fold courses in the sidebar, like a file tree
+- *(llm)* Provider presets from models.dev; list and test models
+- *(service)* Model presets, available models, tests; tata model
+- *(app)* Manage models in Settings: presets, live models, test
+- *(app)* No configuration text editing in the Library
+- *(service)* Rename courses and assignments; tata rename, MCP rename
+- *(app)* Rename dialog and keyboard shortcuts with a ? overlay
+
+### 🐛 Bug Fixes
+
+- *(packaging)* Current Homebrew cask DSL; AUR on release runs; safe re-runs
+- *(aur)* No debug package for prebuilt binaries
+- *(homebrew)* The cask needs only macOS, not a minimum version
+- *(packaging)* Unstage skipped tap files; REST-only tap automerge
+
+### 📚 Documentation
+
+- *(rust)* Log the first release through every channel
+- Settings, model presets, renaming, and shortcuts
+
 ## [2.1.1] - 2026-11-29
 
 TATA 2.1.1 is about getting it: Homebrew (formula `tata-cli`, cask `tata-gui` with a proper TATA.app), the AUR (`tata-bin`, `tata-cli-bin`, `tata-gui-bin`), and `.deb`/`.rpm` packages, each with a meta package that installs both the app and the CLI. Release builds are now cached.
