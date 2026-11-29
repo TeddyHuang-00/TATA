@@ -23,9 +23,9 @@ use gpui_kit::{
 use tata_canvas::{CanvasClient, models};
 use tata_core::{edit::TomlFile, workspace::LibraryKind};
 use tata_pipeline::Secrets;
+use tata_secrets::KeyringSecrets;
 
 use crate::{
-    secrets::KeyringSecrets,
     state::{AppState, run_io},
     views::shell::short_course_name,
 };

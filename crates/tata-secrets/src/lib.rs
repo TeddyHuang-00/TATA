@@ -1,6 +1,7 @@
 //! Secrets in the operating system's keyring (macOS Keychain, Windows
-//! Credential Manager, Secret Service on Linux), with the environment as a
-//! fallback so a workspace `.env` from the CLI keeps working.
+//! Credential Manager, Secret Service on Linux), with the environment (and a
+//! workspace `.env`, which the CLI loads) as a fallback for machines without a
+//! keyring. Shared by the app, the CLI, and the MCP server.
 
 use tata_core::provider::Provider;
 use tata_pipeline::{EnvSecrets, Secrets};
@@ -25,22 +26,22 @@ fn provider_user(provider: &Provider) -> String {
 pub struct KeyringSecrets;
 
 impl KeyringSecrets {
-    pub fn set_canvas_token(token: &str) -> anyhow::Result<()> {
+    pub fn set_canvas_token(token: &str) -> Result<(), keyring::Error> {
         store(CANVAS, token)
     }
 
-    pub fn set_provider_key(provider: &Provider, key: &str) -> anyhow::Result<()> {
+    pub fn set_provider_key(provider: &Provider, key: &str) -> Result<(), keyring::Error> {
         store(&provider_user(provider), key)
     }
 }
 
 /// Saves (or, for an empty value, deletes) a secret.
-fn store(user: &str, value: &str) -> anyhow::Result<()> {
+fn store(user: &str, value: &str) -> Result<(), keyring::Error> {
     let entry = keyring::Entry::new(SERVICE, user)?;
     if value.trim().is_empty() {
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.into()),
+            Err(e) => Err(e),
         }
     } else {
         Ok(entry.set_password(value.trim())?)

@@ -70,3 +70,15 @@ Reads and overrides are always allowed.
 ## Updating
 
 `tata update --check` reports whether a newer release exists (`--json` for agents); `tata update` installs it with the official installer. Only the program changes; the workspace is never touched.
+
+## Secrets
+
+The CLI and MCP server read the Canvas token and model API keys from the system keyring, where
+the app's Setup saves them, then from the environment (`CANVAS_ACCESS_TOKEN`,
+`TATA_<MODEL>_API_KEY`) and the workspace's `.env`. To save one from the command line:
+
+```sh
+tata secret set canvas          # prompts without echo; or pipe the value in
+tata secret set deepseek        # a model's API key
+tata secret status              # which are set (never the values)
+```

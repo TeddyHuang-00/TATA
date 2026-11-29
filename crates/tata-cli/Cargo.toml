@@ -22,12 +22,14 @@ directories.workspace = true
 dotenvy.workspace = true
 indicatif.workspace = true
 rmcp = { workspace = true, features = ["base64", "macros", "schemars", "server", "transport-io"] }
+rpassword.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tata-core.workspace = true
 tata-migrate.workspace = true
 tata-pipeline.workspace = true
+tata-secrets.workspace = true
 tata-service.workspace = true
 tata-update.workspace = true
 tokio = { workspace = true, features = ["signal"] }

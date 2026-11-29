@@ -8,7 +8,6 @@
 // `map_or` closures.
 #![allow(clippy::option_if_let_else)]
 
-mod secrets;
 mod state;
 mod views;
 
