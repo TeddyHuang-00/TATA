@@ -169,12 +169,15 @@ impl Workspace {
     /// also safe on a folder that is already a workspace.
     pub fn init(root: impl Into<PathBuf>) -> Result<Self, WorkspaceError> {
         let root = root.into();
-        for (rel, contents) in SEED {
-            let path = root.join(rel);
-            if path.exists() {
-                continue;
+        // Starter files go into new workspaces only: in an existing one they
+        // could bring back items the user deleted. Nothing is overwritten.
+        if !root.join(WORKSPACE_FILE).exists() {
+            for (rel, contents) in SEED {
+                let path = root.join(rel);
+                if !path.exists() {
+                    write_new(&path, contents)?;
+                }
             }
-            write_new(&path, contents)?;
         }
         fs::create_dir_all(root.join("courses")).map_err(io_at(&root))?;
         fs::create_dir_all(root.join(".tata")).map_err(io_at(&root))?;
@@ -479,13 +482,29 @@ mod tests {
     }
 
     #[test]
-    fn init_never_overwrites() {
+    fn init_keeps_existing_workspaces_as_they_are() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace::init(tmp.path()).unwrap();
         let prompt = ws.library_path(LibraryKind::Prompt, "system");
         fs::write(&prompt, "mine").unwrap();
+        let example = ws.library_path(LibraryKind::Rubric, "example");
+        fs::remove_file(&example).unwrap();
+        fs::write(tmp.path().join(".tata/state.db"), "data").unwrap();
+        fs::write(tmp.path().join("tata.toml"), "[canvas]\nbase_url = 'x'\n").unwrap();
+
+        // What the app does on every launch, including after an update.
         Workspace::init(tmp.path()).unwrap();
         assert_eq!(fs::read_to_string(prompt).unwrap(), "mine");
+        assert!(!example.exists(), "deleted starter items stay deleted");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(".tata/state.db")).unwrap(),
+            "data"
+        );
+        assert!(
+            fs::read_to_string(tmp.path().join("tata.toml"))
+                .unwrap()
+                .contains("base_url")
+        );
     }
 
     #[test]
