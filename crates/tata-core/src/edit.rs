@@ -13,7 +13,7 @@ pub use toml_edit::Array;
 use toml_edit::{DocumentMut, Item, Table, Value};
 
 /// An open TOML file being edited. Call [`TomlFile::save`] to write it back.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct TomlFile {
     path: PathBuf,
     doc: DocumentMut,

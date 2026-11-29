@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// What the store remembers about a grading run.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct GradeRecord {
     pub response: GradeResponse,
     pub prompt_tokens: u64,
@@ -265,7 +265,7 @@ fn student_hash(
 }
 
 /// What happened to grades offered to [`adopt`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Adopted {
     pub adopted: usize,
     /// Students whose grade was not taken, and why.

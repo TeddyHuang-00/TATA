@@ -8,9 +8,9 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rayon = "1.12"
-statrs = "0.19"
+rayon.workspace = true
 serde.workspace = true
+statrs.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true

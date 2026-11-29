@@ -23,14 +23,14 @@ use serde::{Deserialize, Serialize};
 use statrs::distribution::{ContinuousCDF, Normal};
 
 /// All pair similarities (0–1) of one assignment.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct AssignmentPairs {
     pub assignment: u64,
     pub pairs: Vec<(u64, u64, f64)>,
 }
 
 /// Tuning, from `[plagiarism]` settings.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub score_floor: f64,
     pub score_cap: f64,
@@ -50,7 +50,7 @@ impl Default for Config {
 }
 
 /// A pair's similarity in one assignment.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PairInAssignment {
     pub assignment: u64,
     /// Raw similarity, 0–1.
@@ -58,7 +58,7 @@ pub struct PairInAssignment {
     pub z: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PairAggregate {
     pub a: u64,
     pub b: u64,
@@ -70,7 +70,7 @@ pub struct PairAggregate {
 }
 
 /// A student's best match in one assignment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct StudentInAssignment {
     pub assignment: u64,
     /// Highest similarity with anyone, 0–1.
@@ -80,7 +80,7 @@ pub struct StudentInAssignment {
     pub z: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct StudentAggregate {
     pub student: u64,
     pub combined_z: f64,

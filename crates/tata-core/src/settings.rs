@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// Submission formats the converter understands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum InputFormat {
     Ipynb,
@@ -24,7 +24,7 @@ pub enum InputFormat {
 }
 
 /// Every section an assignment can be configured with, after layering.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub processing: Processing,
@@ -37,7 +37,7 @@ pub struct Settings {
 }
 
 /// Turning raw submissions into Markdown.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Processing {
     /// Formats to accept; `None` accepts everything the converter knows.
@@ -63,7 +63,7 @@ impl Default for Processing {
 }
 
 /// What to grade with.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Grading {
     /// Rubric name in `library/rubrics/` (without `.toml`).
@@ -95,7 +95,7 @@ impl Default for Grading {
 }
 
 /// How scores are reported to students.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Scoring {
     pub report_detail: crate::score::ReportDetail,
@@ -103,7 +103,7 @@ pub struct Scoring {
 }
 
 /// Similarity detection.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Plagiarism {
     /// Pairs at or above this similarity (0–1) are flagged.
@@ -149,7 +149,7 @@ impl Default for Plagiarism {
 }
 
 /// Lifecycle points where user scripts can rewrite the payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookPoint {
     BeforePreprocess,
@@ -169,7 +169,7 @@ pub enum HookPoint {
 }
 
 /// One script or several run in order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum OneOrMany {
     One(String),
@@ -186,7 +186,7 @@ impl OneOrMany {
 }
 
 /// Hook scripts (see `docs/hooks.md`): JSON on stdin, JSON on stdout.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Hooks {
     /// Script folder, relative to the workspace root.
@@ -204,7 +204,7 @@ impl Default for Hooks {
 }
 
 /// Marks an assignment as an exam graded per question.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Exam {
     /// Variant-key TOML, relative to the assignment folder.
@@ -212,7 +212,7 @@ pub struct Exam {
 }
 
 /// A problem with one settings field, for inline display next to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Issue {
     /// Dotted path such as `grading.max_parallel`.
     pub field: &'static str,

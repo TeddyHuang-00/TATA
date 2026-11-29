@@ -3,18 +3,18 @@
 use serde::{Deserialize, Serialize};
 
 /// `GET /api/v1/users/self`
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct Profile {
     pub id: u64,
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct Term {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct Course {
     pub id: u64,
     /// Absent on courses the user can only partially see.
@@ -41,14 +41,14 @@ impl Course {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct Enrollment {
     /// `ta`, `teacher`, `student`, `observer`, or `designer`.
     #[serde(rename = "type", default)]
     pub kind: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Assignment {
     pub id: u64,
     pub name: String,
@@ -68,12 +68,12 @@ pub struct Assignment {
     pub rubric_settings: Option<RubricSettings>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct RubricSettings {
     pub id: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct User {
     pub id: u64,
     #[serde(default)]
@@ -82,7 +82,7 @@ pub struct User {
     pub sortable_name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Attachment {
     pub id: u64,
     /// Name as uploaded (may be sanitized by Canvas).
@@ -109,7 +109,7 @@ impl Attachment {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Submission {
     pub user_id: u64,
     #[serde(default)]
@@ -154,7 +154,7 @@ pub struct Submission {
     pub rubric_assessment: Option<std::collections::HashMap<String, AssessedCriterion>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AssessedCriterion {
     #[serde(default)]
     pub points: Option<f64>,
@@ -163,7 +163,7 @@ pub struct AssessedCriterion {
 }
 
 /// A rubric as Canvas returns it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Rubric {
     pub id: u64,
     #[serde(default)]
@@ -173,7 +173,7 @@ pub struct Rubric {
     pub data: Vec<RubricCriterion>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct RubricCriterion {
     /// String id such as `_4367`; keys the rubric assessment.
     pub id: String,

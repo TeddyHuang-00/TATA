@@ -33,7 +33,7 @@ use tata_core::{
 use tokio_util::sync::CancellationToken;
 
 /// Pipeline stages, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Stage {
     Fetch,
     Convert,
@@ -55,7 +55,7 @@ impl Stage {
 }
 
 /// What happened to one student in a stage.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ItemStatus {
     /// Work was done; `detail` is a short note (e.g. a score).
     Done {
@@ -69,7 +69,7 @@ pub enum ItemStatus {
 }
 
 /// Progress reported while a stage runs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     StageStarted {
         stage: Stage,
@@ -92,7 +92,7 @@ pub enum Event {
 }
 
 /// Counts for a finished stage.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Summary {
     pub done: usize,
     pub cached: usize,
@@ -124,7 +124,7 @@ pub trait Secrets: Send + Sync {
 
 /// Secrets from environment variables: `CANVAS_ACCESS_TOKEN`, and for each
 /// provider either its `${VAR}` placeholder or `TATA_<NAME>_API_KEY`.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct EnvSecrets;
 
 impl Secrets for EnvSecrets {

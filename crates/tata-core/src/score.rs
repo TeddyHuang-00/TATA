@@ -15,7 +15,7 @@ use crate::rubric::{Rubric, fmt_pts};
 pub const NOT_ANSWERED: &str = "No answer submitted.";
 
 /// The model's verdict on one criterion.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CriterionGrade {
     /// A level label from the criterion's rating scale.
     pub rating: String,
@@ -29,7 +29,7 @@ pub struct CriterionGrade {
 pub type GradeResponse = BTreeMap<String, CriterionGrade>;
 
 /// How much of the rubric a report shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReportDetail {
     /// Every criterion.
@@ -40,7 +40,7 @@ pub enum ReportDetail {
 }
 
 /// Output format of a report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReportStyle {
     #[default]
@@ -60,7 +60,7 @@ impl ReportStyle {
 }
 
 /// One scored criterion.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScoreRow {
     /// Criterion slug (the key in the grading response).
     pub slug: String,
@@ -78,14 +78,14 @@ impl ScoreRow {
 }
 
 /// A scored submission.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScoreReport {
     pub rows: Vec<ScoreRow>,
     pub total: f64,
     pub max: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq)]
 pub enum ScoreError {
     #[error("criterion '{name}' (id '{slug}') is missing from the grading response")]
     Missing { name: String, slug: String },

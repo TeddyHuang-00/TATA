@@ -8,15 +8,15 @@ license.workspace = true
 publish = false
 
 [dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tata-canvas.workspace = true
 tata-convert.workspace = true
 tata-core.workspace = true
 tata-llm.workspace = true
 tata-pipeline.workspace = true
 tata-plagiarism.workspace = true
-schemars.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

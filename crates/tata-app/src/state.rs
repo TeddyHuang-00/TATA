@@ -29,7 +29,7 @@ impl Runtime {
 }
 
 /// Small per-user preferences kept outside any workspace.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Preferences {
     pub workspace: Option<PathBuf>,
 }
@@ -59,14 +59,14 @@ impl Preferences {
 }
 
 /// A course and its imported assignments, for the sidebar.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct CourseNode {
     pub course: Course,
     pub assignments: Vec<Assignment>,
 }
 
 /// Live progress of one student in a running job.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StudentProgress {
     pub stage: Stage,
     pub status: ItemStatus,
@@ -140,7 +140,7 @@ enum Update {
 }
 
 /// Sections of the assignment page.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AssignmentTab {
     Students,
     Similarity,

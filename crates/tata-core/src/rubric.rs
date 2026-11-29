@@ -18,14 +18,14 @@ use serde::{Deserialize, Serialize};
 
 /// One level of a rating scale: the label the model answers with and the
 /// guidance that tells it when to pick this level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Level {
     pub label: &'static str,
     pub guidance: &'static str,
 }
 
 /// How many correctness levels a criterion distinguishes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RatingScale {
     /// Correct or incorrect.
@@ -167,11 +167,11 @@ impl fmt::Display for RatingScale {
 }
 
 /// Position of a level within its [`RatingScale`]; 0 is the lowest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct RatingLevel(pub usize);
 
 /// How a rating turns into points.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum Grading {
     /// Each level earns a fixed fraction of the points (e.g. ternary partial =
     /// ½).
@@ -219,7 +219,7 @@ impl fmt::Display for Grading {
 }
 
 /// One rubric criterion.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Criterion {
     /// Display name; also the source of the criterion's [`slug`](Self::slug).
@@ -336,7 +336,7 @@ impl Criterion {
 }
 
 /// A whole rubric: an ordered list of criteria.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rubric {
     #[serde(default, rename = "criterion")]

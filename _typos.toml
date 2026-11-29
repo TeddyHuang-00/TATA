@@ -1,0 +1,3 @@
+[default]
+# "PNGs" splits into "PN" + "Gs".
+extend-ignore-re = ["PNGs"]

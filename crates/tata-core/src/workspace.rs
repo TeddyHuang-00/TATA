@@ -60,7 +60,7 @@ const SEED: &[(&str, &str)] = &[
 ];
 
 /// Kinds of reusable library items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LibraryKind {
     Rubric,
     Prompt,
@@ -86,7 +86,7 @@ impl LibraryKind {
 
 /// Canvas connection details. The token itself is kept in the OS keyring by
 /// the app, never in this file.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CanvasConfig {
     /// e.g. `https://your-school.instructure.com`
@@ -94,14 +94,14 @@ pub struct CanvasConfig {
     pub base_url: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CourseHeader {
     id: u64,
     name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct AssignmentHeader {
     id: u64,
@@ -109,7 +109,7 @@ struct AssignmentHeader {
 }
 
 /// A course folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Course {
     /// Canvas course id.
     pub id: u64,
@@ -118,7 +118,7 @@ pub struct Course {
 }
 
 /// An assignment folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Assignment {
     /// Canvas assignment id.
     pub id: u64,
@@ -149,7 +149,7 @@ impl Assignment {
 }
 
 /// An opened workspace.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct Workspace {
     root: PathBuf,
 }

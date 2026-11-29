@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// A student's scored grade.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StudentScore {
     pub student_id: u64,
     pub report: ScoreReport,

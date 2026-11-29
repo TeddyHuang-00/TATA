@@ -34,7 +34,7 @@ pub enum HookError {
 }
 
 /// Resolved hook scripts for one assignment.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct HookRunner {
     root: PathBuf,
     mounts: BTreeMap<HookPoint, Vec<PathBuf>>,

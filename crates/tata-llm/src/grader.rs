@@ -22,7 +22,7 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 pub const MAX_IMAGES: usize = 24;
 
 /// What the model sees for one submission.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct GradeInput {
     pub system_prompt: String,
     /// Reference solution, if the assignment has one.
@@ -33,14 +33,14 @@ pub struct GradeInput {
     pub images: Vec<ImageInput>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImageInput {
     pub mime: String,
     pub bytes: Vec<u8>,
 }
 
 /// Tokens used, for cost display.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Usage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
@@ -54,7 +54,7 @@ impl std::ops::AddAssign for Usage {
 }
 
 /// A validated grade.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GradeOutput {
     pub response: GradeResponse,
     pub usage: Usage,

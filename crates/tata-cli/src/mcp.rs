@@ -168,22 +168,22 @@ struct PairParams {
     student_b: u64,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, JsonSchema, Serialize)]
 struct Courses {
     courses: Vec<CanvasCourse>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, JsonSchema, Serialize)]
 struct Assignments {
     assignments: Vec<CanvasAssignment>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, JsonSchema, Serialize)]
 struct Jobs {
     jobs: Vec<JobStatus>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, JsonSchema, Serialize)]
 struct Validation {
     valid: bool,
     problems: Vec<String>,

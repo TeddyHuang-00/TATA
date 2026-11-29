@@ -68,7 +68,7 @@ enum Output {
 }
 
 /// nbformat stores text either as one string or as a list of lines.
-#[derive(Deserialize, Default)]
+#[derive(Default, Deserialize)]
 #[serde(untagged)]
 enum MultiLine {
     #[default]

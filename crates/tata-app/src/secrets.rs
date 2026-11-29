@@ -21,7 +21,7 @@ fn provider_user(provider: &Provider) -> String {
 }
 
 /// Keyring-backed [`Secrets`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct KeyringSecrets;
 
 impl KeyringSecrets {

@@ -30,7 +30,7 @@ pub enum PublishError {
 }
 
 /// A rating as students see it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PublicRating {
     /// The rubric's own level label (what grades are recorded in).
     pub level: String,
@@ -40,7 +40,7 @@ pub struct PublicRating {
 }
 
 /// A criterion as it exists on Canvas.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PublicCriterion {
     pub name: String,
     pub points: f64,
@@ -206,14 +206,14 @@ fn rubric_form(
 }
 
 /// A student's effective grade, in rubric order: (level label, feedback).
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct StudentGrade {
     pub student_id: u64,
     pub ratings: Vec<(String, Option<String>)>,
 }
 
 /// One grade as it will be posted.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlannedGrade {
     pub student_id: u64,
     pub score: f64,
@@ -224,7 +224,7 @@ pub struct PlannedGrade {
 }
 
 /// Exactly what publishing would do.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub course_id: u64,
     pub assignment_id: u64,
@@ -334,7 +334,7 @@ pub async fn plan(
 }
 
 /// What [`execute`] did.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     pub rubric_id: u64,
     pub created_rubric: bool,

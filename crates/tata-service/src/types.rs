@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Identifies an imported assignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
 pub struct AssignmentKey {
     /// Canvas course id.
     pub course_id: u64,
@@ -41,7 +41,7 @@ impl std::fmt::Display for AssignmentKey {
 }
 
 /// Overview of the workspace.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct WorkspaceStatus {
     pub root: String,
     /// Canvas address from tata.toml, if set.
@@ -54,21 +54,21 @@ pub struct WorkspaceStatus {
     pub courses: Vec<CourseInfo>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct CourseInfo {
     pub id: u64,
     pub name: String,
     pub assignments: Vec<AssignmentInfo>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct AssignmentInfo {
     pub key: AssignmentKey,
     pub name: String,
 }
 
 /// A course as Canvas lists it.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct CanvasCourse {
     pub id: u64,
     pub name: String,
@@ -77,7 +77,7 @@ pub struct CanvasCourse {
 }
 
 /// An assignment as Canvas lists it.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct CanvasAssignment {
     pub id: u64,
     pub name: String,
@@ -88,7 +88,7 @@ pub struct CanvasAssignment {
 }
 
 /// Grading configuration of an assignment, after layering.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct GradingSetup {
     pub rubric: Option<String>,
     pub provider: Option<String>,
@@ -100,7 +100,7 @@ pub struct GradingSetup {
 }
 
 /// Changes to an assignment's grading settings; absent fields stay as they are.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 pub struct SettingsPatch {
     /// Library rubric name.
     pub rubric: Option<String>,
@@ -115,7 +115,7 @@ pub struct SettingsPatch {
 }
 
 /// State of one stage for one student.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum StageState {
     /// Never run.
@@ -131,7 +131,7 @@ pub enum StageState {
 }
 
 /// One student's row in an assignment overview.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct StudentStatus {
     pub student_id: u64,
     pub name: String,
@@ -147,7 +147,7 @@ pub struct StudentStatus {
     pub edited: Vec<EditInfo>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct EditInfo {
     pub criterion: String,
     /// `gui`, `cli`, or `mcp`.
@@ -157,7 +157,7 @@ pub struct EditInfo {
 }
 
 /// Everything about one assignment.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct AssignmentStatus {
     pub key: AssignmentKey,
     pub name: String,
@@ -168,7 +168,7 @@ pub struct AssignmentStatus {
 }
 
 /// A converted submission.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct SubmissionView {
     pub student_id: u64,
     pub name: String,
@@ -181,7 +181,7 @@ pub struct SubmissionView {
 }
 
 /// One criterion of a grade, with the model's verdict and any TA edit.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct CriterionGrade {
     /// Id used for overrides.
     pub criterion: String,
@@ -201,7 +201,7 @@ pub struct CriterionGrade {
 }
 
 /// A student's grade in full.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct GradeView {
     pub student_id: u64,
     pub name: String,
@@ -212,7 +212,7 @@ pub struct GradeView {
 
 /// A TA correction. `rating`/`feedback` replace the model's; send
 /// `clear: true` to restore the model's verdict for this criterion.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 pub struct OverrideRequest {
     pub criterion: String,
     pub rating: Option<String>,
@@ -222,7 +222,7 @@ pub struct OverrideRequest {
 }
 
 /// A rubric and whether it is valid.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct RubricView {
     pub name: String,
     /// The TOML text.
@@ -231,7 +231,7 @@ pub struct RubricView {
     pub criteria: Vec<RubricCriterion>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct RubricCriterion {
     pub id: String,
     pub name: String,
@@ -244,7 +244,7 @@ pub struct RubricCriterion {
 }
 
 /// Pipeline stages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StageName {
     Fetch,
@@ -276,7 +276,7 @@ impl From<tata_pipeline::Stage> for StageName {
 }
 
 /// Counts for one finished stage.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct StageSummary {
     pub stage: StageName,
     pub done: usize,
@@ -286,7 +286,7 @@ pub struct StageSummary {
     pub cancelled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JobState {
     Running,
@@ -296,7 +296,7 @@ pub enum JobState {
 }
 
 /// Progress of a background run.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct JobStatus {
     pub job_id: u64,
     pub key: AssignmentKey,
@@ -313,7 +313,7 @@ pub struct JobStatus {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct StudentFailure {
     pub stage: StageName,
     pub student_id: u64,
@@ -321,7 +321,7 @@ pub struct StudentFailure {
 }
 
 /// One pair of students whose submissions overlap.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct SimilarPair {
     pub student_a: u64,
     pub name_a: String,
@@ -338,7 +338,7 @@ pub struct SimilarPair {
 }
 
 /// Similarity results for an assignment.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct SimilarityReport {
     pub key: AssignmentKey,
     /// Unix seconds of the last check; `None` if never checked.
@@ -349,7 +349,7 @@ pub struct SimilarityReport {
 }
 
 /// One side of a side-by-side comparison.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct CompareSide {
     pub student_id: u64,
     pub name: String,
@@ -359,7 +359,7 @@ pub struct CompareSide {
 }
 
 /// Two submissions with their shared passages marked.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct PairComparison {
     pub score: f64,
     pub a: CompareSide,
@@ -367,7 +367,7 @@ pub struct PairComparison {
 }
 
 /// One assignment's contribution to a repeat-overlap finding.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct RepeatEvidence {
     pub assignment_id: u64,
     pub assignment: String,
@@ -378,7 +378,7 @@ pub struct RepeatEvidence {
 }
 
 /// A pair of students who overlap unusually across assignments.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct RepeatPair {
     pub student_a: u64,
     pub name_a: String,
@@ -393,7 +393,7 @@ pub struct RepeatPair {
 }
 
 /// A student whose best match is unusually high across assignments.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct RepeatStudent {
     pub student_id: u64,
     pub name: String,
@@ -405,7 +405,7 @@ pub struct RepeatStudent {
 }
 
 /// Repeat overlap across all checked assignments of a course.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct CourseSimilarity {
     pub course_id: u64,
     /// Assignments with similarity results (unchecked ones are skipped).
@@ -417,7 +417,7 @@ pub struct CourseSimilarity {
 }
 
 /// A criterion as students will see it on Canvas.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct PublishedCriterion {
     pub name: String,
     pub points: f64,
@@ -426,7 +426,7 @@ pub struct PublishedCriterion {
 }
 
 /// One student's grade in a publish plan.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct PublishRow {
     pub student_id: u64,
     pub name: String,
@@ -438,7 +438,7 @@ pub struct PublishRow {
 }
 
 /// What publishing did (only when confirmed).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct PublishOutcome {
     pub rubric_id: u64,
     pub created_rubric: bool,
@@ -450,7 +450,7 @@ pub struct PublishOutcome {
 }
 
 /// A publish plan, and its outcome when it was confirmed.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct PublishReport {
     pub key: AssignmentKey,
     /// True when nothing was sent to Canvas.
@@ -470,7 +470,7 @@ pub struct PublishReport {
 }
 
 /// How the class did on one criterion.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct CriterionAnalysis {
     pub criterion: String,
     pub name: String,
@@ -486,7 +486,7 @@ pub struct CriterionAnalysis {
 }
 
 /// Class-wide results for an assignment (TA edits included).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct Analysis {
     pub key: AssignmentKey,
     pub graded: usize,
@@ -504,7 +504,7 @@ pub struct Analysis {
 }
 
 /// A rubric drafted by the model from the assignment instructions.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct RubricDraft {
     /// Saved to the library under this name, when one was given.
     pub saved_as: Option<String>,

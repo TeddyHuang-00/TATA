@@ -23,7 +23,7 @@ use crate::{
 const CONVERTER_VERSION: &str = "convert-v1";
 
 /// What the store remembers about a conversion.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ConvertRecord {
     pub chars: usize,
     pub images: usize,
