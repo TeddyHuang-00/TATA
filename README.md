@@ -145,7 +145,7 @@ Progress of the rewrite and every intentional change in behavior are in
 
 TATA is named after TATA, the little robot from *Arknights: Endfield*. The
 logo is an original, minimal drawing inspired by it: a wide, flat diamond
-body with a yellow rear, a diamond face with cyan eyes, and short legs. This
+body with a yellow rear, a diamond face with cyan eyes, and short, angled legs. This
 project is not affiliated with or endorsed by the game's makers.
 
 ## License
