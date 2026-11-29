@@ -16,10 +16,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    state::{AppState, Appearance, CourseNode, UpdateState},
+    state::{AppState, Appearance, CourseNode, Density, SettingsSection, UpdateState},
     views::{
         assignment::AssignmentView, course::CourseView, layout::Width, library::LibraryView,
-        review::ReviewView, setup::SetupView,
+        review::ReviewView, settings::SettingsView, setup::SetupView,
     },
 };
 
@@ -30,6 +30,7 @@ pub struct Shell {
     review: Entity<ReviewView>,
     course: Entity<CourseView>,
     library: Entity<LibraryView>,
+    settings: Entity<SettingsView>,
     /// Created on first open (it needs the window for its text fields).
     setup: Option<Entity<SetupView>>,
     /// The user's choice to fold (`true`) or unfold the sidebar; `None`
@@ -46,6 +47,7 @@ impl Shell {
         let assignment = cx.new(|cx| AssignmentView::new(state.clone(), cx));
         let review = cx.new(|cx| ReviewView::new(state.clone(), cx));
         let course = cx.new(|cx| CourseView::new(state.clone(), cx));
+        let settings = cx.new(|cx| SettingsView::new(state.clone(), cx));
         let library = cx.new(|cx| {
             let mut view = LibraryView::new(state.clone(), cx);
             // `tata-gui library/<rubric>` opens that rubric.
@@ -61,6 +63,7 @@ impl Shell {
             review,
             course,
             library,
+            settings,
             setup: None,
             sidebar_folded: None,
             last_selected: None,
@@ -78,7 +81,9 @@ impl Render for Shell {
             let state = self.state.clone();
             self.setup = Some(cx.new(|cx| SetupView::new(state, window, cx)));
         }
-        apply_appearance(self.state.read(cx).appearance, window, cx);
+        let s = self.state.read(cx);
+        let display = (s.appearance, s.density, s.ui_scale);
+        apply_display(display, window, cx);
         let compact = Width::of(window) == Width::Compact;
         let selected = self.state.read(cx).selected;
         if selected != self.last_selected {
@@ -116,6 +121,8 @@ impl Render for Shell {
                 .into_any_element()
         } else if let Some(setup) = self.setup.clone().filter(|_| state.show_setup) {
             setup.into_any_element()
+        } else if state.settings.is_some() {
+            self.settings.clone().into_any_element()
         } else if state.library_open {
             self.library.clone().into_any_element()
         } else if state.course_page.is_some() && state.selected.is_none() {
@@ -159,8 +166,14 @@ fn welcome(no_courses: bool) -> impl IntoElement {
         .child(EmptyState::new("welcome", IconName::NotebookPen, title).body(body))
 }
 
-/// Puts the theme in the chosen mode (following the system's when asked).
-fn apply_appearance(appearance: Appearance, window: &Window, cx: &mut App) {
+/// Applies the display preferences: theme (following the system's when
+/// asked), density, and interface size (gpui's rem size; Ely sizes text,
+/// spacing, and controls in rems).
+fn apply_display(
+    (appearance, density, ui_scale): (Appearance, Density, f32),
+    window: &mut Window,
+    cx: &mut App,
+) {
     let mode = match appearance {
         Appearance::System => Mode::from(window.appearance()),
         Appearance::Light => Mode::Light,
@@ -169,13 +182,15 @@ fn apply_appearance(appearance: Appearance, window: &Window, cx: &mut App) {
     if cx.theme().mode() != mode {
         Theme::set_mode(mode, cx);
     }
-}
-
-const fn theme_icon(appearance: Appearance) -> IconName {
-    match appearance {
-        Appearance::System => IconName::Monitor,
-        Appearance::Light => IconName::Sun,
-        Appearance::Dark => IconName::Moon,
+    let density = density.ely();
+    if cx.theme().density != density {
+        cx.global_mut::<Theme>().density = density;
+        cx.refresh_windows();
+    }
+    let rem = px(16.0 * ui_scale.clamp(0.5, 2.0));
+    if window.rem_size() != rem {
+        window.set_rem_size(rem);
+        window.refresh();
     }
 }
 
@@ -216,14 +231,6 @@ fn rail(state: &Entity<AppState>, unfold: OnClick, cx: &App) -> impl IntoElement
         .when(update, |d| {
             d.child(div().size(px(8.)).rounded_full().bg(theme.colors.accent))
         })
-        .child({
-            let appearance = state.read(cx).appearance;
-            let theme_state = state.clone();
-            IconButton::new("rail-theme", theme_icon(appearance))
-                .variant(ButtonVariant::Ghost)
-                .tooltip(appearance.label())
-                .on_click(move |_, _, cx| theme_state.update(cx, AppState::cycle_appearance))
-        })
         .child(
             IconButton::new("rail-library", IconName::BookOpen)
                 .variant(ButtonVariant::Ghost)
@@ -231,11 +238,20 @@ fn rail(state: &Entity<AppState>, unfold: OnClick, cx: &App) -> impl IntoElement
                 .on_click(move |_, _, cx| library.update(cx, AppState::open_library)),
         )
         .child(
-            IconButton::new("rail-setup", IconName::Settings)
+            IconButton::new("rail-import", IconName::Download)
                 .variant(ButtonVariant::Ghost)
-                .tooltip("Setup & import")
+                .tooltip("Import assignments")
                 .on_click(move |_, _, cx| setup.update(cx, |s, cx| s.open_setup(true, cx))),
         )
+        .child({
+            let settings = state.clone();
+            IconButton::new("rail-settings", IconName::Settings)
+                .variant(ButtonVariant::Ghost)
+                .tooltip("Settings")
+                .on_click(move |_, _, cx| {
+                    settings.update(cx, |s, cx| s.open_settings(SettingsSection::Appearance, cx));
+                })
+        })
 }
 
 fn sidebar(state: &Entity<AppState>, fold: OnClick, cx: &App) -> impl IntoElement + use<> {
@@ -264,17 +280,6 @@ fn sidebar(state: &Entity<AppState>, fold: OnClick, cx: &App) -> impl IntoElemen
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("TATA"),
                 )
-                .child({
-                    let appearance = s.appearance;
-                    let theme_state = state.clone();
-                    IconButton::new("theme", theme_icon(appearance))
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm)
-                        .tooltip(appearance.label())
-                        .on_click(move |_, _, cx| {
-                            theme_state.update(cx, AppState::cycle_appearance);
-                        })
-                })
                 .child(
                     IconButton::new("fold-sidebar", IconName::ChevronsLeft)
                         .variant(ButtonVariant::Ghost)
@@ -297,7 +302,12 @@ fn sidebar(state: &Entity<AppState>, fold: OnClick, cx: &App) -> impl IntoElemen
             .flex()
             .flex_col()
             .gap_1()
-            .children(s.update.clone().map(|u| update_card(state, u, cx)))
+            .children(
+                s.update
+                    .clone()
+                    .filter(|u| !matches!(u, UpdateState::Checking | UpdateState::Current))
+                    .map(|u| update_card(state, u, cx)),
+            )
             .child(
                 ely_core::buttons::Button::new("open-library", "Library")
                     .icon(IconName::BookOpen)
@@ -306,12 +316,23 @@ fn sidebar(state: &Entity<AppState>, fold: OnClick, cx: &App) -> impl IntoElemen
                     .on_click(move |_, _, cx| library.update(cx, AppState::open_library)),
             )
             .child(
-                ely_core::buttons::Button::new("open-setup", "Setup & import")
-                    .icon(IconName::Settings)
+                ely_core::buttons::Button::new("open-setup", "Import assignments")
+                    .icon(IconName::Download)
                     .variant(ely_core::buttons::ButtonVariant::Ghost)
                     .full_width()
                     .on_click(move |_, _, cx| open.update(cx, |s, cx| s.open_setup(true, cx))),
-            ),
+            )
+            .child({
+                let settings = state.clone();
+                ely_core::buttons::Button::new("open-settings", "Settings")
+                    .icon(IconName::Settings)
+                    .variant(ely_core::buttons::ButtonVariant::Ghost)
+                    .full_width()
+                    .on_click(move |_, _, cx| {
+                        settings
+                            .update(cx, |s, cx| s.open_settings(SettingsSection::Appearance, cx));
+                    })
+            }),
     )
 }
 
@@ -461,6 +482,7 @@ fn update_card(
             ),
         ),
         UpdateState::Failed { message } => (format!("Update failed: {message}"), None),
+        UpdateState::Checking | UpdateState::Current => (String::new(), None),
     };
     div()
         .p_2()

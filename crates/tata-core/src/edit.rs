@@ -9,8 +9,8 @@ use std::{
 };
 
 /// A TOML array value, for list settings such as prompts.
-pub use toml_edit::Array;
-use toml_edit::{DocumentMut, Item, Table, Value};
+pub use toml_edit::{Array, Value};
+use toml_edit::{DocumentMut, Item, Table};
 
 /// An open TOML file being edited. Call [`TomlFile::save`] to write it back.
 #[derive(Clone, Debug)]

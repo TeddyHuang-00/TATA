@@ -9,24 +9,35 @@ use ely_core::{
     typography::Caption,
 };
 use gpui_kit::{
-    App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 use tata_service::{CourseSimilarity, RepeatPair};
 
-use crate::{state::AppState, views::shell::short_course_name};
+use crate::{
+    state::AppState,
+    views::{
+        settings_form::{Level, Part, SettingsForm},
+        shell::short_course_name,
+    },
+};
 
 pub struct CourseView {
     state: Entity<AppState>,
     loaded: Option<((u64, u64), Result<CourseSimilarity, String>)>,
+    /// The course's settings (overrides of the workspace defaults).
+    settings: Entity<SettingsForm>,
 }
 
 impl CourseView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let settings =
+            cx.new(|cx| SettingsForm::new(state.clone(), Level::Workspace, Part::Both, cx));
         Self {
             state,
             loaded: None,
+            settings,
         }
     }
 }
@@ -57,14 +68,27 @@ impl Render for CourseView {
             Some(Err(e)) => Caption::new(e.clone()).into_any_element(),
             None => div().into_any_element(),
         };
+        self.settings
+            .update(cx, |form, cx| form.set_level(Level::Course(course_id), cx));
+        let theme = cx.theme();
+        let heading = |text: &'static str| {
+            div()
+                .pt_2()
+                .text_size(theme.text_size(TextSize::Lg))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text)
+        };
         div()
             .id("course-scroll")
             .size_full()
             .overflow_y_scroll()
             .child(
                 Page::new(title)
-                    .subtitle("Academic integrity across assignments")
-                    .child(body),
+                    .subtitle("Overlap across assignments, and settings for the whole course")
+                    .child(heading("Academic integrity"))
+                    .child(body)
+                    .child(heading("Course settings"))
+                    .child(self.settings.clone()),
             )
             .into_any_element()
     }

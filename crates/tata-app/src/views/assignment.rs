@@ -26,7 +26,11 @@ use tata_pipeline::{ConvertRecord, ItemStatus, Stage};
 use crate::{
     state::{AppState, AssignmentTab},
     views::{
-        layout::Width, publish::PublishView, shell::short_course_name, similarity::SimilarityView,
+        layout::Width,
+        publish::PublishView,
+        settings_form::{Level, Part, SettingsForm},
+        shell::short_course_name,
+        similarity::SimilarityView,
     },
 };
 
@@ -57,6 +61,8 @@ pub struct AssignmentView {
     built_for: Option<(u64, usize, bool, u64)>,
     similarity: Entity<SimilarityView>,
     publish: Entity<PublishView>,
+    /// This assignment's settings (overrides of the course and workspace).
+    settings: Entity<SettingsForm>,
     /// Class statistics, rebuilt with the rows.
     analysis: Option<tata_service::Analysis>,
 }
@@ -70,12 +76,15 @@ impl AssignmentView {
         .detach();
         let similarity = cx.new(|cx| SimilarityView::new(state.clone(), cx));
         let publish = cx.new(|cx| PublishView::new(state.clone(), cx));
+        let settings =
+            cx.new(|cx| SettingsForm::new(state.clone(), Level::Workspace, Part::Both, cx));
         let mut view = Self {
             state,
             rows: Vec::new(),
             built_for: None,
             similarity,
             publish,
+            settings,
             analysis: None,
         };
         view.refresh(cx);
@@ -309,6 +318,13 @@ impl Render for AssignmentView {
                 AssignmentTab::Publish => page
                     .child(tabs(&self.state, tab))
                     .child(self.publish.clone()),
+                AssignmentTab::Settings => {
+                    let level = Level::Assignment(assignment.course_id, assignment.id);
+                    self.settings
+                        .update(cx, |form, cx| form.set_level(level, cx));
+                    page.child(tabs(&self.state, tab))
+                        .child(self.settings.clone())
+                }
             })
             .into_any_element()
     }
@@ -459,6 +475,7 @@ fn tabs(state: &Entity<AppState>, current: AssignmentTab) -> impl IntoElement {
         (AssignmentTab::Students, "Students", IconName::Users),
         (AssignmentTab::Similarity, "Similarity", IconName::Search),
         (AssignmentTab::Publish, "Publish", IconName::Upload),
+        (AssignmentTab::Settings, "Settings", IconName::Settings),
     ] {
         let state = state.clone();
         row = row.child(
