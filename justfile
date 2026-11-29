@@ -71,7 +71,7 @@ presets:
 changelog:
     git cliff {{ CLIFF_OPTS }} --unreleased
 
-[doc("Bump the version, update CHANGELOG.md, commit, and push main (starts CI and the release cache)")]
+[doc("Bump the version, update CHANGELOG.md, commit, and push main (starts CI)")]
 [group("release")]
 release VERSION="": test
     #!/usr/bin/env bash
@@ -88,7 +88,7 @@ release VERSION="": test
     jj commit -m "chore(release): v$version"
     jj bookmark set main -r @-
     jj git push --bookmark main
-    echo "Pushed main. Wait for CI and Release cache, then run: just tag"
+    echo "Pushed main. Wait for CI, then run: just tag"
 
 [doc("Tag the version on main and push the tag (starts the release and packaging workflows)")]
 [group("release")]

@@ -101,7 +101,7 @@ otherwise); `target/` grows large, so `cargo clean` now and then.
 ```sh
 just changelog      # preview the notes since the last version
 just release        # tests, bump version from commits, CHANGELOG, commit, push main
-just tag            # after CI and Release cache are green: tag main and push the tag
+just tag            # after CI is green: tag main and push the tag
 ```
 
 Pushing a `v*` tag runs `release.yml` (cargo-dist): `tata` and `tata-gui` for macOS, Linux, and
@@ -112,8 +112,8 @@ be run by hand: `gh workflow run publish-packages.yml -f tag=vX.Y.Z [-f aur=fals
 
 Notes:
 
-- `release-cache.yml` warms the release build cache on `main` (tags cannot read each other's
-  caches). Cached builds take 6–16 minutes per target; uncached 20–31.
+- Release builds run uncached (`cache-builds = false`): a tag builds rarely, and its caches were
+  evicting CI's from the repository's 10 GB budget, which tripled CI's time.
 - dist's "host" job sometimes fails on an artifact race ("No artifacts found"); rerun it with
   `gh run rerun <id> --failed`.
 - Secrets: `AUR_PRIVATE_KEY`, `HOMEBREW_TAP_TOKEN`.

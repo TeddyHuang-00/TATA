@@ -51,9 +51,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      # GitHub keeps 10 GB of caches per repository, and the six release
-      # caches (release-cache.yml) need most of it: CI saves only the Linux
-      # x86_64 test cache, which clippy restores as well.
+      # GitHub keeps 10 GB of caches per repository, so CI saves one cache per
+      # runner class and shares it across its jobs.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: linux-x64
@@ -76,6 +75,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.os == 'ubuntu-latest' && 'linux-x64' || matrix.os }}
-          save-if: ${{ matrix.os == 'ubuntu-latest' && github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run tests
         run: cargo test --workspace --locked
