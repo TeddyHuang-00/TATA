@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
     CourseSimilarity, GradeView, GradingSetup, JobStatus, OverrideRequest, PairComparison,
-    PublishReport, RubricView, Service, SettingsPatch, SimilarityReport, StageName, SubmissionView,
-    WorkspaceStatus,
+    PublishReport, RubricDraft, RubricView, Service, SettingsPatch, SimilarityReport, StageName,
+    SubmissionView, WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
@@ -120,6 +120,14 @@ struct RubricName {
 struct RubricText {
     /// Rubric TOML: [[criterion]] tables with name, desc, pts, rating, and optional grading.
     toml: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct DraftParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// Save the draft to the library under this new name (never overwrites).
+    save_as: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -473,6 +481,21 @@ impl TataMcp {
             valid: problems.is_empty(),
             problems,
         }))
+    }
+
+    #[tool(
+        description = "Draft a rubric from an assignment's instructions with its grading model (ternary criteria with descriptions and points), noting values the assignment leaves to students. Optionally save it under a new library name.",
+        annotations(destructive_hint = false)
+    )]
+    async fn draft_rubric(
+        &self,
+        Parameters(p): Parameters<DraftParams>,
+    ) -> ToolResult<RubricDraft> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.draft_rubric(key, p.save_as.as_deref()).await)
     }
 
     #[tool(

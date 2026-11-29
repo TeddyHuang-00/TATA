@@ -543,15 +543,7 @@ impl Service {
 
     /// Saves a rubric to the library after validating it.
     pub fn save_rubric(&self, name: &str, toml: &str) -> Result<RubricView> {
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-_ ".contains(c))
-        {
-            return Err(ServiceError::Invalid(
-                "rubric names may use letters, digits, spaces, '-' and '_'".into(),
-            ));
-        }
+        check_library_name(name)?;
         let problems = Self::validate_rubric(toml);
         if !problems.is_empty() {
             return Err(ServiceError::Invalid(format!(
@@ -1036,6 +1028,56 @@ impl Service {
         })
     }
 
+    /// Drafts a rubric from the assignment's instructions with its grading
+    /// model. With `save_as`, the draft is stored in the library under that
+    /// (new) name; an existing rubric is never overwritten.
+    pub async fn draft_rubric(
+        &self,
+        key: AssignmentKey,
+        save_as: Option<&str>,
+    ) -> Result<RubricDraft> {
+        let assignment = self.assignment(key)?;
+        // Check the name before spending minutes of model time.
+        if let Some(name) = save_as {
+            check_library_name(name)?;
+        }
+        if let Some(name) = save_as
+            && self
+                .workspace()
+                .library_names(LibraryKind::Rubric)?
+                .iter()
+                .any(|n| n == name)
+        {
+            return Err(ServiceError::Invalid(format!(
+                "a rubric named '{name}' already exists; choose another name"
+            )));
+        }
+        let description =
+            std::fs::read_to_string(assignment.dir.join(tata_canvas::fetch::DESCRIPTION_FILE))
+                .map_err(|_| {
+                    ServiceError::Invalid("no assignment instructions yet; run fetch first".into())
+                })?;
+        let instructions = tata_convert::html::to_markdown(&description);
+        let provider_name = self.grading_setup(key)?.provider.ok_or_else(|| {
+            ServiceError::Invalid("choose a model for this assignment first".into())
+        })?;
+        let provider = self.workspace().provider(&provider_name)?;
+        let api_key = self.pipeline.secrets.provider_key(&provider);
+        let draft = tata_llm::rubric_gen::draft_rubric(&provider, api_key, &instructions)
+            .await
+            .map_err(|e| ServiceError::Invalid(e.to_string()))?;
+        let toml = draft.rubric.to_toml();
+        let rubric = match save_as {
+            Some(name) => self.save_rubric(name, &toml)?,
+            None => rubric_view("draft", toml, &draft.rubric),
+        };
+        Ok(RubricDraft {
+            saved_as: save_as.map(str::to_owned),
+            unstated: draft.unstated,
+            rubric,
+        })
+    }
+
     // ----- running stages -----
 
     /// Runs stages and waits, reporting progress to `sink`.
@@ -1228,6 +1270,25 @@ fn criterion_analysis(
             }
         })
         .collect()
+}
+
+/// Library item names become file names: letters, digits, spaces, `-`,
+/// `_`, and `.`, but no leading dot and no `..`.
+fn check_library_name(name: &str) -> Result<()> {
+    let ok = !name.trim().is_empty()
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_ .".contains(c));
+    if ok {
+        Ok(())
+    } else {
+        Err(ServiceError::Invalid(
+            "names may use letters, digits, spaces, '-', '_' and '.' (not leading, not '..')"
+                .into(),
+        ))
+    }
 }
 
 fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {

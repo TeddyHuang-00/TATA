@@ -11,6 +11,7 @@ publish = false
 tata-canvas.workspace = true
 tata-convert.workspace = true
 tata-core.workspace = true
+tata-llm.workspace = true
 tata-pipeline.workspace = true
 tata-plagiarism.workspace = true
 schemars.workspace = true

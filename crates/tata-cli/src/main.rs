@@ -156,6 +156,13 @@ enum RubricAction {
     Validate { file: PathBuf },
     /// Validate a rubric file and save it to the library under NAME.
     Save { name: String, file: PathBuf },
+    /// Draft a rubric from an assignment's instructions with its model.
+    Draft {
+        target: AssignmentKey,
+        /// Save the draft to the library under this new name.
+        #[arg(long)]
+        save_as: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -501,7 +508,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
             })?;
         }
-        Command::Rubric { action } => return rubric(&root, json, action),
+        Command::Rubric { action } => return rubric(&root, json, action).await,
         Command::Similarity { target, check, min } => {
             let service = open(&root, Source::Cli)?;
             let mut report = if check {
@@ -664,8 +671,22 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn rubric(root: &std::path::Path, json: bool, action: RubricAction) -> Result<ExitCode> {
+async fn rubric(root: &std::path::Path, json: bool, action: RubricAction) -> Result<ExitCode> {
     match action {
+        RubricAction::Draft { target, save_as } => {
+            let draft = open(root, Source::Cli)?
+                .draft_rubric(target, save_as.as_deref())
+                .await?;
+            emit(json, &draft, |d| {
+                for u in &d.unstated {
+                    println!("# left to students: {u}");
+                }
+                print!("{}", d.rubric.toml);
+                if let Some(name) = &d.saved_as {
+                    eprintln!("saved as library rubric '{name}'");
+                }
+            })?;
+        }
         RubricAction::Show { name } => {
             let view = open(root, Source::Cli)?.rubric(&name)?;
             emit(json, &view, |v| print!("{}", v.toml))?;
