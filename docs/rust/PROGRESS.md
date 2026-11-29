@@ -11,7 +11,7 @@ Plan: [PLAN.md](PLAN.md). Branch: `rust`. Newest entries first within each phase
 | 4 | tata-llm + tata-pipeline + CLI | ✅ done |
 | 5 | tata-app core UX: onboarding, shell, assignment page, review, settings | ✅ core done (polish items below) |
 | 5.5 | tata-service + CLI `--json` + `tata mcp` (local stdio), change sources | ✅ done |
-| 6 | tata-plagiarism + view | ✅ core done (aggregate + embeddings pending) |
+| 6 | tata-plagiarism + views | ✅ done (embedding blend deferred) |
 | 7 | exam, publish, analyze, rubric gen, library editors | next |
 | 8 | packaging (cargo-dist), docs, remove Python | not started |
 
@@ -132,9 +132,17 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - Channels with < 60 covered characters are not judged (copydetect rated a 33-char one-liner 97 % against longer essays containing it).
 - Assignment instructions are always boilerplate (Python only removed starter code).
 
-### Still to do in phase 6
-- Cross-assignment aggregate (`plagiarism_aggregate.py`: per-assignment z-scores, Gumbel fit, Stouffer combination across assignments) — a course-level view of repeat pairs.
-- Optional embedding blend (`fastembed`), off by default as in Python.
+### Added after the core
+- **Course-wide aggregate** (`aggregate.rs`): logit z-scores per assignment, Stouffer across assignments for pairs, Gumbel-fitted best matches for students. CLI `tata integrity <course>`, MCP `course_similarity`, app course page (click a course in the sidebar) with per-assignment chips that open the comparison.
+- **Class-wide boilerplate** (`drop_common`): passages in ≥ 30 % of submissions (≥ 5) are ignored, as MOSS does, so unconfigured starter notebooks stop making every pair look copied. Similarity stays a share of the whole submission.
+- Real course, 5 assignments: flagged pairs per assignment 0 / 4 / 0 / 1 / 0 (before class-wide boilerplate: 3042864 had 174); course aggregate flags 4 recurring pairs in 15 ms.
+
+### Intentional behavior changes (aggregate)
+- **False-discovery-rate control.** Flags use Benjamini–Hochberg at α instead of a plain p < α; with ~1,500 pairs the plain rule flagged ~15–19 pairs by chance (it did on the real course).
+- All pairs are stored, not only those above the display threshold.
+
+### Deferred
+- Optional embedding blend (`fastembed`, off by default in Python too). Fingerprints + class-wide boilerplate cover the real data well; revisit if paraphrased copying shows up.
 
 ## Open risks / notes
 
