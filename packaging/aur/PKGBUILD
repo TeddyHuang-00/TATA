@@ -13,6 +13,8 @@ pkgdesc="Grade Canvas assignments with AI, and stay in control"
 arch=('x86_64' 'aarch64')
 url="https://github.com/TeddyHuang-00/TATA"
 license=('MIT')
+# Prebuilt, stripped release binaries: no debug package to split off.
+options=('!debug')
 _release="${url}/releases/download/v${pkgver}"
 source_x86_64=("tata-cli-${pkgver}-x86_64.tar.xz::${_release}/tata-cli-x86_64-unknown-linux-gnu.tar.xz"
                "tata-app-${pkgver}-x86_64.tar.xz::${_release}/tata-app-x86_64-unknown-linux-gnu.tar.xz")
