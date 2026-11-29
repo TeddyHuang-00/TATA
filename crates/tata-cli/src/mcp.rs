@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tata_service::{
     AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
     CourseSimilarity, GradeView, GradingSetup, JobStatus, OverrideRequest, PairComparison,
-    RubricView, Service, SettingsPatch, SimilarityReport, StageName, SubmissionView,
+    PublishReport, RubricView, Service, SettingsPatch, SimilarityReport, StageName, SubmissionView,
     WorkspaceStatus,
 };
 
@@ -28,7 +28,8 @@ Typical flow: workspace_status → (list_canvas_courses / list_canvas_assignment
 → get_grading_setup / set_grading_setup (rubric and provider must be chosen) → run_stages \
 (returns a job; poll job_status until it is no longer running) → assignment_status → get_grade / \
 get_submission → set_override to correct a criterion. For academic integrity: check_similarity \
-→ compare_pair to see the shared passages.
+→ compare_pair to see the shared passages. To finish: publish_grades (dry run), review, then \
+publish_grades with confirm=true.
 
 Stages: fetch (download from Canvas), convert (to Markdown), grade (LLM), score (apply rubric + \
 overrides). Stages skip students whose inputs are unchanged, so rerunning is cheap and resumes \
@@ -125,6 +126,15 @@ struct RubricText {
 struct SaveRubricParams {
     name: String,
     toml: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PublishParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// false (default): return the plan and send nothing. true: send the grades to Canvas.
+    #[serde(default)]
+    confirm: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -361,6 +371,25 @@ impl TataMcp {
     )]
     async fn cancel_job(&self, Parameters(p): Parameters<JobParams>) -> ToolResult<JobStatus> {
         ok(self.service.cancel_job(p.job_id))
+    }
+
+    #[tool(
+        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters marked missing). With confirm=false (default) nothing is sent: review the returned plan first, then call again with confirm=true. A confirmed call verifies by re-reading Canvas.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn publish_grades(
+        &self,
+        Parameters(p): Parameters<PublishParams>,
+    ) -> ToolResult<PublishReport> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.publish_grades(key, p.confirm).await)
     }
 
     #[tool(
