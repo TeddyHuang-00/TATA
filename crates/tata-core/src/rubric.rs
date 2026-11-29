@@ -105,7 +105,7 @@ impl RatingScale {
     pub const ALL: [Self; 3] = [Self::Binary, Self::Ternary, Self::Likert];
 
     /// Levels ordered from lowest to highest correctness.
-    pub fn levels(self) -> &'static [Level] {
+    pub const fn levels(self) -> &'static [Level] {
         match self {
             Self::Binary => BINARY,
             Self::Ternary => TERNARY,
@@ -114,17 +114,17 @@ impl RatingScale {
     }
 
     /// Guidance shared by every level of every scale.
-    pub fn general_guidance() -> &'static str {
+    pub const fn general_guidance() -> &'static str {
         COSMETIC_OK
     }
 
     /// Number of levels on this scale.
-    pub fn level_count(self) -> usize {
+    pub const fn level_count(self) -> usize {
         self.levels().len()
     }
 
     /// The highest (fully correct) level.
-    pub fn top(self) -> RatingLevel {
+    pub const fn top(self) -> RatingLevel {
         RatingLevel(self.level_count() - 1)
     }
 
@@ -138,11 +138,11 @@ impl RatingScale {
     }
 
     /// The label of `level`. Panics if the level does not belong to this scale.
-    pub fn label(self, level: RatingLevel) -> &'static str {
+    pub const fn label(self, level: RatingLevel) -> &'static str {
         self.levels()[level.0].label
     }
 
-    fn standard_fraction(self, level: RatingLevel) -> f64 {
+    const fn standard_fraction(self, level: RatingLevel) -> f64 {
         let fractions = match self {
             Self::Binary => BINARY_FRACTIONS,
             Self::Ternary => TERNARY_FRACTIONS,
@@ -151,7 +151,7 @@ impl RatingScale {
         fractions[level.0]
     }
 
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Binary => "binary",
             Self::Ternary => "ternary",
@@ -201,7 +201,7 @@ impl Grading {
         Self::Custom,
     ];
 
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Standard => "standard",
             Self::Strict => "strict",
@@ -248,8 +248,8 @@ impl Criterion {
     /// Points earned at `level`.
     ///
     /// # Panics
-    /// If `level` is outside this criterion's scale, or a custom criterion
-    /// has no scale; [`Rubric::validate`] rules both out for loaded rubrics.
+    /// If `level` is outside this criterion's scale; [`Rubric::validate`]
+    /// rules that out for loaded rubrics.
     pub fn points_for(&self, level: RatingLevel) -> f64 {
         assert!(
             level.0 < self.rating.level_count(),
@@ -267,14 +267,15 @@ impl Criterion {
             }
             // The epsilon keeps float noise from lifting exact values.
             Grading::RoundUp => (standard - 1e-9).ceil().max(0.0),
-            Grading::HalfUp => ((standard * 2.0 - 1e-9).ceil() / 2.0).max(0.0),
-            Grading::Custom => {
-                let scale = self
-                    .custom_scale
-                    .as_ref()
-                    .expect("custom grading requires custom_scale");
-                scale[level.0]
-            }
+            Grading::HalfUp => (standard.mul_add(2.0, -1e-9).ceil() / 2.0).max(0.0),
+            // Validated rubrics always have the scale; standard points
+            // otherwise.
+            Grading::Custom => self
+                .custom_scale
+                .as_ref()
+                .and_then(|scale| scale.get(level.0))
+                .copied()
+                .unwrap_or(standard),
         }
     }
 
@@ -388,9 +389,7 @@ impl Rubric {
     }
 
     /// Serializes the rubric back to TOML.
-    ///
-    /// # Panics
-    /// Never in practice: every field maps onto a TOML value.
+    #[expect(clippy::expect_used, reason = "every field maps onto a TOML value")]
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).expect("rubric serializes to TOML")
     }

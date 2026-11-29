@@ -6,23 +6,27 @@
 
 use tata_plagiarism::{Boilerplate, Document, compare_all};
 
-fn main() {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let dir = args
         .next()
-        .expect("usage: rank <dir> [boilerplate.md] [top]");
+        .ok_or("usage: rank <dir> [boilerplate.md] [top]")?;
     let boiler_text = args
         .next()
         .filter(|p| !p.is_empty())
-        .map(|p| std::fs::read_to_string(p).expect("read boilerplate"));
+        .map(std::fs::read_to_string)
+        .transpose()?;
     let top: usize = args.next().and_then(|n| n.parse().ok()).unwrap_or(10);
     let boiler = Boilerplate::from_markdown(boiler_text.as_deref());
     let mut docs = Vec::new();
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(&dir).expect("read dir").flatten() {
+    for entry in std::fs::read_dir(&dir)?.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "md") {
-            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let Some(stem) = path.file_stem() else {
+                continue;
+            };
+            let stem = stem.to_string_lossy().into_owned();
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             let id = docs.len() as u64;
             names.push(stem);
@@ -47,4 +51,5 @@ fn main() {
             p.text.map(|t| (t.max() * 100.0).round())
         );
     }
+    Ok(())
 }

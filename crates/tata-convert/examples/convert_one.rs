@@ -4,6 +4,11 @@
 //! cargo run -p tata-convert --example convert_one -- path/to/file.ipynb
 //! ```
 
+#![expect(
+    clippy::expect_used,
+    reason = "a developer tool: failing loudly is the point"
+)]
+
 fn main() {
     let path = std::env::args().nth(1).expect("usage: convert_one <file>");
     match tata_convert::convert_file(

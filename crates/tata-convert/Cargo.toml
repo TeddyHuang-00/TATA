@@ -11,8 +11,8 @@ publish = false
 anytomd.workspace = true
 base64.workspace = true
 htmd.workspace = true
+lazy-regex.workspace = true
 pdf_oxide = { workspace = true, features = ["rendering"] }
-regex.workspace = true
 scraper.workspace = true
 serde.workspace = true
 serde_json.workspace = true

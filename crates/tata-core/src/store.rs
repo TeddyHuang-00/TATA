@@ -124,7 +124,7 @@ pub enum Source {
 }
 
 impl Source {
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Gui => "gui",
             Self::Cli => "cli",
@@ -143,7 +143,7 @@ impl Source {
     }
 
     /// Short human label, e.g. for "edited via MCP".
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Gui => "app",
             Self::Cli => "CLI",
@@ -174,7 +174,7 @@ pub enum Stage {
 impl Stage {
     pub const ALL: [Self; 4] = [Self::Fetch, Self::Convert, Self::Grade, Self::Embed];
 
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Fetch => "fetch",
             Self::Convert => "convert",
@@ -218,7 +218,7 @@ pub struct Submission {
 }
 
 /// A stored stage result.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageResult {
     pub student_id: u64,
     pub stage: Stage,
@@ -265,6 +265,10 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "statements and rows borrow the connection guard until the result is collected"
+)]
 impl Store {
     /// Opens (creating and migrating if needed) the database at `path`.
     pub fn open(path: &Path) -> Result<Self, StoreError> {

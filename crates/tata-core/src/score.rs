@@ -50,7 +50,7 @@ pub enum ReportStyle {
 }
 
 impl ReportStyle {
-    pub fn extension(self) -> &'static str {
+    pub const fn extension(self) -> &'static str {
         match self {
             Self::Markdown => "md",
             Self::Plain => "txt",
@@ -85,7 +85,7 @@ pub struct ScoreReport {
     pub max: f64,
 }
 
-#[derive(Clone, Debug, thiserror::Error, PartialEq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ScoreError {
     #[error("criterion '{name}' (id '{slug}') is missing from the grading response")]
     Missing { name: String, slug: String },

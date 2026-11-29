@@ -218,7 +218,10 @@ fn stouffer(zs: impl ExactSizeIterator<Item = f64>) -> f64 {
 fn fit_gumbel(values: &[f64]) -> (f64, f64) {
     const SQRT6_OVER_PI: f64 = 0.779_696_801_233_676;
     let scale = (population_std(values) * SQRT6_OVER_PI).max(1e-9);
-    (mean(values) - std::f64::consts::EULER_GAMMA * scale, scale)
+    (
+        std::f64::consts::EULER_GAMMA.mul_add(-scale, mean(values)),
+        scale,
+    )
 }
 
 fn students(inputs: &[AssignmentPairs], cfg: &Config) -> Vec<StudentAggregate> {
@@ -312,7 +315,7 @@ mod tests {
                         // Ordinary overlap varies a little per pair and
                         // assignment.
                         #[allow(clippy::cast_precision_loss)]
-                        let noise = 0.05 + 0.03 * ((a * 7 + b * 3 + n * 5) % 5) as f64;
+                        let noise = 0.03f64.mul_add(((a * 7 + b * 3 + n * 5) % 5) as f64, 0.05);
                         let s = if (a, b) == (1, 2) { 0.7 } else { noise };
                         pairs.push((a, b, s));
                     }

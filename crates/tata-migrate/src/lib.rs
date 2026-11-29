@@ -711,7 +711,7 @@ enum Setting {
 }
 
 impl Setting {
-    fn text(section: &'static str, key: &'static str, value: String) -> Self {
+    const fn text(section: &'static str, key: &'static str, value: String) -> Self {
         Self::Text(section, key, value)
     }
 
@@ -822,10 +822,10 @@ fn raw_files(raw: &Path) -> BTreeMap<u64, Vec<(PathBuf, String)>> {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                files.push((file.clone(), v2_name(student, &name)));
+                files.push((file, v2_name(student, &name)));
             }
         } else {
-            files.push((entry.clone(), v2_name(student, &name)));
+            files.push((entry, v2_name(student, &name)));
         }
     }
     out.retain(|_, files| !files.is_empty());

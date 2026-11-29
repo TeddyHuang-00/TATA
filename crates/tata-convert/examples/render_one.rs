@@ -5,6 +5,11 @@
 //! cargo run -p tata-convert --example render_one -- report.docx out/
 //! ```
 
+#![expect(
+    clippy::expect_used,
+    reason = "a developer tool: failing loudly is the point"
+)]
+
 use std::path::Path;
 
 fn main() {

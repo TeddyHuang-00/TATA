@@ -47,7 +47,7 @@ struct Target {
 }
 
 impl Target {
-    fn key(&self) -> AssignmentKey {
+    const fn key(&self) -> AssignmentKey {
         AssignmentKey {
             course_id: self.course_id,
             assignment_id: self.assignment_id,

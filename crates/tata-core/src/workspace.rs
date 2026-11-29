@@ -68,7 +68,7 @@ pub enum LibraryKind {
 }
 
 impl LibraryKind {
-    fn dir(self) -> &'static str {
+    const fn dir(self) -> &'static str {
         match self {
             Self::Rubric => "library/rubrics",
             Self::Prompt => "library/prompts",
@@ -76,7 +76,7 @@ impl LibraryKind {
         }
     }
 
-    fn extension(self) -> &'static str {
+    const fn extension(self) -> &'static str {
         match self {
             Self::Rubric | Self::Provider => "toml",
             Self::Prompt => "md",
@@ -193,8 +193,9 @@ impl Workspace {
     /// Canvas settings from `tata.toml`.
     pub fn canvas(&self) -> Result<CanvasConfig, WorkspaceError> {
         let table = read_table(&self.root.join(WORKSPACE_FILE))?;
-        match table.get("canvas") {
-            Some(value) => {
+        table.get("canvas").map_or_else(
+            || Ok(CanvasConfig::default()),
+            |value| {
                 value
                     .clone()
                     .try_into()
@@ -202,9 +203,8 @@ impl Workspace {
                         path: self.root.join(WORKSPACE_FILE),
                         message: e.message().to_owned(),
                     })
-            }
-            None => Ok(CanvasConfig::default()),
-        }
+            },
+        )
     }
 
     // ----- courses and assignments -----
@@ -254,6 +254,7 @@ impl Workspace {
     }
 
     /// Assignments of a course, sorted by name.
+    #[expect(clippy::unused_self, reason = "a workspace query, like the others")]
     pub fn assignments(&self, course: &Course) -> Result<Vec<Assignment>, WorkspaceError> {
         let mut out = Vec::new();
         for dir in subdirs(&course.dir)? {
@@ -421,6 +422,7 @@ fn read_header<T: serde::de::DeserializeOwned>(
         })
 }
 
+#[expect(clippy::expect_used, reason = "headers are plain id/name tables")]
 fn header_toml<T: Serialize>(section: &str, header: &T) -> String {
     let mut table = toml::Table::new();
     table.insert(
@@ -432,7 +434,7 @@ fn header_toml<T: Serialize>(section: &str, header: &T) -> String {
 
 /// Writes a new file atomically (temp file + rename), creating parent folders.
 fn write_new(path: &Path, contents: &str) -> Result<(), WorkspaceError> {
-    let parent = path.parent().unwrap_or(Path::new("."));
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(io_at(parent))?;
     let tmp = path.with_extension("tmp~");
     fs::write(&tmp, contents).map_err(io_at(&tmp))?;

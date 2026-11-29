@@ -7,7 +7,7 @@ fix:
 
 [doc("Format, lint, test, and dependency checks (same as CI)")]
 check:
-    cargo fmt --all --check
+    cargo +nightly fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
     cargo deny check

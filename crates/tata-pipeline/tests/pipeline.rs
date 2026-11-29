@@ -1,5 +1,7 @@
 //! Convert → grade → score on a real workspace with a mocked LLM endpoint.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
+
 use std::sync::{Arc, Mutex};
 
 use pretty_assertions::assert_eq;

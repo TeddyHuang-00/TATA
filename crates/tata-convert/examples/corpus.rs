@@ -5,6 +5,11 @@
 //! cargo run --release -p tata-convert --example corpus -- data/271218
 //! ```
 
+#![expect(
+    clippy::expect_used,
+    reason = "a developer tool: failing loudly is the point"
+)]
+
 use std::{collections::BTreeMap, path::Path, time::Instant};
 
 use tata_convert::{Format, Options, convert_file};

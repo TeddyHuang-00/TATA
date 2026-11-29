@@ -18,7 +18,10 @@ clap = "4.6"
 directories = "6"
 dotenvy = "0.15"
 # gpui comes from GPUI Kit 0.11; Ely is pinned by git rev (no stable API yet).
-ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "0f9d1c7e3430573ab4ded61881aec956bf65dde6", default-features = false, features = ["fonts", "runtime_shaders"] }
+ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "0f9d1c7e3430573ab4ded61881aec956bf65dde6", default-features = false, features = [
+    "fonts",
+    "runtime_shaders",
+] }
 ely-documents = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "0f9d1c7e3430573ab4ded61881aec956bf65dde6" }
 futures = "0.3"
 gpui-kit = "0.11"
@@ -27,12 +30,18 @@ indicatif = "0.18"
 jiff = { version = "0.2", default-features = false }
 jsonschema = { version = "0.63", default-features = false }
 keyring = "4"
+lazy-regex = "3.6"
 pdf_oxide = "0.3"
 pretty_assertions = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
 rayon = "1.12"
-regex = "1"
-reqwest = { version = "0.13", features = ["json", "query", "form", "stream", "gzip"] }
+reqwest = { version = "0.13", features = [
+    "json",
+    "query",
+    "form",
+    "stream",
+    "gzip",
+] }
 rmcp = { version = "3.12", default-features = false }
 rstructor = { version = "0.6", default-features = false }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -53,7 +62,13 @@ tata-plagiarism = { path = "crates/tata-plagiarism" }
 tata-service = { path = "crates/tata-service" }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "fs", "time", "sync"] }
+tokio = { version = "1.54", features = [
+    "rt-multi-thread",
+    "macros",
+    "fs",
+    "time",
+    "sync",
+] }
 tokio-util = "0.7"
 toml = "1"
 toml_edit = "0.25"
@@ -69,9 +84,18 @@ unreachable_pub = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "allow", priority = -1 }
+# Panics belong in tests only (clippy.toml allows them there).
+unwrap_used = "deny"
+expect_used = "deny"
+# Too strict for this codebase.
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
+missing_panics_doc = "allow"
 must_use_candidate = "allow"
+# Contradicts rustc's unreachable_pub, which this workspace uses.
+redundant_pub_crate = "allow"
 
 [profile.dev]
 # gpui is unusably slow unoptimized; optimize deps, keep our crates fast to rebuild.

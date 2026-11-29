@@ -15,6 +15,7 @@ pub struct Term {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[expect(clippy::struct_field_names, reason = "Canvas API field names")]
 pub struct Course {
     pub id: u64,
     /// Absent on courses the user can only partially see.
@@ -110,6 +111,7 @@ impl Attachment {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+#[expect(clippy::struct_field_names, reason = "Canvas API field names")]
 pub struct Submission {
     pub user_id: u64,
     #[serde(default)]

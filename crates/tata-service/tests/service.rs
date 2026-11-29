@@ -1,5 +1,6 @@
 //! The service API end to end, as an agent or the CLI would use it.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "test code")]
 // Expected scores are exact binary fractions; the workflow test reads best as one story.
 #![allow(clippy::float_cmp, clippy::too_many_lines)]
 

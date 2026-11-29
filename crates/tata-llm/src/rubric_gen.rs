@@ -112,13 +112,12 @@ pub struct Draft {
 }
 
 fn client(provider: &Provider, api_key: Option<String>) -> Result<OpenAIClient, RubricGenError> {
-    let base = match api_key.filter(|k| !k.trim().is_empty()) {
-        Some(key) => OpenAIClient::new(key),
-        // Keyless local servers: rstructor's local constructor sends no auth
-        // header.
-        None => OpenAIClient::ollama(),
-    }
-    .map_err(|e| RubricGenError::Llm(e.to_string()))?;
+    // Keyless local servers: rstructor's local constructor sends no auth
+    // header.
+    let base = api_key
+        .filter(|k| !k.trim().is_empty())
+        .map_or_else(OpenAIClient::ollama, OpenAIClient::new)
+        .map_err(|e| RubricGenError::Llm(e.to_string()))?;
     // Same budget as grading: a slow local model gets ten minutes per call,
     // and one retry for transient errors rather than rstructor's default
     // three (a stalled server once took 22 minutes to report a timeout).
@@ -256,7 +255,7 @@ mod tests {
         assert_eq!(draft.rubric.criteria.len(), 2);
         assert_eq!(draft.rubric.criteria[0].rating, RatingScale::Ternary);
         assert_eq!(draft.rubric.max_points(), 100.0);
-        let requests = seen.lock().unwrap();
+        let requests = seen.lock().unwrap().clone();
         assert_eq!(requests.len(), 2);
         assert!(
             requests[1].contains("Start node: NOT STATED"),
