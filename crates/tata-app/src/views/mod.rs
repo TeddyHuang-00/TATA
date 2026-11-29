@@ -4,6 +4,7 @@ pub mod assignment;
 pub mod course;
 pub mod layout;
 pub mod library;
+pub mod models;
 pub mod publish;
 pub mod review;
 pub mod rubric_editor;

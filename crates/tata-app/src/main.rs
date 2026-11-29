@@ -48,7 +48,10 @@ fn main() {
                 Some("setup") => state.update(cx, |s, cx| s.open_setup(true, cx)),
                 // `tata-gui settings[/<section>]`, e.g. `settings/about`.
                 Some(arg) if arg == "settings" || arg.starts_with("settings/") => {
-                    let wanted = arg.strip_prefix("settings/").unwrap_or("appearance");
+                    let wanted = arg
+                        .strip_prefix("settings/")
+                        .and_then(|rest| rest.split('/').next())
+                        .unwrap_or("appearance");
                     let section = state::SettingsSection::ALL
                         .into_iter()
                         .find(|s| s.label().to_lowercase().starts_with(&wanted.to_lowercase()))

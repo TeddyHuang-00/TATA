@@ -18,6 +18,7 @@ use gpui_kit::{
 use crate::{
     state::{AppState, Appearance, Density, SettingsSection, UI_SCALES, UpdateState},
     views::{
+        models::ModelsView,
         settings_form::{Level, Part, SettingsForm},
         setup::{SetupCard, SetupView},
         shell::logo,
@@ -32,7 +33,7 @@ pub struct SettingsView {
     similarity: Entity<SettingsForm>,
     /// Created on first use (they need the window for their text fields).
     canvas: Option<Entity<SetupView>>,
-    models: Option<Entity<SetupView>>,
+    models: Entity<ModelsView>,
 }
 
 impl SettingsView {
@@ -42,12 +43,13 @@ impl SettingsView {
             cx.new(|cx| SettingsForm::new(state.clone(), Level::Workspace, Part::Grading, cx));
         let similarity =
             cx.new(|cx| SettingsForm::new(state.clone(), Level::Workspace, Part::Similarity, cx));
+        let models = cx.new(|cx| ModelsView::new(state.clone(), cx));
         Self {
             state,
             grading,
             similarity,
             canvas: None,
-            models: None,
+            models,
         }
     }
 
@@ -57,19 +59,16 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<SetupView> {
-        let slot = match card {
-            SetupCard::Canvas => &mut self.canvas,
-            SetupCard::Model => &mut self.models,
-        };
-        slot.get_or_insert_with(|| {
-            let state = self.state.clone();
-            cx.new(|cx| {
-                let mut view = SetupView::new(state, window, cx);
-                view.only = Some(card);
-                view
+        self.canvas
+            .get_or_insert_with(|| {
+                let state = self.state.clone();
+                cx.new(|cx| {
+                    let mut view = SetupView::new(state, window, cx);
+                    view.only = Some(card);
+                    view
+                })
             })
-        })
-        .clone()
+            .clone()
     }
 }
 
@@ -352,9 +351,7 @@ impl Render for SettingsView {
             SettingsSection::Canvas => self
                 .setup_card(SetupCard::Canvas, window, cx)
                 .into_any_element(),
-            SettingsSection::Models => self
-                .setup_card(SetupCard::Model, window, cx)
-                .into_any_element(),
+            SettingsSection::Models => self.models.clone().into_any_element(),
             SettingsSection::Grading => self.grading.clone().into_any_element(),
             SettingsSection::Similarity => self.similarity.clone().into_any_element(),
             SettingsSection::About => about(&self.state, cx),

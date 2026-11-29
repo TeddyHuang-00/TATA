@@ -63,7 +63,6 @@ pub struct SetupView {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupCard {
     Canvas,
-    Model,
 }
 
 impl SetupView {
@@ -545,7 +544,6 @@ impl Render for SetupView {
         if let Some(only) = self.only {
             return match only {
                 SetupCard::Canvas => canvas.into_any_element(),
-                SetupCard::Model => model.into_any_element(),
             };
         }
         let close = {
