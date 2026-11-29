@@ -117,6 +117,8 @@ enum Command {
         #[command(subcommand)]
         action: RubricAction,
     },
+    /// Class statistics and how students did on each criterion.
+    Analyze { target: AssignmentKey },
     /// Publish grades to Canvas. Without --yes this is a dry run that sends nothing.
     Publish {
         target: AssignmentKey,
@@ -518,6 +520,33 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 println!("{} pair(s) at or above {:.0} %", r.pairs.len(), r.threshold);
                 for p in &r.pairs {
                     println!("{:5.1} %  {} ↔ {}", p.score, p.name_a, p.name_b);
+                }
+            })?;
+        }
+        Command::Analyze { target } => {
+            let a = open(&root, Source::Cli)?.analysis(target)?;
+            emit(json, &a, |a| {
+                println!(
+                    "{} graded · mean {:.1} · median {:.1} · sd {:.1} · range {:.1}–{:.1} of {}",
+                    a.graded, a.mean, a.median, a.stdev, a.lowest, a.highest, a.max_points
+                );
+                let bands: Vec<String> = a.bands.iter().map(|(b, n)| format!("{b}: {n}")).collect();
+                println!("bands  {}", bands.join("  "));
+                if a.edited > 0 {
+                    println!("{} student(s) have hand edits", a.edited);
+                }
+                for c in &a.criteria {
+                    let counts: Vec<String> =
+                        c.ratings.iter().map(|(l, n)| format!("{l} {n}")).collect();
+                    println!(
+                        "\n{} ({} pts): avg {:.0} %, full credit {:.0} %, zero {:.0} %\n  {}",
+                        c.name,
+                        c.points,
+                        c.mean_percent,
+                        c.full_credit,
+                        c.zero_credit,
+                        counts.join(" · ")
+                    );
                 }
             })?;
         }

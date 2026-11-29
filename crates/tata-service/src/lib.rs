@@ -857,6 +857,67 @@ impl Service {
         })
     }
 
+    // ----- analysis -----
+
+    /// Class statistics and per-criterion breakdown for an assignment.
+    pub fn analysis(&self, key: AssignmentKey) -> Result<Analysis> {
+        let assignment = self.assignment(key)?;
+        let rubric_name = self.grading_setup(key)?.rubric.ok_or_else(|| {
+            ServiceError::Invalid("no rubric is chosen for this assignment".into())
+        })?;
+        let rubric = self.workspace().rubric(&rubric_name)?;
+        let store = &self.pipeline.store;
+        let mut reports = Vec::new();
+        let mut edited = 0;
+        for (student, record) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
+            if let Ok(scored) = tata_pipeline::score_student(
+                store,
+                &rubric,
+                assignment.id,
+                student,
+                &record.response,
+            )? {
+                edited += usize::from(!scored.overridden.is_empty());
+                reports.push(scored.report);
+            }
+        }
+        if reports.is_empty() {
+            return Err(ServiceError::Invalid("nothing is graded yet".into()));
+        }
+        let mut totals: Vec<f64> = reports.iter().map(|r| r.total).collect();
+        totals.sort_by(f64::total_cmp);
+        #[allow(clippy::cast_precision_loss)]
+        let n = totals.len() as f64;
+        let mean = totals.iter().sum::<f64>() / n;
+        let median = if totals.len() % 2 == 1 {
+            totals[totals.len() / 2]
+        } else {
+            f64::midpoint(totals[totals.len() / 2 - 1], totals[totals.len() / 2])
+        };
+        // Sample standard deviation, as Python's statistics.stdev.
+        let stdev = if totals.len() > 1 {
+            (totals.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt()
+        } else {
+            0.0
+        };
+        let max_points = rubric.max_points();
+        let bands = grade_bands(&totals, max_points);
+        let criteria = criterion_analysis(&rubric, &reports);
+        Ok(Analysis {
+            key,
+            graded: totals.len(),
+            max_points,
+            mean,
+            median,
+            stdev,
+            lowest: totals[0],
+            highest: totals[totals.len() - 1],
+            bands,
+            criteria,
+            edited,
+        })
+    }
+
     // ----- publishing -----
 
     /// Every graded student's ratings and feedback in effect (TA edits applied).
@@ -1098,6 +1159,75 @@ impl Service {
         }
         self.job_status(job_id)
     }
+}
+
+/// Students per grade band, best band first.
+fn grade_bands(totals: &[f64], max_points: f64) -> Vec<(String, usize)> {
+    let mut bands: Vec<(String, usize)> = ["90-100", "80-89", "70-79", "60-69", "0-59"]
+        .iter()
+        .map(|b| ((*b).to_owned(), 0))
+        .collect();
+    for t in totals {
+        let pct = if max_points > 0.0 {
+            t / max_points * 100.0
+        } else {
+            0.0
+        };
+        let band = match pct {
+            p if p >= 90.0 => 0,
+            p if p >= 80.0 => 1,
+            p if p >= 70.0 => 2,
+            p if p >= 60.0 => 3,
+            _ => 4,
+        };
+        bands[band].1 += 1;
+    }
+    bands
+}
+
+fn criterion_analysis(
+    rubric: &tata_core::rubric::Rubric,
+    reports: &[tata_core::score::ScoreReport],
+) -> Vec<CriterionAnalysis> {
+    rubric
+        .criteria
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let rows: Vec<_> = reports.iter().filter_map(|r| r.rows.get(i)).collect();
+            #[allow(clippy::cast_precision_loss)]
+            let count = rows.len().max(1) as f64;
+            let mean_points = rows.iter().map(|r| r.points).sum::<f64>() / count;
+            #[allow(clippy::cast_precision_loss)]
+            let share = |hits: usize| hits as f64 / count * 100.0;
+            CriterionAnalysis {
+                criterion: c.slug().unwrap_or_default(),
+                name: c.name.clone(),
+                points: c.pts,
+                mean_points,
+                mean_percent: if c.pts > 0.0 {
+                    mean_points / c.pts * 100.0
+                } else {
+                    0.0
+                },
+                full_credit: share(rows.iter().filter(|r| r.points >= c.pts).count()),
+                zero_credit: share(rows.iter().filter(|r| r.points <= 0.0).count()),
+                ratings: c
+                    .rating
+                    .levels()
+                    .iter()
+                    .rev()
+                    .map(|l| {
+                        let n = rows
+                            .iter()
+                            .filter(|r| r.rating.eq_ignore_ascii_case(l.label))
+                            .count();
+                        (l.label.to_owned(), n)
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {

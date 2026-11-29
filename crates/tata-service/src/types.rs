@@ -464,3 +464,37 @@ pub struct PublishReport {
     pub late_deductions: Vec<String>,
     pub outcome: Option<PublishOutcome>,
 }
+
+/// How the class did on one criterion.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CriterionAnalysis {
+    pub criterion: String,
+    pub name: String,
+    pub points: f64,
+    pub mean_points: f64,
+    /// Average as a percentage of the criterion's points.
+    pub mean_percent: f64,
+    /// Percent of students with full / zero credit.
+    pub full_credit: f64,
+    pub zero_credit: f64,
+    /// How often each rating was given, highest level first.
+    pub ratings: Vec<(String, usize)>,
+}
+
+/// Class-wide results for an assignment (TA edits included).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Analysis {
+    pub key: AssignmentKey,
+    pub graded: usize,
+    pub max_points: f64,
+    pub mean: f64,
+    pub median: f64,
+    pub stdev: f64,
+    pub lowest: f64,
+    pub highest: f64,
+    /// Students per grade band ("90-100", "80-89", …, "0-59").
+    pub bands: Vec<(String, usize)>,
+    pub criteria: Vec<CriterionAnalysis>,
+    /// Students with at least one hand edit.
+    pub edited: usize,
+}
