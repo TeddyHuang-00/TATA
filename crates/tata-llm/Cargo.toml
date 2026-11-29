@@ -9,9 +9,11 @@ publish = false
 
 [dependencies]
 base64.workspace = true
+flate2.workspace = true
 jsonschema.workspace = true
 reqwest.workspace = true
 rstructor = { workspace = true, features = ["derive", "openai"] }
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 struct-llm.workspace = true

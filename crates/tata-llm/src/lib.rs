@@ -6,8 +6,10 @@
 //! in tool-call, JSON-schema, or JSON mode, validates the reply, and re-asks
 //! when it does not fit.
 
+pub mod catalog;
 mod grader;
 pub mod local;
+pub mod probe;
 pub mod rubric_gen;
 pub mod schema;
 

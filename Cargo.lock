@@ -9181,10 +9181,12 @@ name = "tata-llm"
 version = "2.1.1"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "jsonschema",
  "pretty_assertions",
  "reqwest 0.13.5",
  "rstructor",
+ "schemars",
  "serde",
  "serde_json",
  "struct-llm",
