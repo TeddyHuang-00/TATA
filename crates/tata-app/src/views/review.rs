@@ -5,14 +5,16 @@ use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
     feedback::EmptyState,
+    layout::resize_handle,
     primitives::IconName,
     theme::{ActiveTheme, ControlSize, Radius, TextSize},
     typography::Caption,
 };
 use ely_documents::MarkdownRenderer;
 use gpui_kit::{
-    App, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, AppContext as _, Axis, Context, EmptyView, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder,
 };
 use tata_core::workspace::Assignment;
 use tata_service::{AssignmentKey, GradeView};
@@ -29,6 +31,9 @@ struct Loaded {
     /// Students in review order, for previous/next.
     order: Vec<u64>,
 }
+
+/// Dragging the edge between the submission and the grading panel.
+struct PanelDrag;
 
 pub struct ReviewView {
     state: Entity<AppState>,
@@ -191,6 +196,8 @@ impl Render for ReviewView {
             );
 
         let stacked = width == Width::Compact;
+        let panel_width = self.state.read(cx).panel_width;
+        let (resize, save) = (self.state.clone(), self.state.clone());
         let submission = div()
             .id("review-submission")
             .flex_1()
@@ -210,8 +217,7 @@ impl Render for ReviewView {
             .map(|d| match width {
                 // One column: the criteria share the height with the text.
                 Width::Compact => d.w_full().flex_1().min_h_0().border_t_1(),
-                Width::Medium => d.w(gpui_kit::px(360.)).h_full().border_l_1(),
-                Width::Wide => d.w(gpui_kit::px(440.)).h_full().border_l_1(),
+                Width::Medium | Width::Wide => d.w(gpui_kit::px(panel_width)).flex_none().h_full(),
             })
             .overflow_y_scroll()
             .border_color(theme.colors.border)
@@ -229,12 +235,29 @@ impl Render for ReviewView {
             .child(header)
             .child(
                 div()
+                    .id("review-body")
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .when(stacked, gpui_kit::Styled::flex_col)
                     .child(submission)
-                    .child(criteria),
+                    .when(!stacked, |row| {
+                        row.child(
+                            resize_handle("panel-edge", Axis::Horizontal, cx)
+                                .on_drag(PanelDrag, |_, _, _, cx| cx.new(|_| EmptyView)),
+                        )
+                    })
+                    .child(criteria)
+                    .on_drag_move::<PanelDrag>(move |event, _, cx| {
+                        let bounds = event.bounds;
+                        // The submission keeps at least 320 px.
+                        let width = f32::from(bounds.right() - event.event.position.x)
+                            .min(f32::from(bounds.size.width) - 320.0);
+                        resize.update(cx, |s, cx| s.set_widths(None, Some(width), false, cx));
+                    })
+                    .on_drop::<PanelDrag>(move |_, _, cx| {
+                        save.update(cx, |s, cx| s.set_widths(None, None, true, cx));
+                    }),
             )
             .into_any_element()
     }

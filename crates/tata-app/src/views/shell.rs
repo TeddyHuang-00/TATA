@@ -5,15 +5,15 @@ use ely_core::{
     buttons::{ButtonVariant, IconButton},
     feedback::EmptyState,
     forms::TextInput,
-    layout::Sidebar,
+    layout::{Sidebar, resize_handle},
     overlays::{Dialog, PromptDialog},
     primitives::{FocusScope, Icon, IconName},
     theme::{ActiveTheme, ControlSize, IconSize, Mode, Radius, TextSize, Theme},
     typography::Caption,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    AnyElement, App, AppContext, Axis, ClickEvent, Context, EmptyView, Entity, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use tata_pipeline::Stage;
@@ -29,6 +29,9 @@ use crate::{
         review::ReviewView, settings::SettingsView, setup::SetupView,
     },
 };
+
+/// Dragging the sidebar's edge.
+struct SidebarDrag;
 
 pub struct Shell {
     focus: FocusHandle,
@@ -334,6 +337,7 @@ impl Render for Shell {
         let shortcuts = self.shortcuts_dialog(cx);
         let colors = &cx.theme().colors;
         let state = self.state.read(cx);
+        let sidebar_width = state.sidebar_width;
         let content = if let Some(error) = &state.error {
             div()
                 .size_full()
@@ -371,11 +375,41 @@ impl Render for Shell {
             .flex()
             .bg(colors.bg)
             .text_color(colors.fg)
-            .child(Sidebar::new("courses", folded).child(nav))
+            .map(|frame| {
+                if folded {
+                    frame.child(Sidebar::new("courses", true).child(nav))
+                } else {
+                    // Unfolded, the sidebar's width follows its draggable edge.
+                    frame
+                        .child(
+                            div()
+                                .flex_none()
+                                .h_full()
+                                .w(px(sidebar_width))
+                                .overflow_hidden()
+                                .bg(colors.bg)
+                                .child(nav),
+                        )
+                        .child(
+                            resize_handle("sidebar-edge", Axis::Horizontal, cx)
+                                .on_drag(SidebarDrag, |_, _, _, cx| cx.new(|_| EmptyView)),
+                        )
+                }
+            })
             .child(div().flex_1().h_full().min_w_0().child(content))
             .children(rename)
             .children(shortcuts);
-        Self::on_keys(div().size_full(), cx).child(frame)
+        let resize = self.state.clone();
+        let save = self.state.clone();
+        Self::on_keys(div().size_full(), cx)
+            .on_drag_move::<SidebarDrag>(move |event, _, cx| {
+                let width = f32::from(event.event.position.x - event.bounds.left());
+                resize.update(cx, |s, cx| s.set_widths(Some(width), None, false, cx));
+            })
+            .on_drop::<SidebarDrag>(move |_, _, cx| {
+                save.update(cx, |s, cx| s.set_widths(None, None, true, cx));
+            })
+            .child(frame)
     }
 }
 
@@ -650,7 +684,7 @@ fn course_section(
             }),
     );
     if folded {
-        return section.max_w(px(260.));
+        return section;
     }
     for assignment in &node.assignments {
         let is_selected = selected == Some((node.course.id, assignment.id));
@@ -702,7 +736,7 @@ fn course_section(
                 }),
         );
     }
-    section.max_w(px(260.))
+    section
 }
 
 /// Canvas course names are long ("202610-Spring 2026-CS-1010-001:…");
