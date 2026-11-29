@@ -117,6 +117,22 @@ enum Command {
         #[command(subcommand)]
         action: RubricAction,
     },
+    /// Pairs of students whose submissions overlap (--check to recompute).
+    Similarity {
+        target: AssignmentKey,
+        /// Recompute from the converted submissions first.
+        #[arg(long)]
+        check: bool,
+        /// Lowest similarity to list, in percent (default: the assignment's threshold).
+        #[arg(long)]
+        min: Option<f64>,
+    },
+    /// Show what two students' submissions share.
+    Compare {
+        target: AssignmentKey,
+        student_a: u64,
+        student_b: u64,
+    },
     /// Serve TATA's operations to an MCP client (e.g. Claude Code) over stdio.
     Mcp,
 }
@@ -461,6 +477,44 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             })?;
         }
         Command::Rubric { action } => return rubric(&root, json, action),
+        Command::Similarity { target, check, min } => {
+            let service = open(&root, Source::Cli)?;
+            let mut report = if check {
+                service.check_similarity(target)?
+            } else {
+                service.similarity(target, None)?
+            };
+            if let Some(min) = min {
+                report = service.similarity(target, Some(min))?;
+            }
+            emit(json, &report, |r| {
+                if r.computed_at.is_none() {
+                    println!("Not checked yet; run with --check.");
+                    return;
+                }
+                println!("{} pair(s) at or above {:.0} %", r.pairs.len(), r.threshold);
+                for p in &r.pairs {
+                    println!("{:5.1} %  {} ↔ {}", p.score, p.name_a, p.name_b);
+                }
+            })?;
+        }
+        Command::Compare {
+            target,
+            student_a,
+            student_b,
+        } => {
+            let cmp = open(&root, Source::Cli)?.compare_pair(target, student_a, student_b)?;
+            emit(json, &cmp, |c| {
+                println!("{:.1} % similar: {} ↔ {}", c.score, c.a.name, c.b.name);
+                for (start, end) in &c.a.matches {
+                    let passage = c.a.markdown[*start..*end].trim();
+                    println!(
+                        "\n--- shared passage ({} chars) ---\n{passage}",
+                        end - start
+                    );
+                }
+            })?;
+        }
         Command::Mcp => mcp::serve(open(&root, Source::Mcp)?).await?,
     }
     Ok(ExitCode::SUCCESS)
