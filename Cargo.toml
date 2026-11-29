@@ -7,6 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
+repository = "https://github.com/TeddyHuang-00/TATA"
 
 [workspace.dependencies]
 # Internal crates
@@ -14,6 +15,7 @@ tata-canvas = { path = "crates/tata-canvas" }
 tata-convert = { path = "crates/tata-convert" }
 tata-core = { path = "crates/tata-core" }
 tata-llm = { path = "crates/tata-llm" }
+tata-migrate = { path = "crates/tata-migrate" }
 tata-pipeline = { path = "crates/tata-pipeline" }
 tata-plagiarism = { path = "crates/tata-plagiarism" }
 tata-service = { path = "crates/tata-service" }
@@ -72,3 +74,8 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"
