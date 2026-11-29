@@ -241,7 +241,7 @@ impl SettingsSection {
 
 /// The app's model.
 /// A newer release, and how far installing it has come.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UpdateState {
     /// Asked for in About; no answer yet.
     Checking,
@@ -300,8 +300,18 @@ pub struct AppState {
     pub revision: u64,
     /// The setup screen (Canvas, model, import) is open.
     pub show_setup: bool,
+    /// The rename dialog, when open.
+    pub renaming: Option<RenameTarget>,
     /// Last seen store change counter, to notice CLI/MCP edits.
     data_version: i64,
+}
+
+/// What the rename dialog renames.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenameTarget {
+    Course(u64),
+    /// Course id, assignment id.
+    Assignment(u64, u64),
 }
 
 impl AppState {
@@ -329,6 +339,7 @@ impl AppState {
             error: None,
             revision: 0,
             show_setup: false,
+            renaming: None,
             data_version: 0,
         };
         // TATA_WORKSPACE (shared with the CLI) wins over the remembered folder.
@@ -574,6 +585,99 @@ impl AppState {
             Err(e) => self.error = Some(e.to_string()),
         }
         cx.notify();
+    }
+
+    /// The current name of a rename target.
+    pub fn name_of(&self, target: RenameTarget) -> Option<String> {
+        let (course_id, assignment_id) = match target {
+            RenameTarget::Course(c) => (c, None),
+            RenameTarget::Assignment(c, a) => (c, Some(a)),
+        };
+        let node = self.courses.iter().find(|n| n.course.id == course_id)?;
+        Some(match assignment_id {
+            None => node.course.name.clone(),
+            Some(a) => node.assignments.iter().find(|x| x.id == a)?.name.clone(),
+        })
+    }
+
+    /// What is open that can be renamed: the assignment, else the course.
+    pub const fn rename_target(&self) -> Option<RenameTarget> {
+        match (self.selected, self.course_page) {
+            (Some((c, a)), _) => Some(RenameTarget::Assignment(c, a)),
+            (None, Some(c)) => Some(RenameTarget::Course(c)),
+            _ => None,
+        }
+    }
+
+    /// Up one level: out of a review or comparison, then from a page to
+    /// its course, then to the start.
+    pub fn back(&mut self, cx: &mut Context<Self>) {
+        if self.reviewing.is_some() {
+            self.reviewing = None;
+        } else if self.comparing.is_some() {
+            self.comparing = None;
+        } else if self.settings.is_some() || self.library_open || self.show_setup {
+            self.settings = None;
+            self.library_open = false;
+            self.show_setup = false;
+        } else if let Some((course_id, _)) = self.selected {
+            self.selected = None;
+            self.course_page = Some(course_id);
+        } else {
+            self.course_page = None;
+        }
+        cx.notify();
+    }
+
+    /// Opens the next (`forward`) or previous assignment in sidebar order,
+    /// skipping folded courses.
+    pub fn step_assignment(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let order: Vec<(u64, u64)> = self
+            .courses
+            .iter()
+            .filter(|n| !self.collapsed.contains(&n.course.id))
+            .flat_map(|n| n.assignments.iter().map(|a| (a.course_id, a.id)))
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        let at = self
+            .selected
+            .and_then(|s| order.iter().position(|x| *x == s));
+        let next = match (at, forward) {
+            (None, true) => 0,
+            (None, false) => order.len() - 1,
+            (Some(i), true) => (i + 1) % order.len(),
+            (Some(i), false) => (i + order.len() - 1) % order.len(),
+        };
+        let (course_id, assignment_id) = order[next];
+        self.select(course_id, assignment_id, cx);
+    }
+
+    /// Opens (or closes, with `None`) the rename dialog.
+    pub fn start_rename(&mut self, target: Option<RenameTarget>, cx: &mut Context<Self>) {
+        self.renaming = target;
+        cx.notify();
+    }
+
+    /// Renames a course or assignment in TATA (Canvas keeps its names).
+    pub fn rename(&mut self, target: RenameTarget, name: &str, cx: &mut Context<Self>) {
+        let Some(service) = &self.service else { return };
+        let result = match target {
+            RenameTarget::Course(c) => service.rename_course(c, name),
+            RenameTarget::Assignment(c, a) => service.rename_assignment(
+                tata_service::AssignmentKey {
+                    course_id: c,
+                    assignment_id: a,
+                },
+                name,
+            ),
+        };
+        if let Err(e) = result {
+            self.error = Some(e.to_string());
+        }
+        self.renaming = None;
+        self.reload(cx);
     }
 
     pub fn selected_assignment(&self) -> Option<&Assignment> {

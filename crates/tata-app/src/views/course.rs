@@ -1,6 +1,7 @@
 //! A course's overview: who overlaps unusually across its assignments.
 
 use ely_core::{
+    buttons::IconButton,
     data_display::{Badge, Tone},
     feedback::EmptyState,
     layout::Page,
@@ -15,7 +16,7 @@ use gpui_kit::{
 use tata_service::{CourseSimilarity, RepeatPair};
 
 use crate::{
-    state::AppState,
+    state::{AppState, RenameTarget},
     views::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
@@ -85,6 +86,16 @@ impl Render for CourseView {
             .child(
                 Page::new(title)
                     .subtitle("Overlap across assignments, and settings for the whole course")
+                    .action({
+                        let state = self.state.clone();
+                        IconButton::new("rename-course", IconName::Pencil)
+                            .tooltip("Rename (F2)")
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |s, cx| {
+                                    s.start_rename(Some(RenameTarget::Course(course_id)), cx);
+                                });
+                            })
+                    })
                     .child(heading("Academic integrity"))
                     .child(body)
                     .child(heading("Course settings"))

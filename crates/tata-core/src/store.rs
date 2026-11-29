@@ -218,7 +218,7 @@ pub struct Submission {
 }
 
 /// A stored stage result.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StageResult {
     pub student_id: u64,
     pub stage: Stage,

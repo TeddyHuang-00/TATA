@@ -63,7 +63,7 @@ pub enum CatalogError {
 }
 
 /// A provider to start a model from.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, schemars::JsonSchema, PartialEq, Serialize)]
 pub struct Preset {
     pub id: String,
     pub name: String,
@@ -76,7 +76,7 @@ pub struct Preset {
 }
 
 /// What the catalog knows about one model.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Eq, schemars::JsonSchema, PartialEq, Serialize)]
 pub struct ModelInfo {
     pub id: String,
     pub name: String,

@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// What the store remembers about a grading run.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct GradeRecord {
     pub response: GradeResponse,
     pub prompt_tokens: u64,
