@@ -202,6 +202,16 @@ Usage guide: [AGENTS.md](AGENTS.md).
 - Published: GitHub release, TATA.app, .deb/.rpm (+ meta `tata`), AUR (`tata-bin` split base), Homebrew cask `tata-gui`; formula `tata-cli` merged but without bottles (fixed in tap PR #15; bottles come with the next formula update).
 - Lessons: GitHub expressions treat an empty input as equal to `false`; current Homebrew rejects Ruby cask flight blocks (`postflight_steps`) and minimum-version strings; `gh pr` commands use GraphQL (needs `read:org`), so tap automation uses REST; under `pull_request`, the tap's checkout and `brew pr-pull` (via `$GITHUB_SHA`) start from the PR merge commit, and a PR's merge ref is not recomputed after its base changes.
 
+## Usability (v2.2.0, 2026-11-29)
+- **Secrets** in `tata-secrets`, shared by app and CLI (keyring first, then environment); `tata secret set|clear|status`.
+- **Settings page** (`,`): Appearance (theme, interface size 85–150 % via rem size, density), Canvas, Models, grading and similarity defaults, About (version, update check/install, links, workspace folder). The sidebar theme buttons moved here. Course and assignment pages have the same settings as forms (`settings_form.rs`: workspace < course < assignment, "Reset to …" per field).
+- **Models**: `tata-llm::catalog` reads the models.dev catalog leniently (a trimmed 176 KB snapshot is bundled; `just presets` refreshes it; `tata model refresh` downloads one into `.tata/`). Presets give OpenAI-compatible base URLs (small override table for providers models.dev lists by SDK) with local servers first; model info gives vision, context, and the structured-output mode. `probe` lists `/models` and sends a one-word test. Settings → Models: preset picker, live model list, Test, keys in the keyring (moved on rename), Make default, Delete. models-dev-rs was rejected: one odd id in the live catalog fails its whole parse.
+- **No configuration text in the app**: rubrics only as cards (unreadable files offer Start over), prompts stay Markdown, models are forms.
+- **Sidebar tree**: courses fold like a file tree (saved in preferences).
+- **Rename** courses/assignments locally (service, `tata rename`, MCP `rename`, pencil button / A / F2); re-import keeps the local name.
+- **Shortcuts** (`keys.rs`, `?` overlay), close to the v1 TUI; letter keys bound with `Tata && !ElyInput` so typing never triggers them. `KeyBinding::new` cannot parse `secondary-`, so a macro picks cmd/ctrl.
+- Driving the app with keys on niri: run it under XWayland (`env -u WAYLAND_DISPLAY`) and use `xdotool key --window`.
+
 ## Open risks / notes
 
 - Local 27B grading is model-bound (~7 min/submission with thinking). Consider defaulting `max_parallel` to Ollama's `OLLAMA_NUM_PARALLEL`, or suggesting a smaller/faster model in setup.

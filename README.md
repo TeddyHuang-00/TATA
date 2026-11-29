@@ -82,8 +82,9 @@ afterwards.
 
 <img src="assets/readme/overview-dark.webp" alt="The assignment view in the dark theme" width="100%">
 
-Follows your system theme (or pick one), and rearranges itself for narrow windows. Updates arrive
-from inside the app.
+Follows your system theme (or pick one in Settings, along with interface size and density), and
+rearranges itself for narrow windows. Updates arrive from inside the app (Settings → About).
+Everything is a form: no configuration files to edit by hand.
 
 <div align="right"><a href="#readme-top">↑ Back to top</a></div>
 
@@ -136,7 +137,9 @@ You also need a language model:
 
 - **Local (free, private):** install [Ollama](https://ollama.com), run `ollama serve`, and pull a
   model (e.g. `ollama pull qwen3:14b`). TATA finds it automatically.
-- **Cloud:** any OpenAI-compatible service. Add it in the app's Library and paste the key in Setup.
+- **Cloud:** any OpenAI-compatible service. In **Settings → Models**, pick the provider from the
+  list (its address is filled in), paste the key (kept in your system keyring), choose a model from
+  the ones the provider offers, and press **Test**.
 
 ## 🚀 First run
 
@@ -158,6 +161,10 @@ Open **TATA** (`tata-gui`). Setup walks you through three steps:
 4. **Similarity**: check for shared code and prose; open a pair to compare.
 5. **Publish**: read the dry run, then send.
 
+Rename a course or assignment with the pencil by its title (the name changes in TATA only). Press
+**?** for keyboard shortcuts: **J/K** move between assignments, **F/P/G/S** run single stages,
+**Esc** backs up a level, and more.
+
 ## 🤖 For scripts and agents
 
 The same operations are available on the command line (with `--json`) and as an MCP server, all on
@@ -170,6 +177,8 @@ tata grade 12345/67890 4242             # one student's criteria
 tata override 12345/67890 4242 style --rating correct
 tata similarity 12345/67890 --check
 tata publish 12345/67890                # dry run; add --yes to send
+tata model presets deepseek             # provider presets; 'model test <name>' tries one
+tata rename 12345/67890 "Lab 1"         # a local name
 tata mcp                                # MCP server over stdio
 ```
 
@@ -184,7 +193,7 @@ Everything lives in one folder (default `~/TATA`, or `TATA_WORKSPACE`):
 tata.toml                      workspace defaults and the Canvas address
 library/rubrics/*.toml         rubrics
 library/prompts/*.md           grading instructions
-library/providers/*.toml       language models
+library/providers/*.toml       language models (Settings → Models)
 courses/<course>/<assignment>/ submissions (raw/), converted text (processed/), reports (scored/)
 .tata/state.db                 grades, edits, and progress
 ```

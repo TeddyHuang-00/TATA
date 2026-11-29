@@ -40,6 +40,7 @@ Secrets come from the environment or the workspace `.env`
 | `set_override` | write | Change a criterion's rating/feedback, or `clear` to restore the model's |
 | `run_stages`, `job_status`, `list_jobs`, `cancel_job` | write / read | Background runs; poll until the job is no longer `running` |
 | `get_rubric`, `validate_rubric`, `save_rubric` | read / write | Library rubrics |
+| `rename` | write | A local name for a course or assignment (Canvas keeps its own) |
 
 Publishing grades to Canvas will be added in phase 7. Agents may publish, but
 it will be a dry run unless the call sets `confirm: true`.
@@ -54,6 +55,10 @@ tata --json grade 12345/67890 4242      # one student's criteria
 tata override 12345/67890 4242 style --rating correct
 tata override 12345/67890 4242 style --clear
 tata --json run 12345/67890 -s convert,grade,score   # progress on stderr only
+tata rename 12345/67890 "Lab 1"           # or a course: tata rename 12345 "CS 1010"
+tata --json model presets                 # provider presets (models.dev catalog, bundled)
+tata model available deepseek             # models the server offers now
+tata model test deepseek                  # a one-word request
 ```
 
 Exit codes: `0` success, `1` error (with `--json`, `{"error": "…"}` on stdout),
