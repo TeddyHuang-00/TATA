@@ -18,10 +18,13 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
     px,
 };
-use tata_core::{provider::Provider, workspace::LibraryKind};
+use tata_core::{provider::Provider, rubric::Rubric, workspace::LibraryKind};
 use tata_service::Service;
 
-use crate::{state::AppState, views::layout::Width};
+use crate::{
+    state::AppState,
+    views::{layout::Width, rubric_editor::RubricEditor},
+};
 
 const NEW_RUBRIC: &str = "# One [[criterion]] table per thing you grade.\n\
 [[criterion]]\nname = \"First criterion\"\ndesc = \"What a correct answer does.\"\n\
@@ -44,6 +47,12 @@ pub struct LibraryView {
     message: Option<(bool, String)>,
     /// Rubric to open on first render (from the command line).
     pub initial: Option<String>,
+    /// The open rubric as one card per criterion.
+    cards: Option<Entity<RubricEditor>>,
+    /// Editing the cards (`true`) or the TOML text.
+    cards_on: bool,
+    /// The rubric as last saved, to tell edits from reformatting.
+    saved_rubric: Option<Rubric>,
 }
 
 impl LibraryView {
@@ -57,6 +66,48 @@ impl LibraryView {
             saved: String::new(),
             message: None,
             initial: None,
+            cards: None,
+            cards_on: false,
+            saved_rubric: None,
+        }
+    }
+
+    fn make_cards(&mut self, rubric: &Rubric, window: &mut Window, cx: &mut Context<Self>) {
+        let cards = cx.new(|cx| RubricEditor::new(rubric, window, cx));
+        cx.observe(&cards, |_, _, cx| cx.notify()).detach();
+        self.cards = Some(cards);
+        self.cards_on = true;
+    }
+
+    /// Switches between the cards and the TOML text, carrying the edits.
+    fn show_cards(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if on == self.cards_on {
+            return;
+        }
+        if on {
+            match self.text(cx).parse::<Rubric>() {
+                Ok(rubric) => self.make_cards(&rubric, window, cx),
+                Err(e) => {
+                    self.message = Some((false, format!("Fix the TOML first: {e}")));
+                }
+            }
+        } else {
+            let toml = self.text(cx);
+            if let Some(editor) = &self.editor {
+                editor.update(cx, |e, cx| e.set_text(toml, cx));
+            }
+            self.cards_on = false;
+        }
+        cx.notify();
+    }
+
+    /// Whether the open item differs from what is saved. Rubrics compare by
+    /// content, so switching views or reformatting is not an edit.
+    fn dirty(&self, text: &str) -> bool {
+        if self.kind == LibraryKind::Rubric {
+            text.parse::<Rubric>().ok() != self.saved_rubric || self.saved_rubric.is_none()
+        } else {
+            text != self.saved
         }
     }
 
@@ -84,6 +135,15 @@ impl LibraryView {
         .detach();
         self.editor = Some(editor);
         self.open = Some(name.to_owned());
+        self.cards = None;
+        self.cards_on = false;
+        self.saved_rubric = None;
+        if self.kind == LibraryKind::Rubric
+            && let Ok(rubric) = text.parse::<Rubric>()
+        {
+            self.make_cards(&rubric, window, cx);
+            self.saved_rubric = Some(rubric);
+        }
         self.saved = text;
         self.message = None;
         cx.notify();
@@ -123,10 +183,17 @@ impl LibraryView {
             LibraryKind::Provider => NEW_PROVIDER,
         };
         self.open_item(&name, template.to_owned(), window, cx);
-        self.saved = String::new(); // unsaved until Save
+        // Unsaved until Save.
+        self.saved = String::new();
+        self.saved_rubric = None;
     }
 
     fn text(&self, cx: &App) -> String {
+        if self.cards_on
+            && let Some(cards) = &self.cards
+        {
+            return cards.read(cx).rubric(cx).to_toml();
+        }
         self.editor
             .as_ref()
             .map_or_else(String::new, |e| e.read(cx).text().to_owned())
@@ -167,6 +234,7 @@ impl LibraryView {
         };
         self.message = Some(match result {
             Ok(()) => {
+                self.saved_rubric = text.parse().ok();
                 self.saved.clone_from(&text);
                 (true, format!("Saved '{name}'."))
             }
@@ -246,7 +314,8 @@ impl Render for LibraryView {
             (Some(editor), Some(name)) => {
                 let text = self.text(cx);
                 let problems = self.problems(&text);
-                let dirty = text != self.saved;
+                let dirty = self.dirty(&text);
+                let cards = self.cards.clone().filter(|_| self.cards_on);
                 // Beside the editor when wide; under it otherwise.
                 let mut side = div().flex().flex_col().gap_2().map(|d| {
                     if width == Width::Wide {
@@ -256,6 +325,7 @@ impl Render for LibraryView {
                     }
                 });
                 if self.kind == LibraryKind::Rubric
+                    && cards.is_none()
                     && problems.is_empty()
                     && let Ok(rubric) = text.parse::<tata_core::rubric::Rubric>()
                 {
@@ -306,6 +376,40 @@ impl Render for LibraryView {
                             .items_center()
                             .gap_3()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                            .when(self.kind == LibraryKind::Rubric, |d| {
+                                let on = self.cards_on;
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(
+                                            Button::new("view-cards", "Cards")
+                                                .icon(IconName::List)
+                                                .size(ControlSize::Sm)
+                                                .variant(if on {
+                                                    ButtonVariant::Secondary
+                                                } else {
+                                                    ButtonVariant::Ghost
+                                                })
+                                                .on_click(cx.listener(|v, _, window, cx| {
+                                                    v.show_cards(true, window, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new("view-toml", "TOML")
+                                                .icon(IconName::FileCode)
+                                                .size(ControlSize::Sm)
+                                                .variant(if on {
+                                                    ButtonVariant::Ghost
+                                                } else {
+                                                    ButtonVariant::Secondary
+                                                })
+                                                .on_click(cx.listener(|v, _, window, cx| {
+                                                    v.show_cards(false, window, cx);
+                                                })),
+                                        ),
+                                )
+                            })
                             .when(dirty, |d| {
                                 d.child(Badge::new("unsaved").tone(Tone::Warning))
                             })
@@ -321,20 +425,23 @@ impl Render for LibraryView {
                                     .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .when(width != Width::Wide, gpui_kit::Styled::flex_col)
-                            .gap_4()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(240.))
-                                    .font_family("JetBrains Mono")
-                                    .child(Input::new(editor)),
-                            )
-                            .child(side),
-                    )
+                    .map(|d| match cards {
+                        Some(cards) => d.child(div().max_w(px(960.)).child(cards)).child(side),
+                        None => d.child(
+                            div()
+                                .flex()
+                                .when(width != Width::Wide, gpui_kit::Styled::flex_col)
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(240.))
+                                        .font_family("JetBrains Mono")
+                                        .child(Input::new(editor)),
+                                )
+                                .child(side),
+                        ),
+                    })
                     .into_any_element()
             }
             _ => Caption::new("Pick an item on the left, or create a new one.").into_any_element(),
