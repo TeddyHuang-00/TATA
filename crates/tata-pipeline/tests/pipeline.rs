@@ -309,3 +309,48 @@ fn stage_futures_are_send() {
         .run_stages(&Stage::ALL, &f.assignment, &cancel, &f.sink);
     assert_send(&run);
 }
+
+#[tokio::test]
+async fn adopted_grades_stay_current_without_calling_the_model() {
+    let f = fixture().await;
+    f.run(&[Stage::Convert]).await;
+    let grade = |q1: &str| -> tata_core::score::GradeResponse {
+        serde_json::from_value(serde_json::json!({
+            "q1": {"rating": q1, "feedback": "From v1."},
+            "style": {"rating": "correct"}
+        }))
+        .unwrap()
+    };
+    let adopted = f
+        .pipeline
+        .adopt_grades(
+            &f.assignment,
+            [
+                (10, grade("correct")),
+                (11, grade("sideways")), // not a binary level
+                (99, grade("correct")),  // no submission
+            ],
+        )
+        .unwrap();
+    assert_eq!(adopted.adopted, 1);
+    let rejected: Vec<u64> = adopted.rejected.iter().map(|(id, _)| *id).collect();
+    assert_eq!(rejected, [11, 99]);
+
+    let results = f.run(&[Stage::Grade, Stage::Score]).await;
+    assert_eq!((results[0].1.cached, results[0].1.done), (1, 1));
+    assert_eq!(
+        *f.calls.lock().unwrap(),
+        2,
+        "only 11 and 12 reach the model"
+    );
+    let report = std::fs::read_to_string(f.assignment.dir.join("scored/10.md")).unwrap();
+    assert!(report.contains("From v1."), "{report}");
+    assert!(report.ends_with("### Total Score: 10.0/10.0"), "{report}");
+
+    // A student graded here is never replaced by an adopted grade.
+    let again = f
+        .pipeline
+        .adopt_grades(&f.assignment, [(11, grade("correct"))])
+        .unwrap();
+    assert_eq!(again.adopted, 0);
+}
