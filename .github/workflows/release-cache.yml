@@ -1,0 +1,63 @@
+# Keeps the release builds' dependency cache warm.
+#
+# Releases run on tags, and a run can only restore caches saved by its own ref
+# or by main; a cache saved by one release's tag is invisible to the next. This
+# workflow runs the same build as the release (dist build, same job id, same
+# cache step and key) on main, so every release starts from main's cache. When
+# Cargo.lock changes, rust-cache still restores the newest cache with a partial
+# key, so only what changed is rebuilt.
+name: Release cache
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.lock, dist-workspace.toml]
+  schedule:
+    # Weekly, to follow new stable Rust releases.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: release-cache
+  cancel-in-progress: true
+
+jobs:
+  # Same job id as in release.yml: rust-cache includes it in the cache key.
+  build-local-artifacts:
+    name: warm (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+          - { target: x86_64-pc-windows-msvc, runner: windows-2022 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: enable windows longpaths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Use the latest stable Rust
+        run: rustup update stable && rustup default stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install dist (unix)
+        if: runner.os != 'Windows'
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh
+      - name: Install dist (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: irm https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.ps1 | iex
+      - name: Install dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install libdbus-1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - name: Build as the release does
+        run: dist build --artifacts=local --target=${{ matrix.target }}

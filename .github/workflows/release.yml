@@ -129,6 +129,10 @@ jobs:
           fi
       - name: "Use the latest stable Rust"
         run: "rustup update stable && rustup default stable"
+      - uses: swatinem/rust-cache@v2
+        with:
+          key: ${{ join(matrix.targets, '-') }}
+          cache-provider: ${{ matrix.cache_provider }}
       - name: Install dist
         run: ${{ matrix.install_dist.run }}
       # Get the dist-manifest
