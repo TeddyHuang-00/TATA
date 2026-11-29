@@ -614,6 +614,7 @@ impl ModelsView {
                         )
                         .child(
                             Button::new("model-cancel", "Cancel")
+                                .icon(IconName::X)
                                 .variant(ButtonVariant::Ghost)
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.editor = None;
@@ -733,6 +734,7 @@ impl Render for ModelsView {
                                         SharedString::from(format!("default-{name}")),
                                         "Make default",
                                     )
+                                    .icon(IconName::Star)
                                     .variant(ButtonVariant::Ghost)
                                     .size(ControlSize::Sm)
                                     .on_click(cx.listener(

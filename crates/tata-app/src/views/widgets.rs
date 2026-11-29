@@ -52,3 +52,89 @@ pub fn label(
         .child(Icon::new(icon).size(IconSize::Sm))
         .child(text.into())
 }
+
+/// A long message (an error with a list of problems) as a title, bullets,
+/// and a closing hint: "head: a; b; c. Hint" reads far better split up.
+pub fn message_block(text: &str, icon: IconName, color: gpui_kit::Hsla, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (head, items, hint) = split_message(text);
+    let mut block = div().flex().flex_col().gap_2().child(
+        div()
+            .flex()
+            .items_start()
+            .gap_2()
+            .child(Icon::new(icon).size(IconSize::Sm).color(color))
+            .child(div().flex_1().min_w_0().child(capitalized(head))),
+    );
+    if !items.is_empty() {
+        let mut list = div().flex().flex_col().gap_1().pl_6();
+        for item in items {
+            list = list.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(Icon::new(IconName::Dot).size(IconSize::Sm))
+                    .child(div().flex_1().min_w_0().child(capitalized(item))),
+            );
+        }
+        block = block.child(list);
+    }
+    if let Some(hint) = hint {
+        block = block.child(
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .text_color(theme.colors.fg_muted)
+                .child(Icon::new(IconName::Lightbulb).size(IconSize::Sm))
+                .child(div().flex_1().min_w_0().child(capitalized(hint))),
+        );
+    }
+    block
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.trim().chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// "head: a; b; c. Hint" → (head, [a, b, c], Some(hint)). Text without a
+/// `; ` list stays whole.
+fn split_message(text: &str) -> (&str, Vec<&str>, Option<&str>) {
+    let Some((head, rest)) = text.split_once(": ").filter(|(_, r)| r.contains("; ")) else {
+        return (text, Vec::new(), None);
+    };
+    let (items, hint) = match rest.rsplit_once(". ") {
+        Some((items, hint)) => (items, Some(hint.trim_end_matches('.'))),
+        None => (rest, None),
+    };
+    (head, items.split("; ").collect(), hint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_message;
+
+    #[test]
+    fn messages_split_into_head_items_and_hint() {
+        let text = "the rubric on Canvas does not match: no criterion named 'A'; 'B' is 4 pts \
+                    on Canvas but 2 pts here. Align the rubric on Canvas";
+        let (head, items, hint) = split_message(text);
+        assert_eq!(head, "the rubric on Canvas does not match");
+        assert_eq!(
+            items,
+            [
+                "no criterion named 'A'",
+                "'B' is 4 pts on Canvas but 2 pts here"
+            ]
+        );
+        assert_eq!(hint, Some("Align the rubric on Canvas"));
+        assert_eq!(
+            split_message("timeout: try again"),
+            ("timeout: try again", vec![], None)
+        );
+    }
+}

@@ -4,17 +4,20 @@
 use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
-    primitives::IconName,
-    theme::{ActiveTheme, Radius, TextSize},
+    primitives::{Icon, IconName},
+    theme::{ActiveTheme, IconSize, Radius, TextSize},
     typography::Caption,
 };
 use gpui_kit::{
     App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Window, div,
-    prelude::FluentBuilder,
+    prelude::FluentBuilder, px,
 };
 use tata_service::{AssignmentKey, PublishReport};
 
-use crate::state::{AppState, run_io};
+use crate::{
+    state::{AppState, run_io},
+    views::widgets::{label, message_block, tag},
+};
 
 enum Phase {
     Idle,
@@ -131,9 +134,14 @@ impl Render for PublishView {
                         .rounded(theme.radius(Radius::Lg))
                         .bg(theme.colors.danger_subtle)
                         .text_size(theme.text_size(TextSize::Sm))
-                        .child(e.clone()),
+                        .child(message_block(
+                            e,
+                            IconName::OctagonAlert,
+                            theme.colors.danger,
+                            cx,
+                        )),
                 )
-                .child(Caption::new("Nothing was sent to Canvas."))
+                .child(label(IconName::Shield, "Nothing was sent to Canvas.", cx))
                 .into_any_element(),
             Phase::Planned(report) | Phase::Armed(report) | Phase::Sent(report) => {
                 let armed = matches!(self.phase, Phase::Armed(_));
@@ -148,6 +156,32 @@ impl Render for PublishView {
             .child(div().flex().child(refresh))
             .child(body)
     }
+}
+
+/// A number or word with an icon and a caption.
+fn fact(icon: IconName, caption: &'static str, value: String, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            Icon::new(icon)
+                .size(IconSize::Md)
+                .color(theme.colors.fg_subtle),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(theme.text_size(TextSize::Sm))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(value),
+                )
+                .child(Caption::new(caption)),
+        )
 }
 
 fn report_view(
@@ -192,43 +226,92 @@ fn report_view(
                     cx.notify();
                 }))
         };
-        column = column.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(send_button)
-                .child(Caption::new(format!(
-                    "Dry run — nothing has been sent. {} of {} grade(s) differ from Canvas.",
-                    changing.len(),
-                    report.grades.len()
-                ))),
-        );
+        let cancel = armed.then(|| {
+            Button::new("publish-cancel", "Cancel")
+                .icon(IconName::X)
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Phase::Armed(r) = std::mem::replace(&mut view.phase, Phase::Idle) {
+                        view.phase = Phase::Planned(r);
+                    }
+                    cx.notify();
+                }))
+        });
+        column = column
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(send_button)
+                    .children(cancel),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_6()
+                    .child(fact(
+                        IconName::Shield,
+                        "Dry run",
+                        "nothing sent yet".into(),
+                        cx,
+                    ))
+                    .child(fact(
+                        IconName::ArrowDownUp,
+                        "Differ from Canvas",
+                        format!("{} of {}", changing.len(), report.grades.len()),
+                        cx,
+                    ))
+                    .child(fact(
+                        IconName::Ban,
+                        "Marked missing",
+                        report.mark_missing.len().to_string(),
+                        cx,
+                    )),
+            );
     }
 
-    let mut rubric = div().flex().flex_col().gap_1().child(
-        div()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(theme.text_size(TextSize::Sm))
-            .child(match report.existing_rubric {
+    let mut rubric = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border)
+        .child(label(
+            IconName::ListChecks,
+            match report.existing_rubric {
                 Some(id) => format!(
-                    "Rubric on Canvas: reuse #{id} ({} pts)",
+                    "Rubric on Canvas: reuse #{id} · {} pts",
                     report.points_possible
                 ),
                 None => format!(
-                    "Rubric on Canvas: will be created ({} pts)",
+                    "Rubric on Canvas: created on send · {} pts",
                     report.points_possible
                 ),
-            }),
-    );
+            },
+            cx,
+        ));
     for c in &report.criteria {
-        let levels: Vec<String> = c.ratings.iter().map(|(l, p)| format!("{l} {p}")).collect();
-        rubric = rubric.child(Caption::new(format!(
-            "{} — {} pts: {}",
-            c.name,
-            c.points,
-            levels.join(" · ")
-        )));
+        let mut levels = div().flex().flex_wrap().gap_1();
+        for (level, points) in &c.ratings {
+            levels = levels.child(Badge::new(format!("{level} {points}")).tone(Tone::Neutral));
+        }
+        rubric = rubric.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_3()
+                .gap_y_1()
+                .text_size(theme.text_size(TextSize::Sm))
+                .child(div().flex_1().min_w(px(200.)).child(c.name.clone()))
+                .child(Caption::new(format!("{} pts", c.points)))
+                .child(levels),
+        );
     }
     column = column.child(rubric);
 
@@ -242,44 +325,76 @@ fn report_view(
         changes = changes.child(
             div()
                 .flex()
+                .items_center()
                 .gap_4()
                 .px_4()
-                .py_1()
+                .py_1p5()
                 .border_b_1()
                 .border_color(theme.colors.border)
                 .text_size(theme.text_size(TextSize::Sm))
-                .child(div().flex_1().child(g.name.clone()))
-                .child(format!(
-                    "{} → {}",
-                    g.current.map_or_else(|| "—".to_owned(), |c| c.to_string()),
-                    g.score
-                )),
+                .child(
+                    Icon::new(IconName::User)
+                        .size(IconSize::Sm)
+                        .color(theme.colors.fg_subtle),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(g.name.clone()))
+                .child(
+                    div()
+                        .text_color(theme.colors.fg_muted)
+                        .child(g.current.map_or_else(|| "—".to_owned(), |c| c.to_string())),
+                )
+                .child(Icon::new(IconName::ArrowRight).size(IconSize::Sm))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(g.score.to_string()),
+                ),
         );
     }
+    let names = |icon, title: String, items: Vec<String>, tone| {
+        let mut chips = div().flex().flex_wrap().gap_1();
+        for item in items {
+            chips = chips.child(tag(icon, item, tone, cx));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(label(icon, title, cx))
+            .child(chips)
+    };
     column = column
-        .when(!changing.is_empty(), |c| c.child(changes))
+        .when(!changing.is_empty(), |c| {
+            c.child(label(IconName::ArrowDownUp, "Grades that change", cx))
+                .child(changes)
+        })
         .when(!report.mark_missing.is_empty(), |c| {
-            c.child(Caption::new(format!(
-                "Will mark missing: {}",
-                report.mark_missing.join(", ")
-            )))
+            c.child(names(
+                IconName::Ban,
+                format!("Marked missing ({})", report.mark_missing.len()),
+                report.mark_missing.clone(),
+                Tone::Neutral,
+            ))
         })
         .when(!report.skipped.is_empty(), |c| {
-            c.child(Caption::new(format!(
-                "Skipped: {}",
+            c.child(names(
+                IconName::SkipForward,
+                format!("Skipped ({})", report.skipped.len()),
                 report
                     .skipped
                     .iter()
-                    .map(|(who, why)| format!("{who} ({why})"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )))
+                    .map(|(who, why)| format!("{who}: {why}"))
+                    .collect(),
+                Tone::Warning,
+            ))
         })
         .when(!report.late_deductions.is_empty(), |c| {
-            c.child(Caption::new(format!(
-                "Existing late deductions kept: {}",
-                report.late_deductions.join(", ")
-            )))
+            c.child(names(
+                IconName::Clock,
+                "Late deductions on Canvas, kept".to_owned(),
+                report.late_deductions.clone(),
+                Tone::Neutral,
+            ))
         });
     column.into_any_element()
 }
