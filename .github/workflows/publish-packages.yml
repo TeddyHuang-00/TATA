@@ -91,8 +91,10 @@ jobs:
             triple=${target%%:*}-unknown-linux-gnu arch=${target##*:}
             for pkg in tata:tata-cli tata-gui:tata-app; do
               name=${pkg%%:*} dir=dl/${pkg##*:}-$triple
+              # nfpm expands variables in version and arch, not in file paths.
+              rm -rf stage && mkdir stage && cp "$dir"/tata* stage/
               for fmt in deb rpm; do
-                ARCH=$arch VERSION=$VERSION BIN_DIR=$dir ./nfpm package -f "packaging/nfpm-$name.yaml" -p "$fmt" -t out/
+                ARCH=$arch VERSION=$VERSION ./nfpm package -f "packaging/nfpm-$name.yaml" -p "$fmt" -t out/
               done
             done
           done
