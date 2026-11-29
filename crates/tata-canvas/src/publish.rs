@@ -668,6 +668,9 @@ mod tests {
             .mount(&server)
             .await;
         let err = execute(&client, &planned).await.unwrap_err().to_string();
-        assert!(err.contains("does not match") && err.contains("4 pts on Canvas"), "{err}");
+        assert!(
+            err.contains("does not match") && err.contains("4 pts on Canvas"),
+            "{err}"
+        );
     }
 }

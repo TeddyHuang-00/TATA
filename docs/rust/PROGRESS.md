@@ -144,6 +144,25 @@ Usage guide: [AGENTS.md](AGENTS.md).
 ### Deferred
 - Optional embedding blend (`fastembed`, off by default in Python too). Fingerprints + class-wide boilerplate cover the real data well; revisit if paraphrased copying shows up.
 
+## Phase 7 — in progress
+
+### Publishing to Canvas — done
+- `tata-canvas::publish`: `plan` (reads only) / `execute` (writes, then re-reads to verify). Rubric rescaled to `points_possible` on the half-point grid; generic rating labels (Correct/Partial/Incorrect for lab-prompt assignments, else Perfect/Flawed/Invalid); criterion descriptions never sent; effective grades (TA edits + their feedback) posted with per-criterion comments; non-submitters marked `missing` (excused untouched); existing late deductions reported; an attached Canvas rubric is checked during the dry run and every name/point mismatch listed.
+- Service `publish_grades(key, confirm)`, CLI `tata publish [--yes]`, MCP `publish_grades {confirm}` (destructive/open-world), app Publish tab (dry run on open, two-step send).
+- **Tested against wiremock only; the real course received dry runs (GETs) only** — per the user's instruction not to publish during development.
+- Real dry run of 3051819 found its Canvas rubric (4/2/2/2 points, differently spelled names) does not match the local rubric (equal weights): publishing is refused with the full list of differences.
+
+### Intentional behavior changes
+- Grades include TA overrides and their feedback (Python published raw model ratings).
+- POSTs are never retried (no duplicate rubric on a timeout).
+- An attached rubric is validated during the dry run, not only at send time.
+
+### Remaining in phase 7
+- Exam mode (`exam.py`: quiz-analysis CSV → per-question grading → SpeedGrader CSV).
+- Analysis report (`analysis.py`: per-criterion rating distributions).
+- Rubric generation with rstructor (`rubric_gen.py`).
+- Rubric / prompt / provider editors in the app.
+
 ## Open risks / notes
 
 - Local 27B grading is model-bound (~7 min/submission with thinking). Consider defaulting `max_parallel` to Ollama's `OLLAMA_NUM_PARALLEL`, or suggesting a smaller/faster model in setup.
