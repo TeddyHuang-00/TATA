@@ -71,7 +71,7 @@ presets:
 changelog:
     git cliff {{ CLIFF_OPTS }} --unreleased
 
-[doc("Bump the version from the commits, update CHANGELOG.md, tag, and push (starts the release build)")]
+[doc("Bump the version, update CHANGELOG.md, commit, and push main (starts CI and the release cache)")]
 [group("release")]
 release VERSION="": test
     #!/usr/bin/env bash
@@ -85,7 +85,15 @@ release VERSION="": test
     cargo update --workspace --quiet
     git cliff {{ CLIFF_OPTS }} --tag "v$version" -o CHANGELOG.md
     jj commit -m "chore(release): v$version"
-    jj tag set "v$version" -r @-
     jj bookmark set main -r @-
     jj git push --bookmark main
+    echo "Pushed main. Wait for CI and Release cache, then run: just tag"
+
+[doc("Tag the version on main and push the tag (starts the release and packaging workflows)")]
+[group("release")]
+tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+    jj tag set "v$version" -r main
     git push origin "refs/tags/v$version"

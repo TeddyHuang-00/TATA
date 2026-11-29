@@ -100,7 +100,8 @@ otherwise); `target/` grows large, so `cargo clean` now and then.
 
 ```sh
 just changelog      # preview the notes since the last version
-just release        # tests, bump version from commits, CHANGELOG, tag, push
+just release        # tests, bump version from commits, CHANGELOG, commit, push main
+just tag            # after CI and Release cache are green: tag main and push the tag
 ```
 
 Pushing a `v*` tag runs `release.yml` (cargo-dist): `tata` and `tata-gui` for macOS, Linux, and
