@@ -223,6 +223,24 @@ async fn agent_workflow_configure_run_inspect_override() {
         with_feedback.criteria[1].feedback.as_deref(),
         Some("Clear names.")
     );
+    // Picking the model's own rating again restores it and keeps the feedback.
+    let restored = service
+        .set_override(
+            KEY,
+            10,
+            &OverrideRequest {
+                criterion: "style".into(),
+                rating: Some("partial".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(restored.total, 8.0);
+    assert!(restored.criteria[1].edit.is_some());
+    assert_eq!(
+        restored.criteria[1].feedback.as_deref(),
+        Some("Clear names.")
+    );
     let cleared = service
         .set_override(
             KEY,

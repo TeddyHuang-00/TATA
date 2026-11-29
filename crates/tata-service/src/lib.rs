@@ -506,6 +506,17 @@ impl Service {
                     .or_else(|| existing.and_then(|o| o.feedback)),
             )
         };
+        // What matches the model's verdict is no edit: restoring one half
+        // keeps the other.
+        let rating = rating.filter(|r| !r.eq_ignore_ascii_case(&criterion.model_rating));
+        let feedback = feedback.filter(|f| {
+            f.trim()
+                != criterion
+                    .model_feedback
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+        });
         self.pipeline.store.set_override(
             key.assignment_id,
             student_id,
