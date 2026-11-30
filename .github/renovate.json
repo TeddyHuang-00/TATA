@@ -28,9 +28,9 @@
       "groupName": "GitHub actions"
     },
     {
-      "description": "Ely is pinned by git revision on purpose",
+      "description": "Both Ely crates share one rev pin",
       "matchDatasources": ["git-refs"],
-      "matchPackageNames": ["ely-**"],
+      "matchPackageNames": ["https://github.com/ELY-Open-Source/Ely-GPUI-Components"],
       "groupName": "Ely GPUI components",
       "schedule": ["before 3am on monday"]
     }

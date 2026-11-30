@@ -1,9 +1,10 @@
 name: CI
 
 on:
+  # PR heads are already covered by pull_request; a push filter of "**" ran
+  # every job twice for each PR head. Tags belong to the Release workflow.
   push:
-    branches: ["**"]
-    tags-ignore: ["**"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
