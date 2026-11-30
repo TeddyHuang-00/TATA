@@ -1,14 +1,20 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", ":semanticCommitTypeAll(chore)", ":automergeAll"],
-  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on monday"] },
-  "ignorePaths": [".github/workflows/release.yml"],
+  "extends": [
+    "config:recommended",
+    ":semanticCommitTypeAll(chore)",
+    ":automergeAll"
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"]
+  },
   "packageRules": [
     {
       "description": "One PR for compatible Rust updates",
       "matchManagers": ["cargo"],
       "matchUpdateTypes": ["minor", "patch"],
-      "groupName": "rust dependencies"
+      "groupName": "Rust dependencies"
     },
     {
       "description": "Bump the manifest range; automerge still waits for CI",
@@ -18,12 +24,14 @@
     {
       "description": "One PR for GitHub Actions",
       "matchManagers": ["github-actions"],
-      "groupName": "github actions"
+      "groupName": "GitHub actions"
     },
     {
       "description": "Ely is pinned by git revision on purpose",
-      "matchPackageNames": ["ely-core", "ely-documents"],
-      "enabled": false
+      "matchDatasources": ["git-refs"],
+      "matchPackageNames": ["ely-**"],
+      "groupName": "Ely GPUI components",
+      "schedule": ["before 3am on monday"]
     }
   ]
 }
