@@ -2039,9 +2039,9 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "ely-charts"
 version = "0.2.0"
-source = "git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=0f9d1c7e3430573ab4ded61881aec956bf65dde6#0f9d1c7e3430573ab4ded61881aec956bf65dde6"
+source = "git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=b1c64203be48be77df70c26ee89efeb66fbca043#b1c64203be48be77df70c26ee89efeb66fbca043"
 dependencies = [
- "ely-core",
+ "ely-core 0.3.0 (git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=b1c64203be48be77df70c26ee89efeb66fbca043)",
  "gpui-pre",
  "jiff 0.2.46",
  "log",
@@ -2079,12 +2079,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "ely-core"
+version = "0.3.0"
+source = "git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=b1c64203be48be77df70c26ee89efeb66fbca043#b1c64203be48be77df70c26ee89efeb66fbca043"
+dependencies = [
+ "anyhow",
+ "barcoders",
+ "block2 0.6.2",
+ "emojis",
+ "futures",
+ "gpui-pre",
+ "image",
+ "iso_currency",
+ "isocountry",
+ "jiff 0.2.46",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "qrcode",
+ "raw-window-handle",
+ "regex",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "unicode-segmentation",
+ "web-time",
+]
+
+[[package]]
 name = "ely-documents"
 version = "0.2.0"
-source = "git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=0f9d1c7e3430573ab4ded61881aec956bf65dde6#0f9d1c7e3430573ab4ded61881aec956bf65dde6"
+source = "git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=b1c64203be48be77df70c26ee89efeb66fbca043#b1c64203be48be77df70c26ee89efeb66fbca043"
 dependencies = [
  "base64 0.22.1",
- "ely-core",
+ "ely-core 0.3.0 (git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=b1c64203be48be77df70c26ee89efeb66fbca043)",
  "ely-editor",
  "emojis",
  "entities",
@@ -2111,10 +2140,10 @@ dependencies = [
 [[package]]
 name = "ely-editor"
 version = "0.2.0"
-source = "git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=0f9d1c7e3430573ab4ded61881aec956bf65dde6#0f9d1c7e3430573ab4ded61881aec956bf65dde6"
+source = "git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=b1c64203be48be77df70c26ee89efeb66fbca043#b1c64203be48be77df70c26ee89efeb66fbca043"
 dependencies = [
  "ely-charts",
- "ely-core",
+ "ely-core 0.3.0 (git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=b1c64203be48be77df70c26ee89efeb66fbca043)",
  "gpui-pre",
  "log",
  "regex",
@@ -9078,7 +9107,7 @@ version = "2.3.1"
 dependencies = [
  "anyhow",
  "directories",
- "ely-core",
+ "ely-core 0.3.0 (git+https://github.com/ELY-Open-Source/Ely-GPUI-Components?rev=0f9d1c7e3430573ab4ded61881aec956bf65dde6)",
  "ely-documents",
  "futures",
  "gpui-kit",
