@@ -2,123 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.4.0] - 2026-11-30
+
+### 🚀 Features
+
+- *(cli)* Grade scope, analysis artifacts, settings warnings, grade export
+
+### 🐛 Bug Fixes
+
+- *(convert,publish)* Refuse ungradable submissions, render docx pages, verify and resume publishing
+
+### ⚙️ Miscellaneous Tasks
+
+- *(renovate)* Add release.yml to maintenance; group ely components to the same pin
+- *(renovate)* Ignore release.yml which is operated by dist
+- Reduce duplicative runs; properly group ely gpui components updates
+
 ## [2.3.1] - 2026-11-29
-
-### 📚 Documentation
-
-- Quote the fixed subject in the changelog
-
-### ⚙️ Miscellaneous Tasks
-
-- Check the changelog before releasing
-- Set up renovate for dependency maintenance
-- One renovate config, in .github
-- Let CI own the cache budget
-
-## [2.3.0] - 2026-11-29
-
-### 🚀 Features
-
-- *(app)* Sidebar header and footer stay fixed; only the course list scrolls
-- *(app)* Drag the sidebar's and the grading panel's edges to resize them
-- *(llm)* Split a model's reasoning into differences, rating, and feedback
-- *(app)* Grades by component, with editable feedback
-- *(convert)* Map figure markers back to their saved images
-- *(app)* Figures appear in place in the submission view
-- *(service)* Starter templates for similarity; tata similarity --template, MCP set_similarity_template
-- *(app)* Starter template on the Similarity tab; toasts for failed actions and finished runs
-- *(service)* Check similarity on a whole course; tata integrity --check, MCP check_course_similarity
-- *(app)* Course page checks every assignment at once; readable overlap rows
-- *(app)* Icons and structured text instead of long plain lines
-- *(app)* ←/→ and [/] step through students while reviewing
-- *(service)* Rename and delete library rubrics and prompts
-- *(app)* Draft with AI next to the rubric picker
-- *(app)* Rename and delete library items; library list sorts naturally
-- *(app)* Course page in tabs; similarity checks run in the background with progress
-- *(app,llm)* Itemized reasoning; color where it carries meaning
-
-### 🐛 Bug Fixes
-
-- *(service)* Restoring the model's rating keeps an edited feedback (and vice versa)
-- *(app)* Assignments sort naturally in the sidebar (2.08 before 10.07)
-
-### 📚 Documentation
-
-- Review, similarity templates, course-wide checks, resizing
-- A guide for the app, a reference for the CLI and MCP, and a development guide
-
-### ⚙️ Miscellaneous Tasks
-
-- Pin typos to a release tag
-
-## [2.2.0] - 2026-11-29
-
-### 🚀 Features
-
-- *(cli)* Read secrets from the system keyring; tata secret
-- *(app)* Settings page with display settings, defaults, and About
-- *(app)* Fold courses in the sidebar, like a file tree
-- *(llm)* Provider presets from models.dev; list and test models
-- *(service)* Model presets, available models, tests; tata model
-- *(app)* Manage models in Settings: presets, live models, test
-- *(app)* No configuration text editing in the Library
-- *(service)* Rename courses and assignments; tata rename, MCP rename
-- *(app)* Rename dialog and keyboard shortcuts with a ? overlay
-
-### 🐛 Bug Fixes
-
-- *(packaging)* Current Homebrew cask DSL; AUR on release runs; safe re-runs
-- *(aur)* No debug package for prebuilt binaries
-- *(homebrew)* The cask needs only macOS, not a minimum version
-- *(packaging)* Unstage skipped tap files; REST-only tap automerge
-
-### 📚 Documentation
-
-- *(rust)* Log the first release through every channel
-- Settings, model presets, renaming, and shortcuts
-
-## [2.1.1] - 2026-11-29
-
-### 🐛 Bug Fixes
-
-- *(ci)* Stage binaries for nfpm, which does not expand paths
-
-### 💼 Other
-
-- Publish a macOS app, .deb/.rpm, the AUR, and the Homebrew tap
-- Meta packages that install both the app and the CLI
-
-### 📚 Documentation
-
-- Install with Homebrew, the AUR, .deb/.rpm; open the unsigned macOS app
-- *(rust)* Log distribution channels and release caching
-
-### ⚙️ Miscellaneous Tasks
-
-- Cache release builds, warmed from main
-- Leave cache room for release builds
-
-## [2.1.0] - 2026-11-29
-
-### 🚀 Features
-
-- *(app)* Dark theme, following the system by default
-- *(app)* Dropdowns for rubric and model choices
-- *(app)* Edit rubrics as one card per criterion
-- *(app)* Logo redrawn after TATA from Arknights: Endfield
-- *(app)* Minimal logo: diamond body, yellow rear, cyan eyes
-- *(app)* Logo legs as outward-tilting triangles; larger mark
-- *(migrate)* Demo workspace example with made-up students
-
-### 💼 Other
-
-- Release and test on ARM Linux and ARM Windows
-
-### 📚 Documentation
-
-- README with banner, screenshots, and a social preview image
-
-## [2.0.0] - 2026-11-29
 
 ### 🚀 Features
 
@@ -228,6 +128,39 @@ All notable changes to this project will be documented in this file.
 - *(update)* In-app updates from GitHub releases
 - *(app)* Responsive layout for narrow and wide windows
 - *(app)* TATA logo in the app and README
+- *(app)* Dark theme, following the system by default
+- *(app)* Dropdowns for rubric and model choices
+- *(app)* Edit rubrics as one card per criterion
+- *(app)* Logo redrawn after TATA from Arknights: Endfield
+- *(app)* Minimal logo: diamond body, yellow rear, cyan eyes
+- *(app)* Logo legs as outward-tilting triangles; larger mark
+- *(migrate)* Demo workspace example with made-up students
+- *(cli)* Read secrets from the system keyring; tata secret
+- *(app)* Settings page with display settings, defaults, and About
+- *(app)* Fold courses in the sidebar, like a file tree
+- *(llm)* Provider presets from models.dev; list and test models
+- *(service)* Model presets, available models, tests; tata model
+- *(app)* Manage models in Settings: presets, live models, test
+- *(app)* No configuration text editing in the Library
+- *(service)* Rename courses and assignments; tata rename, MCP rename
+- *(app)* Rename dialog and keyboard shortcuts with a ? overlay
+- *(app)* Sidebar header and footer stay fixed; only the course list scrolls
+- *(app)* Drag the sidebar's and the grading panel's edges to resize them
+- *(llm)* Split a model's reasoning into differences, rating, and feedback
+- *(app)* Grades by component, with editable feedback
+- *(convert)* Map figure markers back to their saved images
+- *(app)* Figures appear in place in the submission view
+- *(service)* Starter templates for similarity; tata similarity --template, MCP set_similarity_template
+- *(app)* Starter template on the Similarity tab; toasts for failed actions and finished runs
+- *(service)* Check similarity on a whole course; tata integrity --check, MCP check_course_similarity
+- *(app)* Course page checks every assignment at once; readable overlap rows
+- *(app)* Icons and structured text instead of long plain lines
+- *(app)* ←/→ and [/] step through students while reviewing
+- *(service)* Rename and delete library rubrics and prompts
+- *(app)* Draft with AI next to the rubric picker
+- *(app)* Rename and delete library items; library list sorts naturally
+- *(app)* Course page in tabs; similarity checks run in the background with progress
+- *(app,llm)* Itemized reasoning; color where it carries meaning
 
 ### 🐛 Bug Fixes
 
@@ -280,12 +213,22 @@ All notable changes to this project will be documented in this file.
 - *(llm)* Bound rubric drafting to grading's time budget
 - *(core)* Starter files only for new workspaces
 - *(deny)* Use cargo-deny's unused-allowed-license key
+- *(ci)* Stage binaries for nfpm, which does not expand paths
+- *(packaging)* Current Homebrew cask DSL; AUR on release runs; safe re-runs
+- *(aur)* No debug package for prebuilt binaries
+- *(homebrew)* The cask needs only macOS, not a minimum version
+- *(packaging)* Unstage skipped tap files; REST-only tap automerge
+- *(service)* Restoring the model's rating keeps an edited feedback (and vice versa)
+- *(app)* Assignments sort naturally in the sidebar (2.08 before 10.07)
 
 ### 💼 Other
 
 - Release tata (CLI + MCP) and tata-gui with cargo-dist
 - Inherit every dependency from the workspace; sort manifests
 - Just recipes and git-cliff release notes, as in the other projects
+- Release and test on ARM Linux and ARM Windows
+- Publish a macOS app, .deb/.rpm, the AUR, and the Homebrew tap
+- Meta packages that install both the app and the CLI
 
 ### 🚜 Refactor
 
@@ -363,6 +306,14 @@ All notable changes to this project will be documented in this file.
 - *(rust)* Log phase 8: packaging, migration, Python removal
 - The Python version lives at the prototype tag
 - *(rust)* Log release readiness work
+- README with banner, screenshots, and a social preview image
+- Install with Homebrew, the AUR, .deb/.rpm; open the unsigned macOS app
+- *(rust)* Log distribution channels and release caching
+- *(rust)* Log the first release through every channel
+- Settings, model presets, renaming, and shortcuts
+- Review, similarity templates, course-wide checks, resizing
+- A guide for the app, a reference for the CLI and MCP, and a development guide
+- Quote the fixed subject in the changelog
 
 ### ⚡ Performance
 
@@ -406,6 +357,13 @@ All notable changes to this project will be documented in this file.
 - [**breaking**] Remove the Python version; v1 users migrate with tata migrate
 - Latest stable Rust everywhere; checks like the other projects; Renovate
 - Replace real course, assignment, and student ids with examples
+- Cache release builds, warmed from main
+- Leave cache room for release builds
+- Pin typos to a release tag
+- Check the changelog before releasing
+- Set up renovate for dependency maintenance
+- One renovate config, in .github
+- Let CI own the cache budget
 
 ### ◀️ Revert
 
