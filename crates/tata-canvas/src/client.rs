@@ -8,7 +8,10 @@ use serde::de::DeserializeOwned;
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
-use crate::models::{Assignment, Course, Profile, Rubric, Submission};
+use crate::{
+    models::{Assignment, Course, Profile, Rubric, Submission},
+    params::SubmissionParams,
+};
 
 const PER_PAGE: &str = "100";
 const MAX_RETRIES: u32 = 5;
@@ -313,7 +316,7 @@ impl CanvasClient {
     }
 
     /// Updates one student's submission (grade, rubric assessment, or status).
-    pub async fn update_submission(
+    pub async fn update_submission_json(
         &self,
         course_id: u64,
         assignment_id: u64,
@@ -325,6 +328,18 @@ impl CanvasClient {
         self.request(Write::PutJson(body), url.as_str(), &[])
             .await?;
         Ok(())
+    }
+
+    /// Sets one student's late, missing, extended, or excused status.
+    pub async fn update_submission(
+        &self,
+        course_id: u64,
+        assignment_id: u64,
+        user_id: u64,
+        params: &SubmissionParams,
+    ) -> Result<(), CanvasError> {
+        self.update_submission_json(course_id, assignment_id, user_id, &params.body())
+            .await
     }
 }
 
@@ -411,9 +426,10 @@ fn next_link(headers: &header::HeaderMap) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
+    use serde_json::json;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{header, method, path, query_param},
+        matchers::{body_json, header, method, path, query_param},
     };
 
     use super::*;
@@ -568,5 +584,46 @@ mod tests {
         );
         assert!(!missing.exists());
         assert!(!missing.with_extension("part~").exists());
+    }
+
+    #[tokio::test]
+    async fn submission_status_sends_only_what_canvas_accepts() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v1/courses/1/assignments/2/submissions/10"))
+            .and(header("authorization", "Bearer tok"))
+            .and(body_json(json!({
+                "submission": {"late_policy_status": "late", "seconds_late_override": 7200}
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"user_id": 10})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let params = SubmissionParams::new().status("late").seconds_late(7200);
+        client(&server)
+            .update_submission(1, 2, 10, &params)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn canvas_rejection_keeps_its_message() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v1/courses/1/assignments/2/submissions/10"))
+            .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+                "errors": [{"message": "Extended submission status requires the feature to be enabled"}]
+            })))
+            .mount(&server)
+            .await;
+        let err = client(&server)
+            .update_submission(1, 2, 10, &SubmissionParams::new().status("extended"))
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Extended submission status requires the feature to be enabled"),
+            "{err}"
+        );
     }
 }

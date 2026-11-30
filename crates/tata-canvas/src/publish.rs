@@ -593,14 +593,14 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             "rubric_assessment": assessment,
         });
         client
-            .update_submission(plan.course_id, plan.assignment_id, grade.student_id, &body)
+            .update_submission_json(plan.course_id, plan.assignment_id, grade.student_id, &body)
             .await?;
         posted.push(grade.student_id);
     }
     for student in &plan.mark_missing {
         let body = json!({"submission": {"late_policy_status": "missing"}});
         client
-            .update_submission(plan.course_id, plan.assignment_id, *student, &body)
+            .update_submission_json(plan.course_id, plan.assignment_id, *student, &body)
             .await?;
     }
 

@@ -148,6 +148,9 @@ pub struct Submission {
     /// `missing`, `late`, `none`, or `extended` as set in `SpeedGrader`.
     #[serde(default)]
     pub late_policy_status: Option<String>,
+    /// Seconds Canvas counts the submission as late.
+    #[serde(default)]
+    pub seconds_late: Option<i64>,
     #[serde(default)]
     pub excused: Option<bool>,
     /// Criterion id → assessed points and comment (with
@@ -210,5 +213,30 @@ mod tests {
         }))
         .unwrap();
         assert!(!student.is_teaching());
+    }
+
+    #[test]
+    fn submissions_decode_with_or_without_status_fields() {
+        let bare: Submission = serde_json::from_value(serde_json::json!({"user_id": 10})).unwrap();
+        assert_eq!(bare.seconds_late, None);
+        assert_eq!(bare.late_policy_status, None);
+
+        let nulls: Submission = serde_json::from_value(serde_json::json!({
+            "user_id": 10, "user": null, "submitted_at": null, "late": false,
+            "missing": true, "excused": null, "late_policy_status": null,
+            "seconds_late": null, "points_deducted": null, "entered_score": null,
+            "score": null, "workflow_state": "unsubmitted"
+        }))
+        .unwrap();
+        assert!(nulls.missing);
+        assert_eq!(nulls.points_deducted, None);
+
+        let late: Submission = serde_json::from_value(serde_json::json!({
+            "user_id": 11, "late": true, "late_policy_status": "late",
+            "seconds_late": 7200, "points_deducted": 4.5, "score": 2.5
+        }))
+        .unwrap();
+        assert_eq!(late.seconds_late, Some(7200));
+        assert_eq!(late.late_policy_status.as_deref(), Some("late"));
     }
 }

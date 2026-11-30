@@ -7,7 +7,9 @@
 
 mod client;
 pub mod models;
+mod params;
 
 pub use client::{CanvasClient, CanvasError};
+pub use params::SubmissionParams;
 pub mod fetch;
 pub mod publish;
