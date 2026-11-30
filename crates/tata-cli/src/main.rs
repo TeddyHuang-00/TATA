@@ -16,7 +16,7 @@ mod mcp;
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Mutex},
 };
@@ -29,7 +29,7 @@ use tata_core::{edit::TomlFile, store::Source, workspace::Workspace};
 use tata_pipeline::{Event, ItemStatus, Sink};
 use tata_service::{
     AssignmentKey, OverrideRequest, PublishOptions, RunOptions, Service, SettingsPatch, StageName,
-    StageState,
+    StageState, SubmissionRow, SubmissionStatusChange,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -139,6 +139,15 @@ enum Command {
     },
     /// Print a student's converted submission.
     Submission { target: AssignmentKey, student: u64 },
+    /// Each student's Canvas status (late, missing, excused) and grade.
+    Submissions { target: AssignmentKey },
+    /// Change when submissions are late, missing, extended, or excused.
+    Late {
+        #[command(subcommand)]
+        action: LateAction,
+    },
+    /// Print the submission status change log.
+    Log { target: AssignmentKey },
     /// Show a student's grade, criterion by criterion.
     Grade {
         target: AssignmentKey,
@@ -277,6 +286,52 @@ enum StageArg {
     Convert,
     Grade,
     Score,
+}
+
+#[derive(Subcommand)]
+enum LateAction {
+    /// Set one student's status; without --yes it only shows the change.
+    Set {
+        target: AssignmentKey,
+        uid: u64,
+        /// none, late, missing, extended, or excused
+        status: StatusArg,
+        /// Days late (only with `late`).
+        #[arg(long)]
+        days: Option<f64>,
+        /// Send the change to Canvas.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Set statuses from a CSV of `uid,status[,days]` (header optional).
+    Apply {
+        target: AssignmentKey,
+        csv: PathBuf,
+        /// Send the changes to Canvas.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+enum StatusArg {
+    None,
+    Late,
+    Missing,
+    Extended,
+    Excused,
+}
+
+impl StatusArg {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Late => "late",
+            Self::Missing => "missing",
+            Self::Extended => "extended",
+            Self::Excused => "excused",
+        }
+    }
 }
 
 impl From<StageArg> for StageName {
@@ -643,6 +698,121 @@ fn warnings_note(state: &StageState) -> Option<String> {
     ))
 }
 
+fn print_submissions(rows: &[SubmissionRow]) {
+    println!(
+        "{:>9}  {:<28} {:<10} {:<8} {:>8} {:>7} {:>7} {:>6}",
+        "student", "name", "submitted", "status", "late sec", "deduct", "content", "final"
+    );
+    for r in rows {
+        println!(
+            "{:>9}  {:<28} {:<10} {:<8} {:>8} {:>7} {:>7} {:>6}",
+            r.student_id,
+            r.name,
+            r.submitted_at
+                .as_deref()
+                .map_or("—", |at| at.get(..10).unwrap_or(at)),
+            r.status,
+            r.seconds_late,
+            format!("{:.1}", r.points_deducted),
+            points(r.content_score),
+            points(r.final_score),
+        );
+    }
+}
+
+fn points(value: Option<f64>) -> String {
+    value.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"))
+}
+
+/// `Ada Lovelace (10): status none → late, late seconds 0 → 86400`
+fn describe(before: &SubmissionRow, status: StatusArg, seconds: Option<u64>) -> String {
+    let mut parts = vec![format!("status {} → {}", before.status, status.as_str())];
+    if let Some(seconds) = seconds {
+        parts.push(format!("late seconds {} → {seconds}", before.seconds_late));
+    }
+    format!(
+        "{} ({}): {}",
+        before.name,
+        before.student_id,
+        parts.join(", ")
+    )
+}
+
+fn print_change(c: &SubmissionStatusChange) {
+    println!(
+        "{} ({}): status {} → {}, late seconds {} → {} (verified)",
+        c.before.name,
+        c.student_id,
+        c.before.status,
+        c.after.status,
+        c.before.seconds_late,
+        c.after.seconds_late
+    );
+}
+
+/// Whole seconds in `days`; [`check_days`] has already rejected the values
+/// that would panic.
+fn days_to_seconds(days: f64) -> u64 {
+    std::time::Duration::from_secs_f64(days * 86_400.0).as_secs()
+}
+
+fn check_days(status: StatusArg, days: Option<f64>) -> Result<()> {
+    match (status, days) {
+        (_, None) => Ok(()),
+        (StatusArg::Late, Some(days)) if days >= 0.0 => Ok(()),
+        (StatusArg::Late, Some(_)) => anyhow::bail!("--days cannot be negative"),
+        (_, Some(_)) => anyhow::bail!("--days only applies to 'late'"),
+    }
+}
+
+fn show(value: &serde_json::Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
+}
+
+/// Reads `uid,status[,days]` rows; a first line that is not a student id is
+/// treated as a header.
+fn read_late_csv(path: &Path) -> Result<Vec<(u64, StatusArg, Option<f64>)>> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut rows = Vec::new();
+    let mut first = true;
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = index + 1;
+        let cols: Vec<&str> = line.split(',').map(str::trim).collect();
+        if first {
+            first = false;
+            if cols.first().is_none_or(|uid| uid.parse::<u64>().is_err()) {
+                continue;
+            }
+        }
+        let uid: u64 = cols
+            .first()
+            .and_then(|uid| uid.parse().ok())
+            .ok_or_else(|| anyhow::anyhow!("line {at}: expected a student id first"))?;
+        let status = cols
+            .get(1)
+            .ok_or_else(|| anyhow::anyhow!("line {at}: a status is missing"))?;
+        let status =
+            StatusArg::from_str(status, true).map_err(|e| anyhow::anyhow!("line {at}: {e}"))?;
+        let days = match cols.get(2).copied().filter(|days| !days.is_empty()) {
+            Some(days) => Some(
+                days.parse::<f64>()
+                    .map_err(|_| anyhow::anyhow!("line {at}: bad days '{days}'"))?,
+            ),
+            None => None,
+        };
+        check_days(status, days).with_context(|| format!("line {at}"))?;
+        rows.push((uid, status, days));
+    }
+    Ok(rows)
+}
+
 fn print_grade(g: &tata_service::GradeView) {
     println!("{} — {:.1} / {:.1}", g.name, g.total, g.max);
     for c in &g.criteria {
@@ -844,6 +1014,113 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         Command::Submission { target, student } => {
             let view = open(&root, Source::Cli)?.submission(target, student)?;
             emit(json, &view, |v| println!("{}", v.markdown))?;
+        }
+        Command::Submissions { target } => {
+            let rows = open(&root, Source::Cli)?.submissions(target).await?;
+            emit(json, &rows, |rows| print_submissions(rows))?;
+        }
+        Command::Late { action } => match action {
+            LateAction::Set {
+                target,
+                uid,
+                status,
+                days,
+                yes,
+            } => {
+                check_days(status, days)?;
+                let seconds = days.map(days_to_seconds);
+                let service = open(&root, Source::Cli)?;
+                let rows = service.submissions(target).await?;
+                let before = rows
+                    .iter()
+                    .find(|row| row.student_id == uid)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("student {uid} is not in this assignment's submissions")
+                    })?;
+                let plan = serde_json::json!({
+                    "dry_run": !yes,
+                    "student_id": uid,
+                    "before": before,
+                    "status": status.as_str(),
+                    "seconds_late_override": seconds,
+                });
+                if !yes {
+                    emit(json, &plan, |_| {
+                        println!("{}", describe(before, status, seconds));
+                        println!("dry run: nothing sent. Re-run with --yes to send.");
+                    })?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                let change = service
+                    .set_submission_status(target, uid, status.as_str(), days)
+                    .await?;
+                emit(json, &change, print_change)?;
+            }
+            LateAction::Apply { target, csv, yes } => {
+                let service = open(&root, Source::Cli)?;
+                let rows = read_late_csv(&csv)?;
+                let current = service.submissions(target).await?;
+                let known = |uid: u64| current.iter().any(|row| row.student_id == uid);
+                if let Some((uid, _, _)) = rows.iter().find(|(uid, _, _)| !known(*uid)) {
+                    anyhow::bail!(
+                        "student {uid} is not in this assignment's submissions; nothing was sent"
+                    );
+                }
+                let mut report = Vec::new();
+                let mut sent = 0;
+                for (uid, status, days) in rows {
+                    let seconds = days.map(days_to_seconds);
+                    let before = current.iter().find(|row| row.student_id == uid).cloned();
+                    let before = before.ok_or_else(|| {
+                        anyhow::anyhow!("student {uid} is not in this assignment's submissions")
+                    })?;
+                    if !yes {
+                        if !json {
+                            println!("{}", describe(&before, status, seconds));
+                        }
+                        report.push(serde_json::json!({
+                            "dry_run": true, "student_id": uid, "before": before,
+                            "status": status.as_str(), "seconds_late_override": seconds,
+                        }));
+                        continue;
+                    }
+                    let change = service
+                        .set_submission_status(target, uid, status.as_str(), days)
+                        .await?;
+                    sent += 1;
+                    if !json {
+                        print_change(&change);
+                    }
+                    report.push(serde_json::json!({"dry_run": false, "change": change}));
+                }
+                emit(json, &report, |report| {
+                    if yes {
+                        println!("{sent} student(s) updated; Canvas re-read and verified.");
+                    } else {
+                        println!("{} row(s); nothing sent.", report.len());
+                        println!("dry run: re-run with --yes to send.");
+                    }
+                })?;
+            }
+        },
+        Command::Log { target } => {
+            let lines = open(&root, Source::Cli)?.submission_changes(target)?;
+            emit(json, &lines, |lines| {
+                if lines.is_empty() {
+                    println!("No submission status changes recorded.");
+                }
+                for l in lines {
+                    println!(
+                        "{:>10}  {:<4} {:>7}  {:<12} {} → {}",
+                        l.at,
+                        l.source,
+                        l.student_id,
+                        l.field,
+                        show(&l.old),
+                        show(&l.new)
+                    );
+                }
+            })?;
         }
         Command::Grade {
             target,
@@ -1287,7 +1564,7 @@ async fn run(
 mod tests {
     use tata_service::StageState;
 
-    use super::warnings_note;
+    use super::{StatusArg, warnings_note};
 
     #[test]
     fn status_surfaces_stage_warnings() {
@@ -1308,5 +1585,41 @@ mod tests {
             warnings_note(&StageState::Done { warnings: many }),
             Some("5 warning(s): w1; w2; w3 (+2 more)".into())
         );
+    }
+
+    #[test]
+    fn a_late_csv_takes_a_header_and_skips_blanks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.csv");
+        std::fs::write(
+            &path,
+            "uid,status,days\n10,late,2\n11,EXCUSED,\n\n# a note\n12,missing\n",
+        )
+        .unwrap();
+        assert_eq!(
+            super::read_late_csv(&path).unwrap(),
+            [
+                (10, StatusArg::Late, Some(2.0)),
+                (11, StatusArg::Excused, None),
+                (12, StatusArg::Missing, None),
+            ]
+        );
+        assert_eq!(
+            super::read_late_csv(&path).unwrap()[0].2,
+            Some(2.0),
+            "days reach the writer as days"
+        );
+    }
+
+    #[test]
+    fn a_late_csv_rejects_unknown_statuses_and_days_outside_late() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.csv");
+        std::fs::write(&path, "10,missing,1\n").unwrap();
+        let err = super::read_late_csv(&path).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("day") && err.contains("line 1"), "{err}");
+        std::fs::write(&path, "10,absent,\n").unwrap();
+        assert!(super::read_late_csv(&path).is_err());
     }
 }
