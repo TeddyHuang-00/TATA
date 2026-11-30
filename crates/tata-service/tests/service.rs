@@ -1170,6 +1170,19 @@ async fn a_status_write_is_verified_and_logged_line_by_line() {
 }
 
 #[tokio::test]
+async fn non_finite_or_overflowing_days_are_errors_not_panics() {
+    let (dir, _canvas) = status_canvas().await;
+    let writer = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    for bad in [f64::INFINITY, f64::NAN, 1e300] {
+        let err = writer
+            .set_submission_status(KEY, 10, "late", Some(bad))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("days must be"), "{bad}: {err}");
+    }
+}
+
+#[tokio::test]
 async fn a_rejected_status_write_logs_nothing() {
     use wiremock::matchers::method;
 

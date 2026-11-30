@@ -493,12 +493,11 @@ impl Service {
     ) -> Result<SubmissionStatusChange> {
         let seconds = match (status, days) {
             ("none" | "late" | "missing" | "extended" | "excused", None) => None,
-            ("late", Some(days)) if days.is_finite() && days >= 0.0 => Some(days_to_secs(days)),
-            ("late", Some(_)) => {
-                return Err(ServiceError::Invalid(
-                    "days must be a non-negative number".into(),
-                ));
-            }
+            ("late", Some(days)) => Some(days_to_secs(days).ok_or_else(|| {
+                ServiceError::Invalid(
+                    "days must be a finite, non-negative number that fits in seconds".into(),
+                )
+            })?),
             (_, Some(_)) => {
                 return Err(ServiceError::Invalid(format!(
                     "days only applies to 'late', not '{status}'"
@@ -1917,10 +1916,12 @@ fn now_secs() -> i64 {
 
 const CHANGE_LOG: &str = "submission_changes.jsonl";
 
-/// Whole seconds in `days`; the caller checks the value is finite and not
-/// negative.
-fn days_to_secs(days: f64) -> u64 {
-    std::time::Duration::from_secs_f64(days * 86_400.0).as_secs()
+/// Whole seconds in `days`; `None` when the value is not finite, negative, or
+/// overflows a `Duration` (which would otherwise panic).
+fn days_to_secs(days: f64) -> Option<u64> {
+    std::time::Duration::try_from_secs_f64(days * 86_400.0)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
 /// The status word Canvas reports; an explicit override wins over its

@@ -750,17 +750,23 @@ fn print_change(c: &SubmissionStatusChange) {
     );
 }
 
-/// Whole seconds in `days`; [`check_days`] has already rejected the values
-/// that would panic.
-fn days_to_seconds(days: f64) -> u64 {
-    std::time::Duration::from_secs_f64(days * 86_400.0).as_secs()
+/// Whole seconds in `days`, or `None` when the value is not finite, negative,
+/// or overflows a `Duration` (which would otherwise panic).
+fn days_to_seconds(days: f64) -> Option<u64> {
+    std::time::Duration::try_from_secs_f64(days * 86_400.0)
+        .ok()
+        .map(|d| d.as_secs())
 }
 
 fn check_days(status: StatusArg, days: Option<f64>) -> Result<()> {
     match (status, days) {
         (_, None) => Ok(()),
-        (StatusArg::Late, Some(days)) if days >= 0.0 => Ok(()),
-        (StatusArg::Late, Some(_)) => anyhow::bail!("--days cannot be negative"),
+        (StatusArg::Late, Some(days)) if days_to_seconds(days).is_some() => Ok(()),
+        (StatusArg::Late, Some(days)) if !days.is_finite() => {
+            anyhow::bail!("--days must be a finite number")
+        }
+        (StatusArg::Late, Some(days)) if days < 0.0 => anyhow::bail!("--days cannot be negative"),
+        (StatusArg::Late, Some(_)) => anyhow::bail!("--days is too large"),
         (_, Some(_)) => anyhow::bail!("--days only applies to 'late'"),
     }
 }
@@ -1028,7 +1034,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 yes,
             } => {
                 check_days(status, days)?;
-                let seconds = days.map(days_to_seconds);
+                let seconds = days.and_then(days_to_seconds);
                 let service = open(&root, Source::Cli)?;
                 let rows = service.submissions(target).await?;
                 let before = rows
@@ -1069,7 +1075,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 let mut report = Vec::new();
                 let mut sent = 0;
                 for (uid, status, days) in rows {
-                    let seconds = days.map(days_to_seconds);
+                    let seconds = days.and_then(days_to_seconds);
                     let before = current.iter().find(|row| row.student_id == uid).cloned();
                     let before = before.ok_or_else(|| {
                         anyhow::anyhow!("student {uid} is not in this assignment's submissions")
@@ -1621,5 +1627,24 @@ mod tests {
         assert!(err.contains("day") && err.contains("line 1"), "{err}");
         std::fs::write(&path, "10,absent,\n").unwrap();
         assert!(super::read_late_csv(&path).is_err());
+    }
+
+    #[test]
+    fn late_days_must_be_finite_and_fit() {
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e300, -1.0] {
+            let err = super::check_days(StatusArg::Late, Some(bad)).unwrap_err();
+            assert!(err.to_string().starts_with("--days"), "{bad}: {err}");
+        }
+        assert_eq!(super::days_to_seconds(1.0), Some(86_400));
+    }
+
+    #[test]
+    fn a_late_csv_with_a_bad_days_in_its_last_row_is_rejected_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.csv");
+        std::fs::write(&path, "10,late,1\n11,late,inf\n").unwrap();
+        let err = super::read_late_csv(&path).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("line 2"), "{err}");
     }
 }
