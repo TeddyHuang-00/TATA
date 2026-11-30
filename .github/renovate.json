@@ -9,6 +9,7 @@
     "enabled": true,
     "schedule": ["before 6am on monday"]
   },
+  "ignorePaths": [".github/workflows/release.yml"],
   "packageRules": [
     {
       "description": "One PR for compatible Rust updates",
