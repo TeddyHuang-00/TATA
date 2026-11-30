@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
     CourseSimilarity, GradeView, GradingSetup, JobStatus, OverrideRequest, PairComparison,
-    PublishReport, RubricDraft, RubricView, Service, SettingsPatch, SimilarityReport, StageName,
-    SubmissionView, WorkspaceStatus,
+    PublishOptions, PublishReport, RubricDraft, RubricView, Service, SettingsPatch,
+    SimilarityReport, StageName, SubmissionView, WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
@@ -445,7 +445,16 @@ impl TataMcp {
             course_id: p.course_id,
             assignment_id: p.assignment_id,
         };
-        ok(self.service.publish_grades(key, p.confirm).await)
+        ok(self
+            .service
+            .publish_grades(
+                key,
+                PublishOptions {
+                    confirm: p.confirm,
+                    ..PublishOptions::default()
+                },
+            )
+            .await)
     }
 
     #[tool(

@@ -15,7 +15,8 @@ use tata_core::{
 };
 use tata_pipeline::Secrets;
 use tata_service::{
-    AssignmentKey, JobState, OverrideRequest, Service, SettingsPatch, StageName, StageState,
+    AssignmentKey, JobState, OverrideRequest, PublishOptions, Service, SettingsPatch, StageName,
+    StageState,
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -427,11 +428,9 @@ impl Secrets for TokenSecrets {
     }
 }
 
-#[tokio::test]
-async fn publishing_is_a_dry_run_until_confirmed() {
-    use wiremock::matchers::method;
-
-    let (dir, _llm, service) = fixture().await;
+/// Grades the one submitted student with the mock model, then hands style
+/// full marks with feedback (local grade: Q1 3.0 + Style 2.0 = 5.0).
+async fn graded(service: &Service) {
     service
         .set_grading_setup(
             KEY,
@@ -445,7 +444,7 @@ async fn publishing_is_a_dry_run_until_confirmed() {
     let job = service
         .start_run(KEY, vec![StageName::Convert, StageName::Grade])
         .unwrap();
-    assert_eq!(wait(&service, job.job_id).await.state, JobState::Finished);
+    assert_eq!(wait(service, job.job_id).await.state, JobState::Finished);
     service
         .set_override(
             KEY,
@@ -458,6 +457,14 @@ async fn publishing_is_a_dry_run_until_confirmed() {
             },
         )
         .unwrap();
+}
+
+#[tokio::test]
+async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
 
     let canvas = MockServer::start().await;
     std::fs::write(
@@ -473,12 +480,29 @@ async fn publishing_is_a_dry_run_until_confirmed() {
         )
         .mount(&canvas)
         .await;
+    // The first read is the plan; reads after the PUTs see the posted
+    // comments, as Canvas would.
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2/submissions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
+             "workflow_state": "graded",
              "rubric_assessment": {"_q": {"points": 3.0}, "_s": {"points": 2.0}}},
             {"user_id": 11, "submitted_at": null}
+        ])))
+        .up_to_n_times(2)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
+             "workflow_state": "graded",
+             "rubric_assessment": {
+                "_q": {"points": 3.0, "comments": "Nice."},
+                "_s": {"points": 2.0, "comments": "Clear names."}
+             }},
+            {"user_id": 11, "submitted_at": null, "late_policy_status": "missing"}
         ])))
         .mount(&canvas)
         .await;
@@ -495,7 +519,10 @@ async fn publishing_is_a_dry_run_until_confirmed() {
         .expect(0)
         .mount_as_scoped(&canvas)
         .await;
-    let plan = publisher.publish_grades(KEY, false).await.unwrap();
+    let plan = publisher
+        .publish_grades(KEY, PublishOptions::default())
+        .await
+        .unwrap();
     drop((writes, creates));
     assert!(plan.dry_run && plan.outcome.is_none());
     assert_eq!(
@@ -511,6 +538,7 @@ async fn publishing_is_a_dry_run_until_confirmed() {
     assert!(!plan.grades[0].changes);
     assert_eq!(plan.mark_missing, ["Alan Turing"]);
     assert_eq!(plan.existing_rubric, None);
+    assert!(!dir.path().join("courses/1/2/canvas/publish.json").exists());
 
     Mock::given(method("POST"))
         .and(path("/api/v1/courses/1/rubrics"))
@@ -528,15 +556,22 @@ async fn publishing_is_a_dry_run_until_confirmed() {
         .expect(2)
         .mount(&canvas)
         .await;
-    let done = publisher.publish_grades(KEY, true).await.unwrap();
+    let done = publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
     let outcome = done.outcome.unwrap();
     assert!(!done.dry_run && outcome.created_rubric);
     assert_eq!((outcome.posted, outcome.marked_missing), (1, 1));
-    assert_eq!(
-        outcome.mismatches,
-        Vec::<String>::new(),
-        "Canvas reads back what was posted"
-    );
+    assert_eq!(outcome.posted_ids, vec![10]);
+    assert_eq!((outcome.unchanged, outcome.unchanged_ids.len()), (0, 0));
+    assert!(outcome.mismatches.is_empty(), "{:?}", outcome.mismatches);
     let posted = canvas
         .received_requests()
         .await
@@ -546,6 +581,319 @@ async fn publishing_is_a_dry_run_until_confirmed() {
         .unwrap();
     let body: serde_json::Value = serde_json::from_slice(&posted.body).unwrap();
     assert_eq!(body["rubric_assessment"]["_s"]["comments"], "Clear names.");
+
+    let manifest_path = dir.path().join("courses/1/2/canvas/publish.json");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest["rubric_id"], 9);
+    assert_eq!(manifest["criteria"][1]["name"], "Style");
+    assert_eq!(manifest["criteria"][1]["criterion_id"], "_s");
+    assert_eq!(manifest["submissions"]["10"]["score"], 5.0);
+    assert_eq!(manifest["submissions"]["10"]["status"], "posted");
+    assert_eq!(manifest["submissions"]["10"]["verified"], true);
+    assert_eq!(manifest["posted"], json!([10]));
+    assert_eq!(manifest["failed"], json!([]));
+    assert!(manifest["published_at"].as_u64().unwrap() > 0);
+
+    // Verify-only works from the attached rubric alone, manifest or not.
+    std::fs::remove_file(&manifest_path).unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+        })))
+        .with_priority(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 9, "data": [
+                {"id": "_q", "description": "Q1", "points": 3.0},
+                {"id": "_s", "description": "Style", "points": 2.0}
+            ]
+        })))
+        .mount(&canvas)
+        .await;
+    let writes = Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let creates = Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let verified = publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                verify_only: true,
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    drop((writes, creates));
+    assert!(verified.dry_run);
+    assert_eq!(verified.existing_rubric, Some(9));
+    let outcome = verified.outcome.unwrap();
+    assert_eq!((outcome.posted, outcome.posted_ids.len()), (0, 0));
+    assert_eq!(outcome.failed, Vec::<u64>::new());
+    assert!(outcome.mismatches.is_empty(), "{:?}", outcome.mismatches);
+    assert!(!manifest_path.exists(), "verify-only writes no manifest");
+}
+
+#[tokio::test]
+async fn missing_only_skips_rows_canvas_already_graded() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+        })))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 9, "data": [
+                {"id": "_q", "description": "Q1", "points": 3.0},
+                {"id": "_s", "description": "Style", "points": 2.0}
+            ]
+        })))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
+             "workflow_state": "graded",
+             "rubric_assessment": {"_q": {"points": 3.0}, "_s": {"points": 2.0}}},
+            {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+        ])))
+        .up_to_n_times(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
+             "workflow_state": "graded",
+             "rubric_assessment": {"_q": {"points": 3.0}, "_s": {"points": 2.0}}},
+            {"user_id": 11, "submitted_at": null, "late_policy_status": "missing"}
+        ])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp).unwrap();
+    let report = publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                missing_only: true,
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.already_graded, 1);
+    assert!(
+        report.grades.is_empty(),
+        "rows Canvas already graded are not planned: {:?}",
+        report.grades.len()
+    );
+    assert_eq!(report.mark_missing, ["Alan Turing"]);
+    let outcome = report.outcome.unwrap();
+    assert_eq!((outcome.posted, outcome.posted_ids.len()), (0, 0));
+    assert!(outcome.mismatches.is_empty(), "{:?}", outcome.mismatches);
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("courses/1/2/canvas/publish.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        manifest["submissions"]["10"]["status"], "skipped",
+        "a row this run never checked is not verified"
+    );
+    assert_eq!(manifest["submissions"]["10"]["verified"], false);
+    let puts: Vec<_> = canvas
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .map(|r| r.url.path().to_owned())
+        .collect();
+    assert_eq!(
+        puts,
+        ["/api/v1/courses/1/assignments/2/submissions/11"],
+        "the graded row is never overwritten"
+    );
+}
+
+#[tokio::test]
+async fn missing_only_never_regrades_an_excused_row() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+        })))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 9, "data": [
+                {"id": "_q", "description": "Q1", "points": 3.0},
+                {"id": "_s", "description": "Style", "points": 2.0}
+            ]
+        })))
+        .mount(&canvas)
+        .await;
+    // Excused: workflow graded, no score.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "excused": true,
+             "workflow_state": "graded", "entered_score": null}
+        ])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&canvas)
+        .await;
+
+    let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp)
+        .unwrap()
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                missing_only: true,
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.already_graded, 1);
+    assert!(
+        report.grades.is_empty(),
+        "an excused row is graded and must not be regraded"
+    );
+    let outcome = report.outcome.unwrap();
+    assert_eq!(outcome.posted, 0);
+}
+
+#[tokio::test]
+async fn a_manifest_for_another_rubric_or_broken_json_refuses_before_sending() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+        })))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 9, "data": [
+                {"id": "_q", "description": "Q1", "points": 3.0},
+                {"id": "_s", "description": "Style", "points": 2.0}
+            ]
+        })))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
+             "workflow_state": "graded",
+             "rubric_assessment": {"_q": {"points": 3.0}, "_s": {"points": 2.0}}}
+        ])))
+        .mount(&canvas)
+        .await;
+    let manifest = dir.path().join("courses/1/2/canvas/publish.json");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    std::fs::write(&manifest, r#"{"rubric_id": 99}"#).unwrap();
+    let writes = Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let creates = Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp).unwrap();
+    let err = publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    drop((writes, creates));
+    assert!(
+        err.contains("carries rubric 9") && err.contains("records rubric 99"),
+        "{err}"
+    );
+
+    // A corrupt manifest is an error, not silently ignored.
+    std::fs::write(&manifest, "not a manifest").unwrap();
+    let err = publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not a valid publish manifest"), "{err}");
 }
 
 #[tokio::test]

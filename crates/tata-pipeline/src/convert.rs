@@ -5,7 +5,7 @@ use std::{path::Path, sync::Arc};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tata_convert::{Image, Options, convert_submission, render};
+use tata_convert::{Format, Image, Options, convert_submission, render, ungradable};
 use tata_core::{
     hash::InputHash,
     settings::{HookPoint, Settings},
@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// Bump when converter output changes so every submission reconverts.
-const CONVERTER_VERSION: &str = "convert-v1";
+const CONVERTER_VERSION: &str = "convert-v2";
 
 /// What the store remembers about a conversion.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -146,22 +146,7 @@ async fn convert_one(
     let converted = tokio::task::spawn_blocking(move || {
         let mut converted = convert_submission(&source, options)?;
         if visual {
-            let mut files: Vec<_> = std::fs::read_dir(&source)
-                .into_iter()
-                .flatten()
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .collect();
-            files.sort();
-            for file in files {
-                match render::page_images(&file) {
-                    Ok(pages) => converted.images.extend(pages),
-                    Err(e) => converted.warnings.push(format!(
-                        "{}: page images unavailable ({e})",
-                        file.file_name().unwrap_or_default().to_string_lossy()
-                    )),
-                }
-            }
+            add_page_images(&mut converted, &source);
         }
         Ok::<_, tata_convert::ConvertError>(converted)
     })
@@ -194,6 +179,14 @@ async fn convert_one(
         markdown.clone_into(&mut converted.markdown);
     }
 
+    // An image-only document (e.g. a scan) is still gradeable from its page
+    // renders; text-only stubs are not.
+    if let Some(status) =
+        refuse_ungradable(pipeline, assignment, student_id, &hash, &output, &converted)?
+    {
+        return Ok(status);
+    }
+
     write_atomic(&output, converted.markdown.as_bytes())?;
     write_images(
         &assignment.screenshots_dir().join(student_id.to_string()),
@@ -217,6 +210,78 @@ async fn convert_one(
         (_, warnings) => Some(format!("{warnings} warning(s)")),
     };
     Ok(ItemStatus::Done { detail })
+}
+
+/// Adds one page render per page for every file (visual evaluation only).
+/// Without LibreOffice, Office files keep only their embedded figures, with a
+/// warning instead of failing the stage.
+fn add_page_images(converted: &mut tata_convert::Converted, dir: &Path) {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    for file in files {
+        let name = file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        match render::page_images(&file) {
+            // No pages for an Office file means LibreOffice is missing or
+            // failed; no probing needed, the outcome says so.
+            Ok(pages)
+                if pages.is_empty()
+                    && matches!(Format::detect(&file), Some(Format::Docx | Format::Pptx)) =>
+            {
+                converted.warnings.push(format!(
+                    "{name}: page images unavailable (LibreOffice/soffice is not installed); \
+                     only embedded figures are available"
+                ));
+            }
+            Ok(pages) => converted.images.extend(pages),
+            Err(e) => converted
+                .warnings
+                .push(format!("{name}: page images unavailable ({e})")),
+        }
+    }
+}
+
+/// Fails the item when a text-only conversion has nothing to grade, and drops
+/// any earlier output so grade cannot pick up the stale document.
+fn refuse_ungradable(
+    pipeline: &Pipeline,
+    assignment: &Assignment,
+    student_id: u64,
+    hash: &str,
+    output: &Path,
+    converted: &tata_convert::Converted,
+) -> Result<Option<ItemStatus>, PipelineError> {
+    if !converted.images.is_empty() {
+        return Ok(None);
+    }
+    let Some(reason) = ungradable(&converted.markdown) else {
+        return Ok(None);
+    };
+    let message = format!("student {student_id}: {reason}");
+    pipeline.store.record_error(
+        assignment.id,
+        student_id,
+        StoreStage::Convert,
+        hash,
+        &message,
+    )?;
+    // The old grade was made from text this student no longer has; keeping it
+    // would let publish send a score for a submission that failed to convert.
+    pipeline
+        .store
+        .invalidate(assignment.id, StoreStage::Grade, Some(student_id))?;
+    if output.is_file() {
+        std::fs::remove_file(output).map_err(io_err(output))?;
+    }
+    Ok(Some(ItemStatus::Failed(message)))
 }
 
 /// Replaces a student's image folder with `images`.

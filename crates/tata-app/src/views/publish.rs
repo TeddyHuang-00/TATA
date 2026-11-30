@@ -12,7 +12,7 @@ use gpui_kit::{
     App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
-use tata_service::{AssignmentKey, PublishReport};
+use tata_service::{AssignmentKey, PublishOptions, PublishReport};
 
 use crate::{
     state::{AppState, run_io},
@@ -68,7 +68,7 @@ impl PublishView {
             cx,
             async move {
                 service
-                    .publish_grades(key, false)
+                    .publish_grades(key, PublishOptions::default())
                     .await
                     .map_err(|e| e.to_string())
             },
@@ -93,7 +93,13 @@ impl PublishView {
             cx,
             async move {
                 service
-                    .publish_grades(key, true)
+                    .publish_grades(
+                        key,
+                        PublishOptions {
+                            confirm: true,
+                            ..PublishOptions::default()
+                        },
+                    )
                     .await
                     .map_err(|e| e.to_string())
             },

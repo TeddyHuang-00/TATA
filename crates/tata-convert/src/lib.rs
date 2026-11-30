@@ -100,6 +100,60 @@ impl Format {
             _ => return None,
         })
     }
+
+    /// Detects the format from the first bytes, for uploads that lost their
+    /// extension.
+    pub fn sniff(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(b"%PDF") {
+            return Some(Self::Pdf);
+        }
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Some(Self::Image("image/png"));
+        }
+        if bytes.starts_with(b"\xFF\xD8\xFF") {
+            return Some(Self::Image("image/jpeg"));
+        }
+        // Executables whose magic is ASCII would otherwise pass as text.
+        if bytes.starts_with(b"MZ") || bytes.starts_with(b"\x7fELF") {
+            return None;
+        }
+        if bytes.starts_with(b"PK\x03\x04") {
+            // Office Open XML files are ZIPs; entry names are stored
+            // uncompressed in the archive headers.
+            if !bytes.windows(19).any(|w| w == b"[Content_Types].xml") {
+                return None;
+            }
+            return if bytes.windows(5).any(|w| w == b"word/") {
+                Some(Self::Docx)
+            } else if bytes.windows(4).any(|w| w == b"ppt/") {
+                Some(Self::Pptx)
+            } else if bytes.windows(3).any(|w| w == b"xl/") {
+                Some(Self::Xlsx)
+            } else {
+                None
+            };
+        }
+        let text =
+            std::str::from_utf8(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)).ok()?;
+        let head = text.trim_start();
+        if head.starts_with('{') && head.contains("\"cells\"") {
+            return Some(Self::Notebook);
+        }
+        let lower = head.get(..14).unwrap_or(head).to_ascii_lowercase();
+        if lower.starts_with("<!doctype html") || lower.starts_with("<html") {
+            return Some(Self::Html);
+        }
+        // Control characters are the honest sign of binary content.
+        text.chars()
+            .all(|c| !c.is_control() || c.is_whitespace())
+            .then_some(Self::Text)
+    }
+
+    /// Detects the format from the file name, falling back to the contents
+    /// when the name has no usable extension.
+    pub fn detect(path: &Path) -> Option<Self> {
+        Self::of(path).or_else(|| Self::sniff(&std::fs::read(path).ok()?))
+    }
 }
 
 /// Conversion switches (from `[processing]` settings).
@@ -132,12 +186,17 @@ fn text_of(bytes: &[u8]) -> String {
 
 /// Converts one file.
 pub fn convert_file(path: &Path, options: Options) -> Result<Converted, ConvertError> {
-    let format = Format::of(path).ok_or_else(|| {
-        ConvertError::Unsupported(path.extension().map_or_else(
-            || "extension-less".to_owned(),
-            |e| format!(".{}", e.to_string_lossy()),
-        ))
-    })?;
+    let format = if let Some(format) = Format::of(path) {
+        format
+    } else {
+        let bytes = read(path)?;
+        Format::sniff(&bytes).ok_or_else(|| {
+            ConvertError::Unsupported(path.extension().map_or_else(
+                || "extension-less".to_owned(),
+                |e| format!(".{}", e.to_string_lossy()),
+            ))
+        })?
+    };
     let stem = path
         .file_stem()
         .map_or_else(|| "file".to_owned(), |s| s.to_string_lossy().into_owned());
@@ -204,6 +263,51 @@ fn fenced(lang: &str, body: &str) -> String {
     let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let ticks = "`".repeat(longest.max(2) + 1);
     format!("{ticks}{lang}\n{}\n{ticks}", body.trim_end())
+}
+
+/// Fewer visible characters than this means there is nothing to grade.
+const MIN_GRADABLE_CHARS: usize = 4;
+
+/// A conversion-failure stub written by [`convert_submission`].
+fn is_stub(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("*[") && line.ends_with("]*") && line.contains("could not be converted")
+}
+
+/// A fence line (delimiter or its info string, e.g. ` ```python `) has no
+/// content of its own; an empty fenced block is therefore empty.
+fn is_fence(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("```") && !line[3..].contains("```")
+}
+
+/// Why `markdown` cannot be graded, if it cannot: every file failed to
+/// convert (leaving only stubs) or the text is empty.
+pub fn ungradable(markdown: &str) -> Option<String> {
+    let stub = markdown.lines().find(|line| is_stub(line)).map(str::trim);
+    let chars = markdown
+        .lines()
+        .filter(|line| {
+            !line.trim_start().starts_with("## ")
+                && !is_stub(line)
+                && !is_fence(line)
+                && !notebook::is_figure_marker(line)
+        })
+        .flat_map(str::chars)
+        .filter(|c| c.is_alphanumeric())
+        .count();
+    if chars >= MIN_GRADABLE_CHARS {
+        return None;
+    }
+    Some(stub.map_or_else(
+        || "the converted document is empty; check the submission file".to_owned(),
+        |stub| {
+            format!(
+                "conversion produced no usable text ({stub}); fix the submission file and \
+                 rerun convert"
+            )
+        },
+    ))
 }
 
 /// Converts every supported file in a student's folder into one document.
@@ -300,7 +404,7 @@ pub fn figure_files(raw_dir: &Path, images_dir: &Path) -> BTreeMap<usize, PathBu
         let stem = path
             .file_stem()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        match Format::of(path) {
+        match Format::detect(path) {
             Some(Format::Image(_)) => {
                 if saved.contains(&name) {
                     found.insert(offset + 1, images_dir.join(&name));
@@ -389,12 +493,125 @@ mod tests {
     }
 
     #[test]
+    fn formats_are_sniffed_from_content() {
+        assert_eq!(Format::sniff(b"%PDF-1.7"), Some(Format::Pdf));
+        assert_eq!(
+            Format::sniff(b"<!DOCTYPE html><p>x</p>"),
+            Some(Format::Html)
+        );
+        assert_eq!(Format::sniff(b"{\"cells\":[]}"), Some(Format::Notebook));
+        assert_eq!(Format::sniff(b"# Notes\n"), Some(Format::Text));
+        assert_eq!(
+            Format::sniff(include_bytes!("../tests/fixtures/minimal.docx")),
+            Some(Format::Docx)
+        );
+        assert_eq!(Format::sniff(&[0x00, 0xff]), None);
+        assert_eq!(Format::sniff(b"MZ"), None);
+        assert_eq!(
+            Format::sniff(b"\x89PNG\r\n\x1a\nmore"),
+            Some(Format::Image("image/png"))
+        );
+        assert_eq!(
+            Format::sniff(b"\xFF\xD8\xFF\xE0more"),
+            Some(Format::Image("image/jpeg"))
+        );
+    }
+
+    #[test]
+    fn extensionless_image_and_text_are_read_by_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("390029");
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\nmore").unwrap();
+        let out = convert_file(&image, Options::default()).unwrap();
+        assert_eq!(out.images.len(), 1);
+        assert_eq!(out.images[0].mime, "image/png");
+
+        // An unknown extension over valid text converts as text.
+        let text = dir.path().join("notes.exe");
+        std::fs::write(&text, "plain words\n").unwrap();
+        assert_eq!(
+            convert_file(&text, Options::default()).unwrap().markdown,
+            "plain words"
+        );
+    }
+
+    #[test]
+    fn empty_code_and_notebooks_are_ungradable() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = dir.path().join("empty.py");
+        std::fs::write(&code, "").unwrap();
+        let out = convert_file(&code, Options::default()).unwrap();
+        assert!(ungradable(&out.markdown).is_some(), "{:?}", out.markdown);
+
+        let notebook = dir.path().join("empty.ipynb");
+        std::fs::write(
+            &notebook,
+            r#"{"cells":[],"metadata":{},"nbformat":4,"nbformat_minor":5}"#,
+        )
+        .unwrap();
+        let out = convert_file(&notebook, Options::default()).unwrap();
+        assert!(ungradable(&out.markdown).is_some(), "{:?}", out.markdown);
+    }
+
+    #[test]
+    fn extensionless_notebook_converts_by_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("390028");
+        std::fs::write(
+            &path,
+            r##"{"cells":[
+                {"cell_type":"markdown","metadata":{},"source":["# Lab"]},
+                {"cell_type":"code","metadata":{},"source":["print(42)"],"outputs":[],"execution_count":1}
+            ],"metadata":{},"nbformat":4,"nbformat_minor":5}"##,
+        )
+        .unwrap();
+        let out = convert_file(&path, Options::default()).unwrap();
+        assert!(out.markdown.contains("# Lab"), "{}", out.markdown);
+        assert!(out.markdown.contains("print(42)"), "{}", out.markdown);
+    }
+
+    #[test]
+    fn stubs_and_empty_documents_are_ungradable() {
+        for text in [
+            "*[lab.ipynb could not be converted: extension-less files are not supported]*",
+            "## a.docx\n\n*[a.docx could not be converted: .exe files are not supported]*",
+            " \n\t\n",
+        ] {
+            assert!(ungradable(text).is_some(), "{text:?}");
+        }
+        assert!(ungradable("# Lab\n\nsome real text").is_none());
+        // An image-only document is only a figure marker, so it is refused
+        // rather than graded with no images to look at.
+        assert!(ungradable(&notebook::figure_marker(1)).is_some());
+        assert!(ungradable(&notebook::figure_marker(12)).is_some());
+        assert!(
+            ungradable(&format!(
+                "{}\n\nthe answer is in the figure",
+                notebook::figure_marker(2)
+            ))
+            .is_none()
+        );
+        // The predicate must accept whatever the generator writes.
+        assert!(notebook::is_figure_marker(&notebook::figure_marker(1)));
+        assert!(notebook::is_figure_marker(&notebook::figure_marker(42)));
+        assert!(!notebook::is_figure_marker("the answer is here"));
+        // One broken file next to real work is still graded.
+        assert!(
+            ungradable(
+                "## a.md\n\nthe answer is here\n\n## b.md\n\n\
+                 *[b.md could not be converted: .exe files are not supported]*"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn submission_folder_becomes_one_document() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("submission.html"), "<p>See attached.</p>").unwrap();
         std::fs::write(dir.path().join("b.py"), "print(1)\n").unwrap();
         std::fs::write(dir.path().join("a.png"), [0x89, b'P', b'N', b'G']).unwrap();
-        std::fs::write(dir.path().join("notes.exe"), "x").unwrap();
+        std::fs::write(dir.path().join("notes.exe"), [0x00, 0xff]).unwrap();
         let out = convert_submission(dir.path(), Options::default()).unwrap();
         assert_eq!(
             out.markdown,

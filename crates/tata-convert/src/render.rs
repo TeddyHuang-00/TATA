@@ -50,7 +50,7 @@ pub fn page_images(path: &Path) -> Result<Vec<Image>, ConvertError> {
     let stem = path
         .file_stem()
         .map_or_else(|| "file".to_owned(), |s| s.to_string_lossy().into_owned());
-    match Format::of(path) {
+    match Format::detect(path) {
         Some(Format::Pdf) => render_pdf(read(path)?, &stem),
         Some(Format::Docx | Format::Pptx) => {
             office_to_pdf(path)?.map_or_else(|| Ok(Vec::new()), |pdf| render_pdf(pdf, &stem))
@@ -114,11 +114,29 @@ fn office_to_pdf(path: &Path) -> Result<Option<Vec<u8>>, ConvertError> {
             }
         }
     }
-    let stem = path.file_stem().unwrap_or_default();
-    let pdf = out.path().join(stem).with_extension("pdf");
-    std::fs::read(&pdf)
-        .map(Some)
-        .map_err(|_| ConvertError::Invalid("LibreOffice could not render this file".to_owned()))
+    // LibreOffice names the PDF after the whole file name (`14.8.docx` →
+    // `14.8.pdf`), not after the stem Rust would derive.
+    let expected = out
+        .path()
+        .join(path.file_name().unwrap_or_default())
+        .with_extension("pdf");
+    if let Ok(bytes) = std::fs::read(&expected) {
+        return Ok(Some(bytes));
+    }
+    // Otherwise take whatever single PDF it did write.
+    let pdfs: Vec<std::path::PathBuf> = std::fs::read_dir(out.path())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
+        .collect();
+    match pdfs.len() {
+        1 => Ok(Some(read(&pdfs[0])?)),
+        _ => Err(ConvertError::Invalid(
+            "LibreOffice could not render this file".to_owned(),
+        )),
+    }
 }
 
 fn tempfile_dir() -> Result<tempfile::TempDir, ConvertError> {
@@ -145,5 +163,39 @@ mod tests {
         let path = dir.path().join("a.ipynb");
         std::fs::write(&path, "{}").unwrap();
         assert_eq!(page_images(&path).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn dotted_docx_name_renders() {
+        // `14.8.docx` makes LibreOffice write `14.8.pdf`; deriving the path
+        // from the stem looked for `14.pdf` and failed.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("14.8.docx");
+        std::fs::write(&path, include_bytes!("../tests/fixtures/minimal.docx")).unwrap();
+        let images = page_images(&path).unwrap();
+        if office_renderer_available() {
+            assert!(!images.is_empty(), "a dotted name must still render");
+            assert_eq!(images[0].name, "14.8_p1.png");
+        }
+    }
+
+    #[test]
+    fn docx_pages_render_or_warn() {
+        // Extension-less uploads must render too; LibreOffice detects the
+        // format by content.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report");
+        std::fs::write(&path, include_bytes!("../tests/fixtures/minimal.docx")).unwrap();
+        let images = page_images(&path).unwrap();
+        if office_renderer_available() {
+            assert!(
+                !images.is_empty(),
+                "soffice is installed but rendered nothing"
+            );
+            assert_eq!(images[0].name, "report_p1.png");
+            assert!(images[0].bytes.starts_with(b"\x89PNG"));
+        } else {
+            assert!(images.is_empty(), "no soffice, so only figures remain");
+        }
     }
 }

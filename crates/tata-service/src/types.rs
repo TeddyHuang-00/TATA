@@ -451,16 +451,37 @@ pub struct PublishRow {
     pub changes: bool,
 }
 
-/// What publishing did (only when confirmed).
+/// What publishing did (only when confirmed or verifying).
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct PublishOutcome {
     pub rubric_id: u64,
     pub created_rubric: bool,
+    /// Number of students posted.
     pub posted: usize,
+    /// Student ids posted.
+    pub posted_ids: Vec<u64>,
+    /// Number of students already matching the plan; nothing was sent.
+    pub unchanged: usize,
+    /// Student ids already matching the plan; nothing was sent.
+    pub unchanged_ids: Vec<u64>,
     pub marked_missing: usize,
+    /// Student ids that still differ when Canvas is re-read; empty means
+    /// verified.
+    pub failed: Vec<u64>,
     /// Rows that differ when Canvas is re-read afterwards; empty means
     /// verified.
     pub mismatches: Vec<String>,
+}
+
+/// What [`Service::publish_grades`] should do.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, Serialize)]
+pub struct PublishOptions {
+    /// Send the grades (false = dry run that writes nothing).
+    pub confirm: bool,
+    /// Only read Canvas and report differences.
+    pub verify_only: bool,
+    /// Only act on rows Canvas has not graded yet.
+    pub missing_only: bool,
 }
 
 /// A publish plan, and its outcome when it was confirmed.
@@ -476,6 +497,8 @@ pub struct PublishReport {
     pub grades: Vec<PublishRow>,
     /// Graded here but not postable, with the reason.
     pub skipped: Vec<(String, String)>,
+    /// Rows with `--missing-only` skipped because Canvas already graded them.
+    pub already_graded: usize,
     /// Non-submitters to be marked missing so Canvas's missing policy applies.
     pub mark_missing: Vec<String>,
     /// Students with an existing late deduction on Canvas (kept on re-post).

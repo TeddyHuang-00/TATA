@@ -212,6 +212,35 @@ pub struct StudentGrade {
     pub ratings: Vec<(String, Option<String>)>,
 }
 
+/// Canvas's grade state for one student when the plan was made.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CanvasRow {
+    pub workflow_state: String,
+    pub entered_score: Option<f64>,
+    pub excused: bool,
+    /// Criterion id → points and comment.
+    pub assessed: HashMap<String, models::AssessedCriterion>,
+}
+
+impl CanvasRow {
+    /// Whether Canvas already settled this row: graded, scored, or excused
+    /// (an excused submission is graded with no score).
+    pub fn is_graded(&self) -> bool {
+        self.excused || self.workflow_state == "graded" || self.entered_score.is_some()
+    }
+}
+
+impl From<&models::Submission> for CanvasRow {
+    fn from(sub: &models::Submission) -> Self {
+        Self {
+            workflow_state: sub.workflow_state.clone(),
+            entered_score: sub.entered_score,
+            excused: sub.excused.unwrap_or(false),
+            assessed: sub.rubric_assessment.clone().unwrap_or_default(),
+        }
+    }
+}
+
 /// One grade as it will be posted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedGrade {
@@ -219,8 +248,8 @@ pub struct PlannedGrade {
     pub score: f64,
     /// Points and comment per criterion, in rubric order.
     pub criteria: Vec<(f64, String)>,
-    /// The score Canvas currently has, if any.
-    pub current: Option<f64>,
+    /// What Canvas currently has for this student.
+    pub current: CanvasRow,
 }
 
 /// Exactly what publishing would do.
@@ -296,7 +325,7 @@ pub async fn plan(
             student_id: grade.student_id,
             score: round2(per.iter().map(|(p, _)| p).sum()),
             criteria: per,
-            current: sub.entered_score,
+            current: CanvasRow::from(sub),
         });
     }
     let mut mark_missing: Vec<u64> = submissions
@@ -333,14 +362,21 @@ pub async fn plan(
     })
 }
 
-/// What [`execute`] did.
+/// What [`execute`] or [`verify`] found.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Outcome {
     pub rubric_id: u64,
     pub created_rubric: bool,
-    pub posted: usize,
+    /// Student ids actually posted.
+    pub posted: Vec<u64>,
+    /// Student ids already matching the plan; nothing was sent.
+    pub unchanged: Vec<u64>,
     pub marked_missing: usize,
-    /// Differences found when re-reading Canvas afterwards (empty = verified).
+    /// Student ids that still differ when Canvas is read back.
+    pub failed: Vec<u64>,
+    /// The Canvas rubric's criterion ids, in plan order.
+    pub criterion_ids: Vec<String>,
+    /// Differences found when reading Canvas back (empty = verified).
     pub mismatches: Vec<String>,
 }
 
@@ -388,8 +424,144 @@ fn criterion_ids(
     }
 }
 
-/// Performs a plan: rubric, grades, missing marks, then verification.
+/// Every difference between one Canvas row and its planned grade.
+fn row_mismatches(
+    row: &CanvasRow,
+    grade: &PlannedGrade,
+    criteria: &[PublicCriterion],
+    ids: &[String],
+) -> Vec<String> {
+    let uid = grade.student_id;
+    let mut found = Vec::new();
+    if row.workflow_state != "graded" {
+        found.push(format!(
+            "student {uid}: workflow_state is '{}', expected 'graded'",
+            row.workflow_state
+        ));
+    }
+    if row
+        .entered_score
+        .is_none_or(|s| (s - grade.score).abs() > EPS)
+    {
+        found.push(format!(
+            "student {uid}: Canvas has {:?}, expected {}",
+            row.entered_score,
+            num(grade.score)
+        ));
+    }
+    for ((criterion, id), (points, comment)) in criteria.iter().zip(ids).zip(&grade.criteria) {
+        let entry = row.assessed.get(id);
+        let got = entry.and_then(|a| a.points);
+        if got.is_none_or(|g| (g - points).abs() > EPS) {
+            found.push(format!(
+                "student {uid}: '{}' has {got:?}, expected {}",
+                criterion.name,
+                num(*points)
+            ));
+        }
+        let want = comment.trim();
+        let have = entry
+            .and_then(|a| a.comments.as_deref())
+            .unwrap_or_default()
+            .trim();
+        if want != have {
+            found.push(format!(
+                "student {uid}: '{}' comment differs (Canvas {have:?}, expected {want:?})",
+                criterion.name
+            ));
+        }
+    }
+    found
+}
+
+/// Re-reads every planned submission and diffs it against the plan, including
+/// the `late_policy_status` of rows that should be marked missing.
+async fn verify_rows(
+    client: &CanvasClient,
+    plan: &Plan,
+    ids: &[String],
+) -> Result<(Vec<u64>, Vec<String>), PublishError> {
+    let after: HashMap<u64, models::Submission> = client
+        .submissions_with_assessments(plan.course_id, plan.assignment_id)
+        .await?
+        .into_iter()
+        .map(|s| (s.user_id, s))
+        .collect();
+    let mut failed = Vec::new();
+    let mut mismatches = Vec::new();
+    for grade in &plan.grades {
+        let found = after.get(&grade.student_id).map_or_else(
+            || {
+                vec![format!(
+                    "student {}: no submission row on Canvas",
+                    grade.student_id
+                )]
+            },
+            |sub| row_mismatches(&CanvasRow::from(sub), grade, &plan.criteria, ids),
+        );
+        if !found.is_empty() {
+            failed.push(grade.student_id);
+            mismatches.extend(found);
+        }
+    }
+    for student in &plan.mark_missing {
+        let state = after
+            .get(student)
+            .and_then(|s| s.late_policy_status.as_deref());
+        if state != Some("missing") {
+            failed.push(*student);
+            mismatches.push(format!(
+                "student {student}: late_policy_status is {state:?}, expected 'missing'"
+            ));
+        }
+    }
+    Ok((failed, mismatches))
+}
+
+/// Refuses to write when a planned row's grade or workflow changed on Canvas
+/// since the plan was made (e.g. a grade entered in `SpeedGrader`).
+async fn reject_drifted_rows(client: &CanvasClient, plan: &Plan) -> Result<(), PublishError> {
+    if plan.grades.is_empty() {
+        return Ok(());
+    }
+    let now: HashMap<u64, models::Submission> = client
+        .submissions_with_assessments(plan.course_id, plan.assignment_id)
+        .await?
+        .into_iter()
+        .map(|s| (s.user_id, s))
+        .collect();
+    let mut drifted = Vec::new();
+    for grade in &plan.grades {
+        let Some(sub) = now.get(&grade.student_id) else {
+            drifted.push(format!("{} (gone from Canvas)", grade.student_id));
+            continue;
+        };
+        let row = CanvasRow::from(sub);
+        let changed = row.workflow_state != grade.current.workflow_state
+            || row.entered_score.map(f64::to_bits) != grade.current.entered_score.map(f64::to_bits);
+        if changed {
+            drifted.push(match &sub.user {
+                Some(user) if !user.name.is_empty() => {
+                    format!("{} ({})", user.name, grade.student_id)
+                }
+                _ => grade.student_id.to_string(),
+            });
+        }
+    }
+    if drifted.is_empty() {
+        Ok(())
+    } else {
+        Err(PublishError::Mismatch(format!(
+            "Canvas changed since planning for {}; re-plan before sending",
+            drifted.join(", ")
+        )))
+    }
+}
+
+/// Performs a plan: rubric, grades, missing marks, then verification. Rows
+/// already matching the plan are left alone.
 pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, PublishError> {
+    reject_drifted_rows(client, plan).await?;
     let (rubric, created) = if let Some(id) = plan.existing_rubric {
         (client.rubric(plan.course_id, id).await?, false)
     } else {
@@ -398,7 +570,13 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
     };
     let ids = criterion_ids(&rubric, &plan.criteria)?;
 
+    let mut posted = Vec::new();
+    let mut unchanged = Vec::new();
     for grade in &plan.grades {
+        if row_mismatches(&grade.current, grade, &plan.criteria, &ids).is_empty() {
+            unchanged.push(grade.student_id);
+            continue;
+        }
         let assessment: serde_json::Map<String, serde_json::Value> = ids
             .iter()
             .zip(&grade.criteria)
@@ -417,6 +595,7 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
         client
             .update_submission(plan.course_id, plan.assignment_id, grade.student_id, &body)
             .await?;
+        posted.push(grade.student_id);
     }
     for student in &plan.mark_missing {
         let body = json!({"submission": {"late_policy_status": "missing"}});
@@ -425,49 +604,38 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             .await?;
     }
 
-    let after: HashMap<u64, models::Submission> = client
-        .submissions_with_assessments(plan.course_id, plan.assignment_id)
-        .await?
-        .into_iter()
-        .map(|s| (s.user_id, s))
-        .collect();
-    let mut mismatches = Vec::new();
-    for grade in &plan.grades {
-        let Some(sub) = after.get(&grade.student_id) else {
-            mismatches.push(format!(
-                "student {}: missing after posting",
-                grade.student_id
-            ));
-            continue;
-        };
-        if sub
-            .entered_score
-            .is_none_or(|s| (s - grade.score).abs() > EPS)
-        {
-            mismatches.push(format!(
-                "student {}: Canvas has {:?}, expected {}",
-                grade.student_id,
-                sub.entered_score,
-                num(grade.score)
-            ));
-        }
-        let assessed = sub.rubric_assessment.clone().unwrap_or_default();
-        for (id, (points, _)) in ids.iter().zip(&grade.criteria) {
-            let got = assessed.get(id).and_then(|a| a.points);
-            if got.is_none_or(|g| (g - points).abs() > EPS) {
-                mismatches.push(format!(
-                    "student {}: criterion {id} has {got:?}, expected {}",
-                    grade.student_id,
-                    num(*points)
-                ));
-            }
-        }
-    }
+    let (failed, mismatches) = verify_rows(client, plan, &ids).await?;
     Ok(Outcome {
         rubric_id: rubric.id,
         created_rubric: created,
-        posted: plan.grades.len(),
+        posted,
+        unchanged,
         marked_missing: plan.mark_missing.len(),
+        failed,
+        criterion_ids: ids,
+        mismatches,
+    })
+}
+
+/// Reads Canvas against the plan without writing anything. Needs the rubric
+/// already attached to the assignment.
+pub async fn verify(client: &CanvasClient, plan: &Plan) -> Result<Outcome, PublishError> {
+    let rubric_id = plan.existing_rubric.ok_or_else(|| {
+        PublishError::Mismatch(
+            "no rubric is attached on Canvas yet; publish once before verifying".into(),
+        )
+    })?;
+    let rubric = client.rubric(plan.course_id, rubric_id).await?;
+    let ids = criterion_ids(&rubric, &plan.criteria)?;
+    let (failed, mismatches) = verify_rows(client, plan, &ids).await?;
+    Ok(Outcome {
+        rubric_id,
+        created_rubric: false,
+        posted: Vec::new(),
+        unchanged: Vec::new(),
+        marked_missing: 0,
+        failed,
+        criterion_ids: ids,
         mismatches,
     })
 }
@@ -534,7 +702,17 @@ mod tests {
         }
     }
 
-    async fn canvas(existing_rubric: bool) -> MockServer {
+    async fn canvas_with(existing_rubric: bool, submissions: serde_json::Value) -> MockServer {
+        canvas_then(existing_rubric, submissions.clone(), submissions).await
+    }
+
+    /// Canvas whose submissions read changes after two reads (plan and the
+    /// pre-write drift guard), as it would after our PUTs.
+    async fn canvas_then(
+        existing_rubric: bool,
+        before: serde_json::Value,
+        after: serde_json::Value,
+    ) -> MockServer {
         let server = MockServer::start().await;
         let mut assignment = json!({"id": 2, "name": "Lab 1", "points_possible": 10.0});
         if existing_rubric {
@@ -547,16 +725,62 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(path("/api/v1/courses/1/assignments/2/submissions"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 9.0,
-                 "rubric_assessment": {"_a": {"points": 3.0}, "_b": {"points": 7.0}}},
-                {"user_id": 11, "submitted_at": null, "late_policy_status": null},
-                {"user_id": 12, "submitted_at": null, "excused": true},
-                {"user_id": 13, "submitted_at": "2026-11-01T00:00:00Z", "points_deducted": 1.0}
-            ])))
+            .respond_with(ResponseTemplate::new(200).set_body_json(before))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/assignments/2/submissions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(after))
             .mount(&server)
             .await;
         server
+    }
+
+    async fn canvas(existing_rubric: bool) -> MockServer {
+        canvas_with(
+            existing_rubric,
+            json!([
+                {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 9.0,
+                 "workflow_state": "graded", "rubric_assessment": {"_a": {"points": 3.0}, "_b": {"points": 7.0}}},
+                {"user_id": 11, "submitted_at": null, "late_policy_status": null},
+                {"user_id": 12, "submitted_at": null, "excused": true},
+                {"user_id": 13, "submitted_at": "2026-11-01T00:00:00Z", "points_deducted": 1.0}
+            ]),
+        )
+        .await
+    }
+
+    async fn mount_rubric(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/rubrics/77"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"id": 77, "data": [
+                    {"id": "_a", "description": "Load data", "points": 3.0},
+                    {"id": "_b", "description": "Explain", "points": 7.0}
+                ]})),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[test]
+    fn excused_and_graded_rows_are_already_graded() {
+        let graded = CanvasRow {
+            workflow_state: "graded".into(),
+            ..CanvasRow::default()
+        };
+        assert!(graded.is_graded());
+        let excused = CanvasRow {
+            excused: true,
+            ..CanvasRow::default()
+        };
+        assert!(excused.is_graded(), "excused rows carry no score");
+        let ungraded = CanvasRow {
+            workflow_state: "unsubmitted".into(),
+            ..CanvasRow::default()
+        };
+        assert!(!ungraded.is_graded());
     }
 
     #[tokio::test]
@@ -590,11 +814,20 @@ mod tests {
         assert_eq!(plan.points_possible, 10.0);
         assert_eq!(plan.grades.len(), 1);
         assert_eq!(plan.grades[0].score, 8.5, "partial on 3 pts = 1.5, plus 7");
-        assert_eq!(plan.grades[0].current, Some(9.0));
+        assert_eq!(plan.grades[0].current.entered_score, Some(9.0));
         assert_eq!(plan.skipped, vec![(11, "no submission on Canvas".into())]);
         assert_eq!(plan.mark_missing, vec![11], "excused 12 untouched");
         assert_eq!(plan.late_deductions, vec![13]);
         assert_eq!(plan.existing_rubric, None);
+        let requests = server.received_requests().await.unwrap();
+        assert!(
+            requests.iter().all(|r| r.method.as_str() == "GET"),
+            "dry run: {:?}",
+            requests
+                .iter()
+                .map(|r| r.method.as_str())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
@@ -631,10 +864,18 @@ mod tests {
         // notice.
         let outcome = execute(&client, &planned).await.unwrap();
         assert!(outcome.created_rubric);
-        assert_eq!((outcome.posted, outcome.marked_missing), (1, 1));
+        assert_eq!((outcome.posted.len(), outcome.marked_missing), (1, 1));
         assert!(
             outcome.mismatches.iter().any(|m| m.contains("expected 10")),
             "{:?}",
+            outcome.mismatches
+        );
+        assert!(
+            outcome
+                .mismatches
+                .iter()
+                .any(|m| m.contains("late_policy_status is None, expected 'missing'")),
+            "a missing mark Canvas did not take must fail verification: {:?}",
             outcome.mismatches
         );
 
@@ -674,5 +915,134 @@ mod tests {
             err.contains("does not match") && err.contains("4 pts on Canvas"),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn executing_skips_rows_already_matching_the_plan() {
+        let row = json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 10.0,
+             "workflow_state": "graded",
+             "rubric_assessment": {
+                "_a": {"points": 3.0, "comments": "Check the NaNs."},
+                "_b": {"points": 7.0}
+             }},
+            {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+        ]);
+        let mut marked = row.clone();
+        marked[1]["late_policy_status"] = json!("missing");
+        let server = canvas_then(true, row, marked).await;
+        mount_rubric(&server).await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let planned = plan(
+            &client,
+            1,
+            2,
+            &rubric(),
+            true,
+            &[grade(10, "correct", "correct")],
+        )
+        .await
+        .unwrap();
+        let outcome = execute(&client, &planned).await.unwrap();
+        assert_eq!(outcome.unchanged, vec![10]);
+        assert_eq!(outcome.posted, Vec::<u64>::new());
+        assert_eq!(outcome.marked_missing, 1);
+        assert!(outcome.mismatches.is_empty(), "{:?}", outcome.mismatches);
+        let requests = server.received_requests().await.unwrap();
+        let puts: Vec<_> = requests
+            .iter()
+            .filter(|r| r.method.as_str() == "PUT")
+            .map(|r| r.url.path().to_owned())
+            .collect();
+        assert_eq!(puts, ["/api/v1/courses/1/assignments/2/submissions/11"]);
+    }
+
+    #[tokio::test]
+    async fn executing_refuses_rows_changed_on_canvas_since_planning() {
+        let server = MockServer::start().await;
+        let read = |score: f64| json!([{"user_id": 10, "entered_score": score, "workflow_state": "graded"}]);
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/assignments/2/submissions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(read(10.0)))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let planned = Plan {
+            course_id: 1,
+            assignment_id: 2,
+            title: "Lab 1".into(),
+            points_possible: 10.0,
+            criteria: Vec::new(),
+            existing_rubric: Some(77),
+            grades: vec![PlannedGrade {
+                student_id: 10,
+                score: 10.0,
+                criteria: Vec::new(),
+                current: CanvasRow {
+                    workflow_state: "graded".into(),
+                    entered_score: Some(9.0),
+                    ..CanvasRow::default()
+                },
+            }],
+            skipped: Vec::new(),
+            mark_missing: Vec::new(),
+            late_deductions: Vec::new(),
+        };
+        let err = execute(&client, &planned).await.unwrap_err().to_string();
+        assert!(
+            err.contains("changed since planning") && err.contains("10"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn verifying_reports_score_criterion_workflow_and_comment_mismatches() {
+        let server = canvas_with(
+            true,
+            json!([
+                {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 9.0,
+                 "workflow_state": "submitted",
+                 "rubric_assessment": {
+                    "_a": {"points": 3.0, "comments": "Wrong."},
+                    "_b": {"points": 6.0}
+                 }}
+            ]),
+        )
+        .await;
+        mount_rubric(&server).await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let planned = plan(
+            &client,
+            1,
+            2,
+            &rubric(),
+            true,
+            &[grade(10, "correct", "correct")],
+        )
+        .await
+        .unwrap();
+        let outcome = verify(&client, &planned).await.unwrap();
+        assert_eq!(outcome.failed, vec![10]);
+        let all = outcome.mismatches.join("; ");
+        assert!(all.contains("workflow_state is 'submitted'"), "{all}");
+        assert!(all.contains("Canvas has Some(9.0), expected 10"), "{all}");
+        assert!(all.contains("'Explain' has Some(6.0), expected 7"), "{all}");
+        assert!(all.contains("comment differs"), "{all}");
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.iter().all(|r| r.method.as_str() == "GET"));
     }
 }

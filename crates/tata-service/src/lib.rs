@@ -1059,8 +1059,20 @@ impl Service {
     }
 
     /// Plans publishing an assignment's grades to Canvas. Nothing is sent
-    /// unless `confirm` is true; then the plan is executed and verified.
-    pub async fn publish_grades(&self, key: AssignmentKey, confirm: bool) -> Result<PublishReport> {
+    /// unless `confirm` is true; then the plan is executed, verified, and
+    /// recorded in `canvas/publish.json`. `verify_only` reads Canvas and
+    /// reports differences without writing; `missing_only` only fills rows
+    /// Canvas has not graded.
+    pub async fn publish_grades(
+        &self,
+        key: AssignmentKey,
+        options: PublishOptions,
+    ) -> Result<PublishReport> {
+        if options.verify_only && options.confirm {
+            return Err(ServiceError::Invalid(
+                "--verify-only sends nothing; drop --yes".into(),
+            ));
+        }
         let assignment = self.assignment(key)?;
         let settings = self.workspace().settings(&assignment)?;
         let rubric_name = settings.grading.rubric.clone().ok_or_else(|| {
@@ -1073,7 +1085,7 @@ impl Service {
         let store = &self.pipeline.store;
         let grades = self.effective_grades(&assignment, &rubric)?;
         let client = self.canvas()?;
-        let plan = tata_canvas::publish::plan(
+        let mut plan = tata_canvas::publish::plan(
             &client,
             key.course_id,
             key.assignment_id,
@@ -1083,7 +1095,27 @@ impl Service {
         )
         .await
         .map_err(publish_error)?;
-        let outcome = if confirm {
+        let manifest = assignment.dir.join("canvas").join("publish.json");
+        if options.confirm {
+            check_publish_manifest(&manifest, plan.existing_rubric)?;
+        }
+        // The manifest keeps every planned score, even when this run only
+        // touches ungraded rows.
+        let all_grades = plan.grades.clone();
+        let already_graded = if options.missing_only {
+            let total = plan.grades.len();
+            // Excused rows are graded with no score; never regrade them.
+            plan.grades.retain(|g| !g.current.is_graded());
+            total - plan.grades.len()
+        } else {
+            0
+        };
+        let outcome = if options.verify_only {
+            let done = tata_canvas::publish::verify(&client, &plan)
+                .await
+                .map_err(publish_error)?;
+            Some(publish_outcome(done))
+        } else if options.confirm {
             if let Some(lock) = store.run_lock(assignment.id)? {
                 return Err(ServiceError::Store(tata_core::store::StoreError::Locked(
                     lock,
@@ -1092,20 +1124,27 @@ impl Service {
             let done = tata_canvas::publish::execute(&client, &plan)
                 .await
                 .map_err(publish_error)?;
-            Some(PublishOutcome {
-                rubric_id: done.rubric_id,
-                created_rubric: done.created_rubric,
-                posted: done.posted,
-                marked_missing: done.marked_missing,
-                mismatches: done.mismatches,
-            })
+            write_publish_manifest(&assignment, &plan.criteria, &all_grades, &done)?;
+            Some(publish_outcome(done))
         } else {
             None
         };
+        Ok(self.publish_report(key, &plan, already_graded, !options.confirm, outcome))
+    }
+
+    /// The report shared by a plan, a send, and a verify.
+    fn publish_report(
+        &self,
+        key: AssignmentKey,
+        plan: &tata_canvas::publish::Plan,
+        already_graded: usize,
+        dry_run: bool,
+        outcome: Option<PublishOutcome>,
+    ) -> PublishReport {
         let name = |id| self.student_name(key.course_id, id);
-        Ok(PublishReport {
+        PublishReport {
             key,
-            dry_run: outcome.is_none(),
+            dry_run,
             points_possible: plan.points_possible,
             existing_rubric: plan.existing_rubric,
             criteria: plan
@@ -1128,8 +1167,11 @@ impl Service {
                     student_id: g.student_id,
                     name: name(g.student_id),
                     score: g.score,
-                    current: g.current,
-                    changes: g.current.is_none_or(|c| (c - g.score).abs() > 1e-6),
+                    current: g.current.entered_score,
+                    changes: g
+                        .current
+                        .entered_score
+                        .is_none_or(|c| (c - g.score).abs() > 1e-6),
                 })
                 .collect(),
             skipped: plan
@@ -1137,10 +1179,11 @@ impl Service {
                 .iter()
                 .map(|(id, why)| (name(*id), why.clone()))
                 .collect(),
+            already_graded,
             mark_missing: plan.mark_missing.iter().map(|id| name(*id)).collect(),
             late_deductions: plan.late_deductions.iter().map(|id| name(*id)).collect(),
             outcome,
-        })
+        }
     }
 
     /// Drafts a rubric from the assignment's instructions with its grading
@@ -1633,6 +1676,110 @@ fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {
         tata_canvas::publish::PublishError::Canvas(c) => ServiceError::Canvas(c),
         tata_canvas::publish::PublishError::Mismatch(m) => ServiceError::Invalid(m),
     }
+}
+
+fn publish_outcome(done: tata_canvas::publish::Outcome) -> PublishOutcome {
+    PublishOutcome {
+        rubric_id: done.rubric_id,
+        created_rubric: done.created_rubric,
+        posted: done.posted.len(),
+        posted_ids: done.posted,
+        unchanged: done.unchanged.len(),
+        unchanged_ids: done.unchanged,
+        marked_missing: done.marked_missing,
+        failed: done.failed,
+        mismatches: done.mismatches,
+    }
+}
+
+/// Refuses to send when Canvas's attached rubric is not the one the last
+/// publish recorded.
+fn check_publish_manifest(path: &Path, attached: Option<u64>) -> Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let old = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|value| value["rubric_id"].as_u64())
+        .ok_or_else(|| {
+            ServiceError::Invalid(format!(
+                "{} is not a valid publish manifest; fix or remove it before sending",
+                path.display()
+            ))
+        })?;
+    let Some(attached) = attached else {
+        return Ok(());
+    };
+    if old == attached {
+        return Ok(());
+    }
+    Err(ServiceError::Invalid(format!(
+        "Canvas carries rubric {attached} but {} records rubric {old}; refusing to guess which to use",
+        path.display()
+    )))
+}
+
+/// Records what this publish did, so a later run can tell whether the
+/// attachment changed. Rows this run never checked are recorded as
+/// `skipped`, never as verified.
+fn write_publish_manifest(
+    assignment: &Assignment,
+    criteria: &[tata_canvas::publish::PublicCriterion],
+    grades: &[tata_canvas::publish::PlannedGrade],
+    outcome: &tata_canvas::publish::Outcome,
+) -> Result<()> {
+    let status = |student_id: u64| {
+        if outcome.posted.contains(&student_id) {
+            "posted"
+        } else if outcome.unchanged.contains(&student_id) {
+            "unchanged"
+        } else {
+            "skipped"
+        }
+    };
+    let manifest = serde_json::json!({
+        "assignment_id": assignment.id,
+        "rubric_id": outcome.rubric_id,
+        "published_at": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        "criteria": criteria
+            .iter()
+            .zip(&outcome.criterion_ids)
+            .map(|(c, id)| serde_json::json!({"name": c.name, "points": c.points, "criterion_id": id}))
+            .collect::<Vec<_>>(),
+        "submissions": grades
+            .iter()
+            .map(|g| {
+                let status = status(g.student_id);
+                (
+                    g.student_id.to_string(),
+                    serde_json::json!({
+                        "score": g.score,
+                        "status": status,
+                        "verified": status != "skipped" && !outcome.failed.contains(&g.student_id),
+                    }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>(),
+        "posted": outcome.posted,
+        "unchanged": outcome.unchanged,
+        "failed": outcome.failed,
+    });
+    let dir = assignment.dir.join("canvas");
+    std::fs::create_dir_all(&dir)?;
+    let text = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| ServiceError::Invalid(format!("cannot encode the publish manifest: {e}")))?;
+    let path = dir.join("publish.json");
+    let tmp = path.with_extension("part~");
+    std::fs::write(&tmp, text + "\n")?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
 }
 
 fn apply(status: &mut JobStatus, event: Event) {

@@ -27,7 +27,9 @@ use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use serde::Serialize;
 use tata_core::{edit::TomlFile, store::Source, workspace::Workspace};
 use tata_pipeline::{Event, ItemStatus, Sink};
-use tata_service::{AssignmentKey, OverrideRequest, Service, SettingsPatch, StageName, StageState};
+use tata_service::{
+    AssignmentKey, OverrideRequest, PublishOptions, Service, SettingsPatch, StageName, StageState,
+};
 use tokio_util::sync::CancellationToken;
 
 // Doc comments here are `--help` text, not rustdoc.
@@ -162,6 +164,12 @@ enum Command {
         /// Actually send the grades (after reviewing the dry run).
         #[arg(long)]
         yes: bool,
+        /// Read Canvas and report differences; send nothing.
+        #[arg(long, conflicts_with_all = ["yes", "missing_only"])]
+        verify_only: bool,
+        /// Only grade rows Canvas has not graded yet.
+        #[arg(long)]
+        missing_only: bool,
     },
     /// Pairs of students whose submissions overlap (--check to recompute).
     Similarity {
@@ -590,7 +598,34 @@ fn print_assignment(s: &tata_service::AssignmentStatus) {
                 " (edited)"
             }
         );
+        for (label, state) in [("convert", &st.converted), ("grade", &st.graded)] {
+            if let Some(note) = warnings_note(state) {
+                println!("           {label} {note}");
+            }
+        }
     }
+}
+
+/// The warning note for one stage, limited to the first few details.
+fn warnings_note(state: &StageState) -> Option<String> {
+    const SHOWN: usize = 3;
+    let StageState::Done { warnings } = state else {
+        return None;
+    };
+    if warnings.is_empty() {
+        return None;
+    }
+    let shown: Vec<&str> = warnings.iter().take(SHOWN).map(String::as_str).collect();
+    let more = if warnings.len() > SHOWN {
+        format!(" (+{} more)", warnings.len() - SHOWN)
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "{} warning(s): {}{more}",
+        warnings.len(),
+        shown.join("; ")
+    ))
 }
 
 fn print_grade(g: &tata_service::GradeView) {
@@ -883,9 +918,21 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
             })?;
         }
-        Command::Publish { target, yes } => {
+        Command::Publish {
+            target,
+            yes,
+            verify_only,
+            missing_only,
+        } => {
             let report = open(&root, Source::Cli)?
-                .publish_grades(target, yes)
+                .publish_grades(
+                    target,
+                    PublishOptions {
+                        confirm: yes,
+                        verify_only,
+                        missing_only,
+                    },
+                )
                 .await?;
             emit(json, &report, |r| {
                 println!(
@@ -893,7 +940,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     r.key,
                     r.grades.len(),
                     r.points_possible,
-                    if r.dry_run {
+                    if verify_only {
+                        "  (VERIFY ONLY: nothing sent)"
+                    } else if r.dry_run {
                         "  (DRY RUN: nothing sent)"
                     } else {
                         ""
@@ -914,6 +963,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     let now = g.current.map_or_else(|| "—".to_owned(), |c| c.to_string());
                     println!("  {:<32} {now} → {}", g.name, g.score);
                 }
+                if missing_only {
+                    println!("skipped {} already graded", r.already_graded);
+                }
                 if !r.mark_missing.is_empty() {
                     println!("mark missing: {}", r.mark_missing.join(", "));
                 }
@@ -928,13 +980,32 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
                 match &r.outcome {
                     None => println!("\nRun again with --yes to send these grades."),
+                    Some(o) if verify_only => {
+                        if o.mismatches.is_empty() {
+                            println!(
+                                "\nVerified {} row(s); Canvas matches the local grades.",
+                                r.grades.len()
+                            );
+                        } else {
+                            println!(
+                                "\nVerified {} row(s); {} mismatch(es):",
+                                r.grades.len(),
+                                o.mismatches.len()
+                            );
+                            for m in &o.mismatches {
+                                println!("  {m}");
+                            }
+                        }
+                    }
                     Some(o) if o.mismatches.is_empty() => {
                         println!("\nPosted {} grade(s); Canvas verified.", o.posted);
+                        println!("skipped {} unchanged", o.unchanged);
                     }
                     Some(o) => {
                         println!(
-                            "\nPosted {}; {} row(s) differ on Canvas:",
+                            "\nPosted {}; skipped {} unchanged; {} row(s) differ on Canvas:",
                             o.posted,
+                            o.unchanged,
                             o.mismatches.len()
                         );
                         for m in &o.mismatches {
@@ -943,6 +1014,13 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     }
                 }
             })?;
+            if report
+                .outcome
+                .as_ref()
+                .is_some_and(|o| !o.mismatches.is_empty())
+            {
+                return Ok(ExitCode::FAILURE);
+            }
         }
         Command::Integrity { course, check } => {
             let service = open(&root, Source::Cli)?;
@@ -1154,4 +1232,32 @@ async fn run(
         })
     };
     Ok(service.run(target, stages, &cancel, &sink).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use tata_service::StageState;
+
+    use super::warnings_note;
+
+    #[test]
+    fn status_surfaces_stage_warnings() {
+        assert_eq!(warnings_note(&StageState::Pending), None);
+        assert_eq!(warnings_note(&StageState::Done { warnings: vec![] }), None);
+        assert_eq!(
+            warnings_note(&StageState::Failed { error: "x".into() }),
+            None
+        );
+        assert_eq!(
+            warnings_note(&StageState::Done {
+                warnings: vec!["a: no pages".into(), "b: slow".into()],
+            }),
+            Some("2 warning(s): a: no pages; b: slow".into())
+        );
+        let many: Vec<String> = (1..=5).map(|n| format!("w{n}")).collect();
+        assert_eq!(
+            warnings_note(&StageState::Done { warnings: many }),
+            Some("5 warning(s): w1; w2; w3 (+2 more)".into())
+        );
+    }
 }

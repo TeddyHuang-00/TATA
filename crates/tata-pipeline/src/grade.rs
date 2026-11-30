@@ -5,7 +5,7 @@ use std::{path::Path, sync::Arc};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tata_convert::{Options, convert_file};
+use tata_convert::{Format, Options, convert_file, ungradable};
 use tata_core::{
     hash::InputHash,
     rubric::Rubric,
@@ -225,20 +225,28 @@ fn natural_key(name: &str) -> Vec<(String, u64)> {
     parts
 }
 
-fn mime_of(path: &Path) -> String {
-    match path
+/// MIME for one image file: by extension, else by magic bytes (extensionless
+/// uploads); the grader drops images whose MIME it does not know.
+fn mime_of(path: &Path, bytes: &[u8]) -> String {
+    let named = match path
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase)
         .as_deref()
     {
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("png") => "image/png",
-        _ => "application/octet-stream",
-    }
-    .to_owned()
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("png") => Some("image/png"),
+        _ => None,
+    };
+    named
+        .or_else(|| match Format::sniff(bytes) {
+            Some(Format::Image(mime)) => Some(mime),
+            _ => None,
+        })
+        .unwrap_or("application/octet-stream")
+        .to_owned()
 }
 
 /// The input hash of one student's grade, and the images sent with it.
@@ -329,7 +337,25 @@ async fn grade_one(
     student_id: u64,
     markdown_path: &Path,
 ) -> Result<(ItemStatus, Usage), PipelineError> {
+    let student = std::fs::read_to_string(markdown_path).map_err(io_err(markdown_path))?;
     let (hash, images) = student_hash(pipeline, assignment, job, student_id, markdown_path)?;
+    // A stub from a failed conversion has nothing to grade; a 0 with invented
+    // feedback would hide the real problem.
+    if images.is_empty()
+        && let Some(reason) = ungradable(&student)
+    {
+        // Record the refusal so status shows a failure and the previous grade
+        // stops counting as current.
+        let message = format!("student {student_id}: {reason}");
+        pipeline.store.record_error(
+            assignment.id,
+            student_id,
+            StoreStage::Grade,
+            &hash,
+            &message,
+        )?;
+        return Ok((ItemStatus::Failed(message), Usage::default()));
+    }
     let cached: Option<GradeRecord> =
         pipeline
             .store
@@ -338,7 +364,6 @@ async fn grade_one(
         return Ok((ItemStatus::Cached, Usage::default()));
     }
 
-    let student = std::fs::read_to_string(markdown_path).map_err(io_err(markdown_path))?;
     let mut input = GradeInput {
         system_prompt: job.system_prompt.clone(),
         reference: job.reference.clone(),
@@ -346,9 +371,10 @@ async fn grade_one(
         images: images
             .iter()
             .filter_map(|p| {
+                let bytes = std::fs::read(p).ok()?;
                 Some(ImageInput {
-                    mime: mime_of(p),
-                    bytes: std::fs::read(p).ok()?,
+                    mime: mime_of(p, &bytes),
+                    bytes,
                 })
             })
             .collect(),
@@ -500,6 +526,19 @@ mod tests {
                 "a_fig2.png",
                 "a_fig10.png"
             ]
+        );
+    }
+
+    #[test]
+    fn extensionless_images_get_their_mime_from_bytes() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        let jpeg = b"\xFF\xD8\xFF\xE0rest";
+        assert_eq!(mime_of(Path::new("shots/390029"), png), "image/png");
+        assert_eq!(mime_of(Path::new("shots/390029"), jpeg), "image/jpeg");
+        assert_eq!(mime_of(Path::new("shots/a.webp"), b"RIFF"), "image/webp");
+        assert_eq!(
+            mime_of(Path::new("shots/a.bin"), b"nope"),
+            "application/octet-stream"
         );
     }
 }

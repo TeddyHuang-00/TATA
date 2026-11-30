@@ -130,6 +130,12 @@ pub fn split_figures(markdown: &str) -> Vec<Piece<'_>> {
     pieces
 }
 
+/// True when `line` holds nothing but one [`figure_marker`], which carries no
+/// gradeable content of its own.
+pub(crate) fn is_figure_marker(line: &str) -> bool {
+    matches!(split_figures(line.trim()).as_slice(), [Piece::Figure(_)])
+}
+
 fn md_data_uri() -> &'static Regex {
     regex!(r"!\[[^\]\n]*\]\(\s*data:image/(?P<mime>[\w.+-]+);base64,(?P<payload>[^)\s]+?)\s*\)")
 }

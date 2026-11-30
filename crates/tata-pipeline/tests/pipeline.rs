@@ -8,7 +8,7 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use tata_core::{
     provider::Provider,
-    store::{GradeOverride, Source},
+    store::{GradeOverride, Source, Stage as StoreStage},
     workspace::{Assignment, LibraryKind, Workspace},
 };
 use tata_pipeline::{Event, ItemStatus, Pipeline, Secrets, Sink, Stage, Summary};
@@ -201,6 +201,134 @@ async fn convert_grade_score_end_to_end() {
         (3, 2, 1)
     );
     assert_eq!(*f.calls.lock().unwrap(), calls_before + 1);
+}
+
+#[tokio::test]
+async fn an_unconvertible_file_fails_convert_instead_of_becoming_a_stub() {
+    let f = fixture().await;
+    let raw = f.assignment.raw_dir().join("13");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::write(raw.join("lab"), [0u8, 1, 2, 3]).unwrap();
+    f.run(&[Stage::Convert]).await;
+    let status = f
+        .statuses(Stage::Convert)
+        .into_iter()
+        .find(|(id, _)| *id == 13)
+        .unwrap()
+        .1;
+    assert!(
+        matches!(&status, ItemStatus::Failed(m) if m.contains("student 13") && m.contains("could not be converted")),
+        "{status:?}"
+    );
+    assert!(!f.assignment.processed_dir().join("13.md").exists());
+
+    f.run(&[Stage::Grade]).await;
+    assert!(
+        f.statuses(Stage::Grade).iter().all(|(id, _)| *id != 13),
+        "a failed conversion must not reach the model"
+    );
+}
+
+#[tokio::test]
+async fn a_stub_processed_document_is_refused_by_grade() {
+    let f = fixture().await;
+    f.run(&[Stage::Convert, Stage::Grade]).await;
+    let calls = *f.calls.lock().unwrap();
+    for student in [10, 11, 12] {
+        let path = f.assignment.processed_dir().join(format!("{student}.md"));
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::write(
+        f.assignment.processed_dir().join("13.md"),
+        "## lab.ipynb\n\n\
+         *[lab.ipynb could not be converted: extension-less files are not supported]*",
+    )
+    .unwrap();
+    f.run(&[Stage::Grade]).await;
+    let status = f
+        .statuses(Stage::Grade)
+        .into_iter()
+        .find(|(id, _)| *id == 13)
+        .unwrap()
+        .1;
+    assert!(
+        matches!(&status, ItemStatus::Failed(m) if m.contains("student 13") && m.contains("extension-less")),
+        "{status:?}"
+    );
+    assert_eq!(
+        *f.calls.lock().unwrap(),
+        calls,
+        "the model must not be called for a stub"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_grade_is_stored_as_a_failure() {
+    let f = fixture().await;
+    f.run(&[Stage::Convert, Stage::Grade]).await;
+    assert!(student_is_publishable(&f, 10));
+
+    // A stub left by a failed conversion has nothing to grade.
+    std::fs::write(
+        f.assignment.processed_dir().join("10.md"),
+        "*[lab.py could not be converted: boom]*",
+    )
+    .unwrap();
+    f.run(&[Stage::Grade]).await;
+
+    let stored = f
+        .pipeline
+        .store
+        .stage_results(2, StoreStage::Grade)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.student_id == 10)
+        .unwrap()
+        .outcome;
+    assert!(
+        matches!(&stored, Err(e) if e.contains("no usable text")),
+        "status must show the refusal: {stored:?}"
+    );
+    assert!(
+        !student_is_publishable(&f, 10),
+        "the old grade must not publish"
+    );
+}
+
+#[tokio::test]
+async fn a_conversion_that_starts_failing_drops_the_old_grade() {
+    let f = fixture().await;
+    f.run(&[Stage::Convert, Stage::Grade]).await;
+    assert!(student_is_publishable(&f, 10));
+
+    // The only file becomes empty: conversion is refused.
+    std::fs::write(f.assignment.raw_dir().join("10").join("lab.py"), "").unwrap();
+    f.run(&[Stage::Convert]).await;
+
+    let status = f
+        .statuses(Stage::Convert)
+        .into_iter()
+        .rev()
+        .find(|(id, _)| *id == 10)
+        .unwrap()
+        .1;
+    assert!(
+        matches!(&status, ItemStatus::Failed(m) if m.contains("student 10") && m.contains("empty")),
+        "{status:?}"
+    );
+    assert!(!f.assignment.processed_dir().join("10.md").exists());
+    assert!(
+        !student_is_publishable(&f, 10),
+        "a student whose conversion failed must not keep a publishable grade"
+    );
+}
+
+/// Whether the student has a grade `effective_grades` would publish.
+fn student_is_publishable(f: &Fixture, student_id: u64) -> bool {
+    tata_pipeline::load_grades(&f.pipeline, 2)
+        .unwrap()
+        .iter()
+        .any(|(id, _)| *id == student_id)
 }
 
 #[tokio::test]
