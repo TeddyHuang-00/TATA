@@ -8,12 +8,13 @@
 mod types;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
+    io::Write as _,
     path::Path,
     sync::{Arc, Mutex, atomic::AtomicU64},
 };
 
-use tata_canvas::CanvasClient;
+use tata_canvas::{CanvasClient, SubmissionParams, models::Submission};
 use tata_core::{
     edit::TomlFile,
     store::{GradeOverride, Source, Stage as StoreStage},
@@ -469,6 +470,201 @@ impl Service {
             max: scored.report.max,
             criteria,
         })
+    }
+
+    // ----- submission status (late / missing / extended / excused) -----
+
+    /// Every student's Canvas status with TATA's local grade. Reads only.
+    pub async fn submissions(&self, key: AssignmentKey) -> Result<Vec<SubmissionRow>> {
+        let assignment = self.assignment(key)?;
+        let mut rows = self.submission_rows(&assignment).await?;
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(rows)
+    }
+
+    /// Sets one student's status. `days` is only accepted with `late`; the
+    /// row is re-read afterwards so the caller can verify.
+    pub async fn set_submission_status(
+        &self,
+        key: AssignmentKey,
+        student_id: u64,
+        status: &str,
+        days: Option<f64>,
+    ) -> Result<SubmissionStatusChange> {
+        let seconds = match (status, days) {
+            ("none" | "late" | "missing" | "extended" | "excused", None) => None,
+            ("late", Some(days)) if days.is_finite() && days >= 0.0 => Some(days_to_secs(days)),
+            ("late", Some(_)) => {
+                return Err(ServiceError::Invalid(
+                    "days must be a non-negative number".into(),
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(ServiceError::Invalid(format!(
+                    "days only applies to 'late', not '{status}'"
+                )));
+            }
+            (other, None) => {
+                return Err(ServiceError::Invalid(format!(
+                    "unknown status '{other}'; expected none, late, missing, extended, or excused"
+                )));
+            }
+        };
+        let assignment = self.assignment(key)?;
+        let before = self.find_submission_row(&assignment, student_id).await?;
+        let mut params = SubmissionParams::new().status(status);
+        if let Some(seconds) = seconds {
+            params = params.seconds_late(seconds);
+        }
+        self.canvas()?
+            .update_submission(key.course_id, key.assignment_id, student_id, &params)
+            .await?;
+        let after = self.find_submission_row(&assignment, student_id).await?;
+        self.log_changes(&assignment, &before, &after)?;
+        Ok(SubmissionStatusChange {
+            key,
+            student_id,
+            before,
+            after,
+        })
+    }
+
+    /// The change log written by [`Self::set_submission_status`].
+    pub fn submission_changes(&self, key: AssignmentKey) -> Result<Vec<SubmissionChangeLine>> {
+        let path = self.assignment(key)?.dir.join("logs").join(CHANGE_LOG);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str(line)
+                    .map_err(|e| ServiceError::Invalid(format!("{}: {e}", path.display())))
+            })
+            .collect()
+    }
+
+    async fn submission_rows(&self, assignment: &Assignment) -> Result<Vec<SubmissionRow>> {
+        let names: HashMap<u64, String> = self
+            .pipeline
+            .store
+            .students(assignment.course_id)
+            .map_or_else(
+                |_| HashMap::new(),
+                |all| {
+                    all.into_iter()
+                        .map(|s| (s.id, s.display_name().to_owned()))
+                        .collect()
+                },
+            );
+        let totals = self.content_scores(assignment)?;
+        let subs = self
+            .canvas()?
+            .submissions(assignment.course_id, assignment.id)
+            .await?;
+        Ok(subs
+            .iter()
+            .map(|sub| submission_row(sub, &names, &totals))
+            .collect())
+    }
+
+    async fn find_submission_row(
+        &self,
+        assignment: &Assignment,
+        student_id: u64,
+    ) -> Result<SubmissionRow> {
+        self.submission_rows(assignment)
+            .await?
+            .into_iter()
+            .find(|row| row.student_id == student_id)
+            .ok_or_else(|| {
+                ServiceError::NotFound(format!(
+                    "student {student_id} has no submission in this assignment on Canvas"
+                ))
+            })
+    }
+
+    /// Local rubric totals by student, before Canvas's late deduction.
+    /// Missing settings or a stale grade simply leave the column empty.
+    fn content_scores(&self, assignment: &Assignment) -> Result<HashMap<u64, f64>> {
+        let Some(rubric_name) = self
+            .workspace()
+            .settings(assignment)
+            .ok()
+            .and_then(|s| s.grading.rubric)
+        else {
+            return Ok(HashMap::new());
+        };
+        let rubric = self.workspace().rubric(&rubric_name)?;
+        let store = &self.pipeline.store;
+        let mut totals = HashMap::new();
+        for (id, record) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
+            let Ok(scored) =
+                tata_pipeline::score_student(store, &rubric, assignment.id, id, &record.response)?
+            else {
+                continue;
+            };
+            totals.insert(id, scored.report.total);
+        }
+        Ok(totals)
+    }
+
+    /// Appends one line per changed field; a write that changed nothing or
+    /// failed logs nothing.
+    fn log_changes(
+        &self,
+        assignment: &Assignment,
+        before: &SubmissionRow,
+        after: &SubmissionRow,
+    ) -> Result<()> {
+        let mut lines = Vec::new();
+        let at = now_secs();
+        let source = self.pipeline.source.as_str().to_owned();
+        let mut push = |field: &str, old: serde_json::Value, new: serde_json::Value| {
+            lines.push(SubmissionChangeLine {
+                at,
+                source: source.clone(),
+                student_id: before.student_id,
+                field: field.to_owned(),
+                old,
+                new,
+            });
+        };
+        if before.status != after.status {
+            push(
+                "status",
+                serde_json::json!(before.status),
+                serde_json::json!(after.status),
+            );
+        }
+        if before.seconds_late != after.seconds_late {
+            push(
+                "seconds_late",
+                serde_json::json!(before.seconds_late),
+                serde_json::json!(after.seconds_late),
+            );
+        }
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let dir = assignment.dir.join("logs");
+        std::fs::create_dir_all(&dir)?;
+        let mut text = String::new();
+        for line in &lines {
+            let line = serde_json::to_string(line)
+                .map_err(|e| ServiceError::Invalid(format!("cannot record the change: {e}")))?;
+            text.push_str(&line);
+            text.push('\n');
+        }
+        // One write keeps a crashed append from leaving half a line.
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(CHANGE_LOG))?
+            .write_all(text.as_bytes())?;
+        Ok(())
     }
 
     /// Changes (or with `clear`, restores) one criterion of a student's grade.
@@ -1719,6 +1915,61 @@ fn now_secs() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+const CHANGE_LOG: &str = "submission_changes.jsonl";
+
+/// Whole seconds in `days`; the caller checks the value is finite and not
+/// negative.
+fn days_to_secs(days: f64) -> u64 {
+    std::time::Duration::from_secs_f64(days * 86_400.0).as_secs()
+}
+
+/// The status word Canvas reports; an explicit override wins over its
+/// computed flags.
+fn submission_status(sub: &Submission) -> String {
+    if sub.excused == Some(true) {
+        return "excused".into();
+    }
+    if let Some(status) = sub
+        .late_policy_status
+        .as_deref()
+        .filter(|status| !status.is_empty())
+    {
+        return status.to_owned();
+    }
+    if sub.missing {
+        "missing".into()
+    } else if sub.late {
+        "late".into()
+    } else {
+        "none".into()
+    }
+}
+
+/// One Canvas submission as the CLI, app, and MCP see it.
+fn submission_row(
+    sub: &Submission,
+    names: &HashMap<u64, String>,
+    totals: &HashMap<u64, f64>,
+) -> SubmissionRow {
+    let content = totals.get(&sub.user_id).copied();
+    let deducted = sub.points_deducted.unwrap_or(0.0);
+    SubmissionRow {
+        student_id: sub.user_id,
+        name: names
+            .get(&sub.user_id)
+            .cloned()
+            .or_else(|| sub.user.as_ref().map(|user| user.name.clone()))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| sub.user_id.to_string()),
+        submitted_at: sub.submitted_at.clone(),
+        status: submission_status(sub),
+        seconds_late: sub.seconds_late.unwrap_or(0),
+        points_deducted: deducted,
+        content_score: content,
+        final_score: content.map(|content| content - deducted),
+    }
+}
+
 /// Students per grade band, best band first.
 fn grade_bands(totals: &[f64], max_points: f64) -> Vec<(String, usize)> {
     let mut bands: Vec<(String, usize)> = ["90-100", "80-89", "70-79", "60-69", "0-59"]
@@ -1982,5 +2233,68 @@ fn rubric_view(name: &str, toml: String, rubric: &tata_core::rubric::Rubric) -> 
             })
             .collect(),
         toml,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn sub(value: serde_json::Value) -> Submission {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn status_prefers_an_explicit_override() {
+        let cases = [
+            (json!({"user_id": 1}), "none"),
+            (json!({"user_id": 1, "late": true}), "late"),
+            (json!({"user_id": 1, "missing": true}), "missing"),
+            (
+                json!({"user_id": 1, "late_policy_status": "extended"}),
+                "extended",
+            ),
+            (
+                json!({"user_id": 1, "late_policy_status": "none", "missing": true}),
+                "none",
+            ),
+            (
+                json!({"user_id": 1, "excused": true, "late_policy_status": "late"}),
+                "excused",
+            ),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(submission_status(&sub(value)), expected);
+        }
+    }
+
+    #[test]
+    fn a_row_carries_the_deduction_and_the_local_score() {
+        let names = HashMap::from([(10, "Ada".to_owned())]);
+        let totals = HashMap::from([(10, 5.0)]);
+        let row = submission_row(
+            &sub(json!({
+                "user_id": 10, "late": true, "late_policy_status": "late",
+                "seconds_late": 7200, "points_deducted": 1.5
+            })),
+            &names,
+            &totals,
+        );
+        assert_eq!((row.name.as_str(), row.status.as_str()), ("Ada", "late"));
+        assert_eq!((row.seconds_late, row.points_deducted), (7200, 1.5));
+        assert_eq!((row.content_score, row.final_score), (Some(5.0), Some(3.5)));
+    }
+
+    #[test]
+    fn a_row_without_a_local_grade_has_no_scores() {
+        let row = submission_row(
+            &sub(json!({"user_id": 10, "user": {"id": 10, "name": "Ada"}})),
+            &HashMap::new(),
+            &HashMap::new(),
+        );
+        assert_eq!(row.name, "Ada");
+        assert_eq!((row.content_score, row.final_score), (None, None));
     }
 }

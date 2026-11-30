@@ -1087,3 +1087,123 @@ async fn library_items_rename_with_their_users_and_delete_only_when_unused() {
             .contains(&"exam".to_owned())
     );
 }
+
+/// Canvas as the status writer sees it: one read before the PUT, one after.
+async fn status_canvas() -> (tempfile::TempDir, MockServer) {
+    use wiremock::matchers::{body_json, method};
+
+    let dir = tempfile::tempdir().unwrap();
+    Workspace::init(dir.path()).unwrap();
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    let course = Workspace::open(dir.path())
+        .unwrap()
+        .add_course(1, "Course")
+        .unwrap();
+    Workspace::open(dir.path())
+        .unwrap()
+        .add_assignment(&course, 2, "Lab")
+        .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "user_id": 10, "submitted_at": "2026-11-01T00:00:00Z",
+            "late_policy_status": null, "seconds_late": 0, "points_deducted": 0.0
+        }])))
+        .up_to_n_times(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "late": true,
+            "late_policy_status": "late", "seconds_late": 86_400, "points_deducted": 1.0
+        }])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions/10"))
+        .and(body_json(json!({
+            "submission": {"late_policy_status": "late", "seconds_late_override": 86_400}
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"user_id": 10})))
+        .mount(&canvas)
+        .await;
+    (dir, canvas)
+}
+
+#[tokio::test]
+async fn a_status_write_is_verified_and_logged_line_by_line() {
+    let (dir, _canvas) = status_canvas().await;
+    let writer = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+
+    let change = writer
+        .set_submission_status(KEY, 10, "late", Some(1.0))
+        .await
+        .unwrap();
+    assert_eq!(change.before.status, "none");
+    assert_eq!(change.after.status, "late");
+    assert_eq!(change.after.seconds_late, 86_400);
+    assert_eq!(change.after.points_deducted, 1.0);
+    assert_eq!(change.after.final_score, None, "nothing graded locally yet");
+
+    let lines = writer.submission_changes(KEY).unwrap();
+    assert_eq!(lines.len(), 2, "one line per changed field");
+    assert_eq!(
+        (lines[0].field.as_str(), lines[0].source.as_str()),
+        ("status", "cli")
+    );
+    assert_eq!(
+        (lines[0].old.clone(), lines[0].new.clone()),
+        (json!("none"), json!("late"))
+    );
+    assert_eq!(lines[1].field, "seconds_late");
+    assert_eq!(
+        (lines[1].old.clone(), lines[1].new.clone()),
+        (json!(0), json!(86_400))
+    );
+    assert!(lines[0].at > 0);
+}
+
+#[tokio::test]
+async fn a_rejected_status_write_logs_nothing() {
+    use wiremock::matchers::method;
+
+    let (dir, canvas) = status_canvas().await;
+    let writer = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({
+            "errors": [{"message": "Extended submission status requires the feature to be enabled"}]
+        })))
+        .mount(&canvas)
+        .await;
+
+    let err = writer
+        .set_submission_status(KEY, 10, "extended", None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("requires the feature"), "{err}");
+    assert!(
+        !dir.path()
+            .join("courses/1/2/logs/submission_changes.jsonl")
+            .exists(),
+        "a failed write must not log"
+    );
+    assert!(
+        writer
+            .set_submission_status(KEY, 10, "missing", Some(2.0))
+            .await
+            .is_err(),
+        "days only applies to late"
+    );
+    assert!(
+        writer
+            .set_submission_status(KEY, 10, "absent", None)
+            .await
+            .is_err()
+    );
+}

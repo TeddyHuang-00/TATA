@@ -210,6 +210,47 @@ pub struct GradeView {
     pub criteria: Vec<CriterionGrade>,
 }
 
+/// One student's submission status on Canvas, with TATA's local grade.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct SubmissionRow {
+    pub student_id: u64,
+    pub name: String,
+    pub submitted_at: Option<String>,
+    /// `none`, `late`, `missing`, `extended`, or `excused`.
+    pub status: String,
+    /// Late seconds Canvas counts (0 when on time).
+    pub seconds_late: i64,
+    /// Points Canvas deducts for lateness.
+    pub points_deducted: f64,
+    /// Local rubric total, TA edits applied, before the deduction.
+    pub content_score: Option<f64>,
+    /// `content_score` minus the deduction: what the student will see.
+    pub final_score: Option<f64>,
+}
+
+/// A status write: the student's row before and after.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct SubmissionStatusChange {
+    pub key: AssignmentKey,
+    pub student_id: u64,
+    pub before: SubmissionRow,
+    pub after: SubmissionRow,
+}
+
+/// One line of `logs/submission_changes.jsonl`.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct SubmissionChangeLine {
+    /// Unix seconds.
+    pub at: i64,
+    /// Front end that wrote: `gui`, `cli`, or `mcp`.
+    pub source: String,
+    pub student_id: u64,
+    /// `status` or `seconds_late`.
+    pub field: String,
+    pub old: serde_json::Value,
+    pub new: serde_json::Value,
+}
+
 /// A TA correction. `rating`/`feedback` replace the model's; send
 /// `clear: true` to restore the model's verdict for this criterion.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
