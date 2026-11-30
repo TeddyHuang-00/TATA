@@ -28,7 +28,8 @@ use serde::Serialize;
 use tata_core::{edit::TomlFile, store::Source, workspace::Workspace};
 use tata_pipeline::{Event, ItemStatus, Sink};
 use tata_service::{
-    AssignmentKey, OverrideRequest, PublishOptions, Service, SettingsPatch, StageName, StageState,
+    AssignmentKey, OverrideRequest, PublishOptions, RunOptions, Service, SettingsPatch, StageName,
+    StageState,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -129,11 +130,23 @@ enum Command {
         target: AssignmentKey,
         #[arg(long, short, value_delimiter = ',')]
         stages: Vec<StageArg>,
+        /// Grade every student again, even when nothing changed.
+        #[arg(long)]
+        force: bool,
+        /// Grade only this student again (implies --force for them).
+        #[arg(long, value_name = "UID")]
+        student: Option<u64>,
     },
     /// Print a student's converted submission.
     Submission { target: AssignmentKey, student: u64 },
     /// Show a student's grade, criterion by criterion.
-    Grade { target: AssignmentKey, student: u64 },
+    Grade {
+        target: AssignmentKey,
+        student: u64,
+        /// Grade this student again first, even if nothing changed.
+        #[arg(long)]
+        force: bool,
+    },
     /// Change one criterion of a student's grade (or --clear to restore the
     /// model's).
     Override {
@@ -157,6 +170,8 @@ enum Command {
     },
     /// Class statistics and how students did on each criterion.
     Analyze { target: AssignmentKey },
+    /// Write each graded student's effective grade as JSON under export/.
+    Export { target: AssignmentKey },
     /// Publish grades to Canvas. Without --yes this is a dry run that sends
     /// nothing.
     Publish {
@@ -692,7 +707,11 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         Command::Status {
             target: Some(target),
         } => {
-            let status = open(&root, Source::Cli)?.assignment_status(target)?;
+            let service = open(&root, Source::Cli)?;
+            for issue in service.settings_issues(target)? {
+                eprintln!("warning: {issue}");
+            }
+            let status = service.assignment_status(target)?;
             emit(json, &status, print_assignment)?;
         }
         Command::Courses { all } => {
@@ -788,10 +807,30 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
             })?;
         }
-        Command::Run { target, stages } => {
+        Command::Run {
+            target,
+            stages,
+            force,
+            student,
+        } => {
             let service = open(&root, Source::Cli)?;
             let stages: Vec<StageName> = stages.into_iter().map(Into::into).collect();
-            let summaries = run(&service, target, &stages, json).await?;
+            for issue in service.settings_issues(target)? {
+                eprintln!("warning: {issue}");
+            }
+            if force && !(stages.is_empty() || stages.contains(&StageName::Grade)) {
+                eprintln!(
+                    "warning: --force only applies to the grade stage, which is not in this run"
+                );
+            }
+            let summaries = run(
+                &service,
+                target,
+                &stages,
+                RunOptions { force, student },
+                json,
+            )
+            .await?;
             let failed = summaries.iter().any(|s| s.failed > 0);
             emit(json, &summaries, |_| {
                 if failed {
@@ -806,8 +845,26 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             let view = open(&root, Source::Cli)?.submission(target, student)?;
             emit(json, &view, |v| println!("{}", v.markdown))?;
         }
-        Command::Grade { target, student } => {
-            let view = open(&root, Source::Cli)?.grade(target, student)?;
+        Command::Grade {
+            target,
+            student,
+            force,
+        } => {
+            let service = open(&root, Source::Cli)?;
+            if force {
+                run(
+                    &service,
+                    target,
+                    &[StageName::Grade],
+                    RunOptions {
+                        force: true,
+                        student: Some(student),
+                    },
+                    json,
+                )
+                .await?;
+            }
+            let view = service.grade(target, student)?;
             emit(json, &view, print_grade)?;
         }
         Command::Override {
@@ -892,30 +949,17 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             })?;
         }
         Command::Analyze { target } => {
-            let a = open(&root, Source::Cli)?.analysis(target)?;
-            emit(json, &a, |a| {
+            let service = open(&root, Source::Cli)?;
+            let a = service.write_analysis(target)?;
+            emit(json, &a, |a| print!("{}", tata_service::analysis_text(a)))?;
+        }
+        Command::Export { target } => {
+            let manifest = open(&root, Source::Cli)?.export_grades(target)?;
+            emit(json, &manifest, |m| {
                 println!(
-                    "{} graded · mean {:.1} · median {:.1} · sd {:.1} · range {:.1}–{:.1} of {}",
-                    a.graded, a.mean, a.median, a.stdev, a.lowest, a.highest, a.max_points
+                    "Exported {} grade(s) to export/ ({} skipped).",
+                    m.students, m.skipped
                 );
-                let bands: Vec<String> = a.bands.iter().map(|(b, n)| format!("{b}: {n}")).collect();
-                println!("bands  {}", bands.join("  "));
-                if a.edited > 0 {
-                    println!("{} student(s) have hand edits", a.edited);
-                }
-                for c in &a.criteria {
-                    let counts: Vec<String> =
-                        c.ratings.iter().map(|(l, n)| format!("{l} {n}")).collect();
-                    println!(
-                        "\n{} ({} pts): avg {:.0} %, full credit {:.0} %, zero {:.0} %\n  {}",
-                        c.name,
-                        c.points,
-                        c.mean_percent,
-                        c.full_credit,
-                        c.zero_credit,
-                        counts.join(" · ")
-                    );
-                }
             })?;
         }
         Command::Publish {
@@ -924,7 +968,11 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             verify_only,
             missing_only,
         } => {
-            let report = open(&root, Source::Cli)?
+            let service = open(&root, Source::Cli)?;
+            for issue in service.settings_issues(target)? {
+                eprintln!("warning: {issue}");
+            }
+            let report = service
                 .publish_grades(
                     target,
                     PublishOptions {
@@ -1139,6 +1187,7 @@ async fn run(
     service: &Service,
     target: AssignmentKey,
     stages: &[StageName],
+    options: RunOptions,
     json: bool,
 ) -> Result<Vec<tata_service::StageSummary>> {
     let cancel = CancellationToken::new();
@@ -1231,7 +1280,7 @@ async fn run(
             }
         })
     };
-    Ok(service.run(target, stages, &cancel, &sink).await?)
+    Ok(service.run(target, stages, options, &cancel, &sink).await?)
 }
 
 #[cfg(test)]

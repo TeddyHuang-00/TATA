@@ -18,8 +18,8 @@ use tata_llm::{GradeInput, Grader, ImageInput, Usage};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Event, ItemStatus, Pipeline, PipelineError, Sink, Stage, Summary, hooks::HookRunner, io_err,
-    processed_files, report,
+    Event, GradeScope, ItemStatus, Pipeline, PipelineError, Sink, Stage, Summary,
+    hooks::HookRunner, io_err, processed_files, report,
 };
 
 /// What the store remembers about a grading run.
@@ -47,12 +47,19 @@ struct Job {
 pub(crate) async fn run(
     pipeline: &Pipeline,
     assignment: &Assignment,
+    scope: GradeScope,
     cancel: &CancellationToken,
     sink: &Sink,
 ) -> Result<Summary, PipelineError> {
+    let mut students = processed_files(assignment);
+    if let Some(student) = scope.student {
+        students.retain(|(id, _)| *id == student);
+        if students.is_empty() {
+            return Err(PipelineError::NoSubmission(student));
+        }
+    }
     let settings = pipeline.workspace.settings(assignment)?;
     let job = Arc::new(prepare(pipeline, assignment, &settings)?);
-    let students = processed_files(assignment);
     sink(Event::StageStarted {
         stage: Stage::Grade,
         total: students.len(),
@@ -70,11 +77,12 @@ pub(crate) async fn run(
     let mut results = futures::stream::iter(students)
         .map(|(student_id, path)| {
             let job = Arc::clone(&job);
+            let force = scope.force || scope.student == Some(student_id);
             async move {
                 if cancel.is_cancelled() {
                     return None;
                 }
-                let result = grade_one(pipeline, assignment, &job, student_id, &path).await;
+                let result = grade_one(pipeline, assignment, &job, student_id, &path, force).await;
                 Some((student_id, result))
             }
         })
@@ -336,6 +344,7 @@ async fn grade_one(
     job: &Job,
     student_id: u64,
     markdown_path: &Path,
+    force: bool,
 ) -> Result<(ItemStatus, Usage), PipelineError> {
     let student = std::fs::read_to_string(markdown_path).map_err(io_err(markdown_path))?;
     let (hash, images) = student_hash(pipeline, assignment, job, student_id, markdown_path)?;
@@ -356,10 +365,13 @@ async fn grade_one(
         )?;
         return Ok((ItemStatus::Failed(message), Usage::default()));
     }
-    let cached: Option<GradeRecord> =
+    let cached: Option<GradeRecord> = if force {
+        None
+    } else {
         pipeline
             .store
-            .cached(assignment.id, student_id, StoreStage::Grade, &hash)?;
+            .cached(assignment.id, student_id, StoreStage::Grade, &hash)?
+    };
     if cached.is_some() {
         return Ok((ItemStatus::Cached, Usage::default()));
     }
@@ -486,6 +498,8 @@ pub fn load_grades(
     pipeline: &Pipeline,
     assignment_id: u64,
 ) -> Result<Vec<(u64, GradeRecord)>, PipelineError> {
+    // Hash-blind: a grade whose submission changed after grading is used as-is
+    // by score/publish/export.
     Ok(pipeline
         .store
         .stage_results(assignment_id, StoreStage::Grade)?

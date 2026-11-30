@@ -286,6 +286,16 @@ pub struct StageSummary {
     pub cancelled: bool,
 }
 
+/// Which grades a run should redo.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(default)]
+pub struct RunOptions {
+    /// Re-grade every student even when inputs are unchanged.
+    pub force: bool,
+    /// Re-grade only this student (never cached).
+    pub student: Option<u64>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JobState {
@@ -526,6 +536,9 @@ pub struct CriterionAnalysis {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct Analysis {
     pub key: AssignmentKey,
+    /// Unix seconds when the numbers were computed.
+    #[serde(default)]
+    pub computed_at: i64,
     pub graded: usize,
     pub max_points: f64,
     pub mean: f64,
@@ -538,6 +551,27 @@ pub struct Analysis {
     pub criteria: Vec<CriterionAnalysis>,
     /// Students with at least one hand edit.
     pub edited: usize,
+}
+
+/// One student's exported effective grade.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct StudentExport {
+    pub rubric: String,
+    /// Effective grade: TA overrides applied, model verdicts kept.
+    pub grade: GradeView,
+}
+
+/// Summary of a grade export.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct ExportManifest {
+    pub key: AssignmentKey,
+    pub rubric: String,
+    /// Student JSON files written.
+    pub students: usize,
+    /// Graded students left out because their grade no longer fits the rubric.
+    pub skipped: usize,
+    /// Unix seconds.
+    pub exported_at: i64,
 }
 
 /// A rubric drafted by the model from the assignment instructions.

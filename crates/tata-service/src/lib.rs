@@ -360,6 +360,18 @@ impl Service {
         })
     }
 
+    /// Settings problems (warnings, never fatal) for an assignment's run.
+    pub fn settings_issues(&self, key: AssignmentKey) -> Result<Vec<String>> {
+        let assignment = self.assignment(key)?;
+        Ok(self
+            .workspace()
+            .settings(&assignment)?
+            .issues()
+            .into_iter()
+            .map(|i| i.to_string())
+            .collect())
+    }
+
     pub fn submission(&self, key: AssignmentKey, student_id: u64) -> Result<SubmissionView> {
         let assignment = self.assignment(key)?;
         let markdown_path = assignment.processed_dir().join(format!("{student_id}.md"));
@@ -1010,6 +1022,7 @@ impl Service {
         let criteria = criterion_analysis(&rubric, &reports);
         Ok(Analysis {
             key,
+            computed_at: now_secs(),
             graded: totals.len(),
             max_points,
             mean,
@@ -1021,6 +1034,82 @@ impl Service {
             criteria,
             edited,
         })
+    }
+
+    /// Computes the analysis and writes `logs/meta_analysis.{json,md}`.
+    pub fn write_analysis(&self, key: AssignmentKey) -> Result<Analysis> {
+        let analysis = self.analysis(key)?;
+        let dir = self.assignment(key)?.dir.join("logs");
+        std::fs::create_dir_all(&dir)?;
+        let json = serde_json::to_string_pretty(&analysis)
+            .map_err(|e| ServiceError::Invalid(format!("cannot encode the analysis: {e}")))?;
+        std::fs::write(dir.join("meta_analysis.json"), json + "\n")?;
+        std::fs::write(dir.join("meta_analysis.md"), analysis_text(&analysis))?;
+        Ok(analysis)
+    }
+
+    /// Writes one JSON file per graded student into `export/`, plus a
+    /// manifest. Reuses [`Service::grade`], so overrides apply as they do in
+    /// the app.
+    pub fn export_grades(&self, key: AssignmentKey) -> Result<ExportManifest> {
+        let assignment = self.assignment(key)?;
+        let rubric = self.grading_setup(key)?.rubric.ok_or_else(|| {
+            ServiceError::Invalid("no rubric is chosen for this assignment".into())
+        })?;
+        let dir = assignment.dir.join("export");
+        std::fs::create_dir_all(&dir)?;
+        let mut students = 0;
+        let mut skipped = 0;
+        let mut written = Vec::new();
+        for (student_id, _) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
+            let grade = match self.grade(key, student_id) {
+                Ok(grade) => grade,
+                // A grade that no longer fits the rubric is not effective.
+                Err(ServiceError::Invalid(_)) => {
+                    skipped += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let export = StudentExport {
+                rubric: rubric.clone(),
+                grade,
+            };
+            let json = serde_json::to_string_pretty(&export).map_err(|e| {
+                ServiceError::Invalid(format!("cannot encode student {student_id}: {e}"))
+            })?;
+            let path = dir.join(format!("{student_id}.json"));
+            let tmp = path.with_extension("part~");
+            std::fs::write(&tmp, json + "\n")?;
+            std::fs::rename(&tmp, &path)?;
+            written.push(path);
+            students += 1;
+        }
+        // A student who is no longer graded must not keep an exported file.
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "json")
+                && entry.file_name() != "manifest.json"
+                && !written.contains(&path)
+            {
+                std::fs::remove_file(path)?;
+            }
+        }
+        let manifest = ExportManifest {
+            key,
+            rubric,
+            students,
+            skipped,
+            exported_at: now_secs(),
+        };
+        let json = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| ServiceError::Invalid(format!("cannot encode the manifest: {e}")))?;
+        let path = dir.join("manifest.json");
+        let tmp = path.with_extension("part~");
+        std::fs::write(&tmp, json + "\n")?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(manifest)
     }
 
     // ----- publishing -----
@@ -1465,6 +1554,7 @@ impl Service {
         &self,
         key: AssignmentKey,
         stages: &[StageName],
+        options: RunOptions,
         cancel: &CancellationToken,
         sink: &Sink,
     ) -> Result<Vec<StageSummary>> {
@@ -1474,9 +1564,13 @@ impl Service {
         } else {
             stages.iter().copied().map(Into::into).collect()
         };
+        let grade = tata_pipeline::GradeScope {
+            force: options.force,
+            student: options.student,
+        };
         Ok(self
             .pipeline
-            .run_stages(&stages, &assignment, cancel, sink)
+            .run_stages_with(&stages, &assignment, grade, cancel, sink)
             .await?
             .into_iter()
             .map(|(stage, s)| summary(stage, s))
@@ -1485,7 +1579,12 @@ impl Service {
 
     /// Starts stages in the background and returns a job id to poll with
     /// [`Service::job_status`]. Must be called inside a tokio runtime.
-    pub fn start_run(&self, key: AssignmentKey, stages: Vec<StageName>) -> Result<JobStatus> {
+    pub fn start_run(
+        &self,
+        key: AssignmentKey,
+        stages: Vec<StageName>,
+        options: RunOptions,
+    ) -> Result<JobStatus> {
         self.assignment(key)?; // fail fast on an unknown assignment
         if let Some(lock) = self.pipeline.store.run_lock(key.assignment_id)? {
             return Err(ServiceError::Store(tata_core::store::StoreError::Locked(
@@ -1530,7 +1629,7 @@ impl Service {
         });
         let service = self.clone();
         tokio::spawn(async move {
-            let result = service.run(key, &stages, &cancel, &sink).await;
+            let result = service.run(key, &stages, options, &cancel, &sink).await;
             if let Some(job) = service
                 .jobs
                 .lock()
@@ -1581,6 +1680,43 @@ impl Service {
         }
         self.job_status(job_id)
     }
+}
+
+/// Human-readable analysis, exactly as `tata analyze` prints it.
+pub fn analysis_text(a: &Analysis) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} graded · mean {:.1} · median {:.1} · sd {:.1} · range {:.1}–{:.1} of {}",
+        a.graded, a.mean, a.median, a.stdev, a.lowest, a.highest, a.max_points
+    );
+    let bands: Vec<String> = a.bands.iter().map(|(b, n)| format!("{b}: {n}")).collect();
+    let _ = writeln!(out, "bands  {}", bands.join("  "));
+    if a.edited > 0 {
+        let _ = writeln!(out, "{} student(s) have hand edits", a.edited);
+    }
+    for c in &a.criteria {
+        let counts: Vec<String> = c.ratings.iter().map(|(l, n)| format!("{l} {n}")).collect();
+        let _ = writeln!(
+            out,
+            "\n{} ({} pts): avg {:.0} %, full credit {:.0} %, zero {:.0} %\n  {}",
+            c.name,
+            c.points,
+            c.mean_percent,
+            c.full_credit,
+            c.zero_credit,
+            counts.join(" · ")
+        );
+    }
+    out
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 /// Students per grade band, best band first.

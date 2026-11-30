@@ -11,7 +11,7 @@ use tata_core::{
     store::{GradeOverride, Source, Stage as StoreStage},
     workspace::{Assignment, LibraryKind, Workspace},
 };
-use tata_pipeline::{Event, ItemStatus, Pipeline, Secrets, Sink, Stage, Summary};
+use tata_pipeline::{Event, GradeScope, ItemStatus, Pipeline, Secrets, Sink, Stage, Summary};
 use tokio_util::sync::CancellationToken;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate, matchers::path};
 
@@ -201,6 +201,87 @@ async fn convert_grade_score_end_to_end() {
         (3, 2, 1)
     );
     assert_eq!(*f.calls.lock().unwrap(), calls_before + 1);
+}
+
+#[tokio::test]
+async fn forced_grades_ignore_the_cache_and_one_student_can_be_targeted() {
+    let f = fixture().await;
+    f.run(&[Stage::Convert, Stage::Grade]).await;
+    let calls = *f.calls.lock().unwrap();
+
+    // Unchanged inputs: only the failed student reaches the model again.
+    let again = f.run(&[Stage::Grade]).await;
+    assert_eq!((again[0].1.cached, again[0].1.failed), (2, 1));
+    assert_eq!(*f.calls.lock().unwrap(), calls + 1);
+
+    let forced = f
+        .pipeline
+        .run_stages_with(
+            &[Stage::Grade],
+            &f.assignment,
+            GradeScope {
+                force: true,
+                student: None,
+            },
+            &CancellationToken::new(),
+            &f.sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (forced[0].1.done, forced[0].1.cached, forced[0].1.failed),
+        (2, 0, 1)
+    );
+    assert_eq!(*f.calls.lock().unwrap(), calls + 1 + 3);
+
+    let before = *f.calls.lock().unwrap();
+    let one = f
+        .pipeline
+        .run_stages_with(
+            &[Stage::Grade],
+            &f.assignment,
+            GradeScope {
+                force: false,
+                student: Some(11),
+            },
+            &CancellationToken::new(),
+            &f.sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!((one[0].1.done, one[0].1.cached, one[0].1.failed), (1, 0, 0));
+    let started = f.events.lock().unwrap().iter().rev().find_map(|e| match e {
+        Event::StageStarted {
+            stage: Stage::Grade,
+            total,
+        } => Some(*total),
+        _ => None,
+    });
+    assert_eq!(started, Some(1), "only the targeted student is offered");
+    assert_eq!(*f.calls.lock().unwrap(), before + 1);
+}
+
+#[tokio::test]
+async fn targeting_a_student_without_a_converted_submission_fails_clearly() {
+    let f = fixture().await;
+    let err = f
+        .pipeline
+        .run_stages_with(
+            &[Stage::Grade],
+            &f.assignment,
+            GradeScope {
+                force: false,
+                student: Some(99),
+            },
+            &CancellationToken::new(),
+            &f.sink,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "student 99 has no converted submission; run fetch and convert first"
+    );
 }
 
 #[tokio::test]

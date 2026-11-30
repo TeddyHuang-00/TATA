@@ -13,10 +13,10 @@ use tata_core::{
     store::{Source, Student, Submission},
     workspace::{LibraryKind, Workspace},
 };
-use tata_pipeline::Secrets;
+use tata_pipeline::{Secrets, Sink};
 use tata_service::{
-    AssignmentKey, JobState, OverrideRequest, PublishOptions, Service, SettingsPatch, StageName,
-    StageState,
+    AssignmentKey, JobState, OverrideRequest, PublishOptions, RunOptions, Service, SettingsPatch,
+    StageName, StageState,
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -163,6 +163,7 @@ async fn agent_workflow_configure_run_inspect_override() {
         .start_run(
             KEY,
             vec![StageName::Convert, StageName::Grade, StageName::Score],
+            RunOptions::default(),
         )
         .unwrap();
     let done = wait(&service, job.job_id).await;
@@ -442,7 +443,11 @@ async fn graded(service: &Service) {
         )
         .unwrap();
     let job = service
-        .start_run(KEY, vec![StageName::Convert, StageName::Grade])
+        .start_run(
+            KEY,
+            vec![StageName::Convert, StageName::Grade],
+            RunOptions::default(),
+        )
         .unwrap();
     assert_eq!(wait(service, job.job_id).await.state, JobState::Finished);
     service
@@ -457,6 +462,131 @@ async fn graded(service: &Service) {
             },
         )
         .unwrap();
+}
+
+#[tokio::test]
+async fn analyze_writes_json_and_markdown_artifacts() {
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+
+    let analysis = service.write_analysis(KEY).unwrap();
+    assert!(analysis.computed_at > 0);
+    let logs = dir.path().join("courses/1/2/logs");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(logs.join("meta_analysis.json")).unwrap())
+            .unwrap();
+    assert_eq!(json["key"]["course_id"], 1);
+    assert_eq!(json["key"]["assignment_id"], 2);
+    assert_eq!(json["graded"], 1);
+    assert_eq!(json["max_points"], 10.0);
+    assert!(json["computed_at"].as_i64().unwrap() > 0);
+    let md = std::fs::read_to_string(logs.join("meta_analysis.md")).unwrap();
+    assert!(md.contains("1 graded"), "{md}");
+    assert!(md.contains("Q1 (6 pts)"), "{md}");
+}
+
+#[tokio::test]
+async fn export_reuses_the_effective_grade_with_its_override() {
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+
+    let manifest = service.export_grades(KEY).unwrap();
+    assert_eq!(
+        (
+            manifest.rubric.as_str(),
+            manifest.students,
+            manifest.skipped
+        ),
+        ("lab", 1, 0)
+    );
+    let write_dir = dir.path().join("courses/1/2/export");
+    let exported: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(write_dir.join("10.json")).unwrap()).unwrap();
+    assert_eq!(exported["rubric"], "lab");
+    assert_eq!(exported["grade"]["total"], 10.0);
+    let style = &exported["grade"]["criteria"][1];
+    assert_eq!(style["criterion"], "style");
+    assert_eq!(style["rating"], "correct", "override applied");
+    assert_eq!(style["model_rating"], "partial");
+    assert_eq!(style["feedback"], "Clear names.");
+    assert_eq!(style["points"], 4.0);
+    assert_eq!(style["edit"]["source"], "mcp");
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(write_dir.join("manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(stored["students"], 1);
+    assert_eq!(stored["rubric"], "lab");
+    assert_eq!(stored["key"]["assignment_id"], 2);
+}
+
+#[tokio::test]
+async fn export_removes_files_the_run_did_not_produce() {
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let write_dir = dir.path().join("courses/1/2/export");
+    service.export_grades(KEY).unwrap();
+    std::fs::write(write_dir.join("99.json"), "{}").unwrap();
+
+    let manifest = service.export_grades(KEY).unwrap();
+    assert_eq!(manifest.students, 1);
+    assert!(!write_dir.join("99.json").exists(), "stale file removed");
+    assert!(write_dir.join("10.json").exists());
+    assert!(!write_dir.join("11.json").exists(), "ungraded: no file");
+}
+
+#[tokio::test]
+async fn export_prunes_a_student_who_is_no_longer_ok() {
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let write_dir = dir.path().join("courses/1/2/export");
+    service.export_grades(KEY).unwrap();
+    assert!(write_dir.join("10.json").exists());
+    // A criterion the stored model answer never covered makes the grade
+    // skipped.
+    std::fs::write(
+        dir.path().join("library/rubrics/lab.toml"),
+        "[[criterion]]\nname = 'Q1'\ndesc = 'Loads data'\nrating = 'binary'\npts = 6\n\
+         [[criterion]]\nname = 'Style'\ndesc = 'Readable'\nrating = 'ternary'\npts = 4\n\
+         [[criterion]]\nname = 'Extra'\ndesc = 'Never answered'\nrating = 'binary'\npts = 1\n",
+    )
+    .unwrap();
+
+    let manifest = service.export_grades(KEY).unwrap();
+    assert_eq!((manifest.students, manifest.skipped), (0, 1));
+    assert!(!write_dir.join("10.json").exists(), "skipped: no file");
+}
+
+#[tokio::test]
+async fn settings_issues_are_warnings_not_failures() {
+    let (dir, _llm, service) = fixture().await;
+    std::fs::write(
+        dir.path().join("courses/1/2/assignment.toml"),
+        "[assignment]\nid = 2\nname = 'Lab'\n[grading]\nrubric = 'lab'\nprovider = 'mock'\n\
+         max_parallel = 0\n",
+    )
+    .unwrap();
+
+    let issues = service.settings_issues(KEY).unwrap();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.contains("grading.max_parallel") && i.contains("between 1 and 64")),
+        "{issues:?}"
+    );
+    let sink: Sink = Arc::new(|_| {});
+    let stages = service
+        .run(
+            KEY,
+            &[StageName::Grade],
+            RunOptions::default(),
+            &tokio_util::sync::CancellationToken::new(),
+            &sink,
+        )
+        .await
+        .unwrap();
+    assert_eq!(stages.len(), 1, "run still proceeds");
+    // The CLI prints warnings from here; nothing in the report carries them.
+    assert_eq!(service.settings_issues(KEY).unwrap(), issues);
 }
 
 #[tokio::test]

@@ -68,6 +68,15 @@ pub enum ItemStatus {
     Failed(String),
 }
 
+/// Grades to redo regardless of the cached input hash.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GradeScope {
+    /// Re-grade every student, cached or not.
+    pub force: bool,
+    /// Re-grade only this student (never cached).
+    pub student: Option<u64>,
+}
+
 /// Progress reported while a stage runs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Event {
@@ -163,6 +172,8 @@ pub enum PipelineError {
     NotReady(Vec<&'static str>),
     #[error("Canvas is not set up: {0}")]
     CanvasSetup(String),
+    #[error("student {0} has no converted submission; run fetch and convert first")]
+    NoSubmission(u64),
     #[error(transparent)]
     Grader(#[from] tata_llm::GradeError),
     #[error("the reference answer could not be read: {0}")]
@@ -254,20 +265,22 @@ impl Pipeline {
         sink: &Sink,
     ) -> Result<Summary, PipelineError> {
         let _lock = self.lock(assignment.id)?;
-        self.run_unlocked(stage, assignment, cancel, sink).await
+        self.run_unlocked(stage, assignment, GradeScope::default(), cancel, sink)
+            .await
     }
 
     async fn run_unlocked(
         &self,
         stage: Stage,
         assignment: &Assignment,
+        grade: GradeScope,
         cancel: &CancellationToken,
         sink: &Sink,
     ) -> Result<Summary, PipelineError> {
         match stage {
             Stage::Fetch => fetch::run(self, assignment, cancel, sink).await,
             Stage::Convert => convert::run(self, assignment, cancel, sink).await,
-            Stage::Grade => grade::run(self, assignment, cancel, sink).await,
+            Stage::Grade => grade::run(self, assignment, grade, cancel, sink).await,
             Stage::Score => score::run(self, assignment, cancel, sink).await,
         }
     }
@@ -289,10 +302,25 @@ impl Pipeline {
         cancel: &CancellationToken,
         sink: &Sink,
     ) -> Result<Vec<(Stage, Summary)>, PipelineError> {
+        self.run_stages_with(stages, assignment, GradeScope::default(), cancel, sink)
+            .await
+    }
+
+    /// [`Self::run_stages`] with grades forced or narrowed to one student.
+    pub async fn run_stages_with(
+        &self,
+        stages: &[Stage],
+        assignment: &Assignment,
+        grade: GradeScope,
+        cancel: &CancellationToken,
+        sink: &Sink,
+    ) -> Result<Vec<(Stage, Summary)>, PipelineError> {
         let _lock = self.lock(assignment.id)?;
         let mut out = Vec::new();
         for &stage in stages {
-            let summary = self.run_unlocked(stage, assignment, cancel, sink).await?;
+            let summary = self
+                .run_unlocked(stage, assignment, grade, cancel, sink)
+                .await?;
             out.push((stage, summary));
             if summary.cancelled {
                 break;

@@ -17,9 +17,9 @@ use rmcp::{
 use serde::{Deserialize, Serialize};
 use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
-    CourseSimilarity, GradeView, GradingSetup, JobStatus, OverrideRequest, PairComparison,
-    PublishOptions, PublishReport, RubricDraft, RubricView, Service, SettingsPatch,
-    SimilarityReport, StageName, SubmissionView, WorkspaceStatus,
+    CourseSimilarity, ExportManifest, GradeView, GradingSetup, JobStatus, OverrideRequest,
+    PairComparison, PublishOptions, PublishReport, RubricDraft, RubricView, RunOptions, Service,
+    SettingsPatch, SimilarityReport, StageName, SubmissionView, WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
@@ -104,6 +104,11 @@ struct RunParams {
     /// Stages to run in order; empty or absent means all four.
     #[serde(default)]
     stages: Vec<StageName>,
+    /// Grade every student again, even when nothing changed.
+    #[serde(default)]
+    force: bool,
+    /// Grade only this student again (implies not cached).
+    student_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -392,7 +397,14 @@ impl TataMcp {
             course_id: p.course_id,
             assignment_id: p.assignment_id,
         };
-        ok(self.service.start_run(key, p.stages))
+        ok(self.service.start_run(
+            key,
+            p.stages,
+            RunOptions {
+                force: p.force,
+                student: p.student_id,
+            },
+        ))
     }
 
     #[tool(
@@ -427,6 +439,14 @@ impl TataMcp {
     )]
     async fn analyze_assignment(&self, Parameters(t): Parameters<Target>) -> ToolResult<Analysis> {
         ok(self.service.analysis(t.key()))
+    }
+
+    #[tool(
+        description = "Write every graded student's effective grade (overrides applied, model verdicts and reasoning kept) as export/<student id>.json plus export/manifest.json, and return the manifest.",
+        annotations(destructive_hint = false, idempotent_hint = true)
+    )]
+    async fn export_grades(&self, Parameters(t): Parameters<Target>) -> ToolResult<ExportManifest> {
+        ok(self.service.export_grades(t.key()))
     }
 
     #[tool(
