@@ -6,7 +6,6 @@ use ely_core::{
     buttons::{Button, ButtonVariant, IconButton},
     data_display::Tone,
     feedback::EmptyState,
-    layout::Page,
     motion::ProgressBar,
     primitives::{Icon, IconName, Tooltip},
     theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
@@ -24,7 +23,7 @@ use crate::{
     views::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
-        widgets::{label, tag},
+        widgets::{Page, label, tag},
     },
 };
 

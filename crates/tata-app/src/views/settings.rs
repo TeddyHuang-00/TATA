@@ -4,7 +4,6 @@
 use ely_core::{
     buttons::{Button, ButtonVariant, SegmentedControl},
     data_display::{Badge, Tone},
-    layout::Page,
     primitives::IconName,
     theme::{ActiveTheme, ControlSize, Radius, TextSize},
     typography::Caption,
@@ -22,6 +21,7 @@ use crate::{
         settings_form::{Level, Part, SettingsForm},
         setup::{SetupCard, SetupView},
         shell::logo,
+        widgets::Page,
     },
 };
 

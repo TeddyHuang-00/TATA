@@ -9,7 +9,6 @@ use ely_core::{
     buttons::{Button, ButtonVariant, ConfirmButton, ConfirmMode},
     data_display::{Badge, Tone},
     forms::{Input, InputEvent, TextInput},
-    layout::Page,
     primitives::{Icon, IconName},
     theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
     typography::Caption,
@@ -27,7 +26,7 @@ use tata_service::Service;
 
 use crate::{
     state::AppState,
-    views::{layout::Width, rubric_editor::RubricEditor},
+    views::{layout::Width, rubric_editor::RubricEditor, widgets::Page},
 };
 
 const NEW_PROMPT: &str =

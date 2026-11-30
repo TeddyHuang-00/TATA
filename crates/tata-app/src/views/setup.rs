@@ -10,7 +10,6 @@ use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
     forms::{Choice, Input, Select, TextInput},
-    layout::Page,
     primitives::IconName,
     theme::{ActiveTheme, ControlSize, Radius, TextSize},
     typography::Caption,
@@ -27,7 +26,7 @@ use tata_secrets::KeyringSecrets;
 
 use crate::{
     state::{AppState, run_io},
-    views::shell::short_course_name,
+    views::{shell::short_course_name, widgets::Page},
 };
 
 enum Canvas {

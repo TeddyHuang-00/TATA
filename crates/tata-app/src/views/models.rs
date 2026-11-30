@@ -769,10 +769,9 @@ impl Render for ModelsView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(Caption::new(
+                    .child(div().flex_1().min_w_0().child(Caption::new(
                         "The language models TATA can grade with. The default is used unless a course or assignment picks another.",
-                    ))
-                    .child(div().flex_1())
+                    )))
                     .when(self.editor.is_none(), |d| {
                         d.child(
                             Button::new("model-add", "Add a model")

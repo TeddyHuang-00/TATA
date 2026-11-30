@@ -5,7 +5,6 @@ use ely_core::{
     buttons::{Button, ButtonVariant, IconButton},
     data_display::{Badge, Tone},
     forms::{Choice, Select},
-    layout::Page,
     motion::ProgressBar,
     primitives::{Icon, IconName, Tooltip},
     theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
@@ -31,7 +30,7 @@ use crate::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
         similarity::SimilarityView,
-        widgets::{label, tag},
+        widgets::{Page, label, tag},
     },
 };
 

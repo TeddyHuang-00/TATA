@@ -5,7 +5,101 @@ use ely_core::{
     primitives::{Icon, IconName},
     theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
 };
-use gpui_kit::{App, Div, FontWeight, IntoElement, ParentElement, Styled, div};
+use gpui_kit::{
+    AnyElement, App, Div, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div,
+};
+
+/// A page: header with title, note and actions, then the body.
+///
+/// Ely's `Page` lets a long title push the actions off screen; here the title
+/// gives way (truncated) and the actions keep their width.
+#[derive(IntoElement)]
+pub struct Page {
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    actions: Vec<AnyElement>,
+    body: Vec<AnyElement>,
+}
+
+impl Page {
+    pub fn new(title: impl Into<SharedString>) -> Self {
+        Self {
+            title: title.into(),
+            subtitle: None,
+            actions: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    /// A note under the title.
+    pub fn subtitle(mut self, text: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(text.into());
+        self
+    }
+
+    /// Adds an action at the header's end.
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+}
+
+impl ParentElement for Page {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.body.extend(elements);
+    }
+}
+
+impl RenderOnce for Page {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let title = div()
+            .w_full()
+            .whitespace_normal()
+            .text_size(theme.text_size(TextSize::Xxl))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(self.title);
+        // The subtitle shares its row with the actions, so a long course name
+        // wraps instead of squeezing them out; the title keeps a row of its
+        // own.
+        let mut row = div().flex().items_center().gap_6().child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .text_size(theme.text_size(TextSize::Md))
+                .text_color(theme.colors.fg_muted)
+                .children(self.subtitle),
+        );
+        row = row.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .children(self.actions),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_8()
+            .px_10()
+            .py_8()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .pb_6()
+                    .border_b_1()
+                    .border_color(theme.colors.border)
+                    .child(title)
+                    .child(row),
+            )
+            .child(div().flex().flex_col().gap_6().children(self.body))
+    }
+}
 
 /// Fill and text colors of a tone.
 pub fn tone_colors(tone: Tone, cx: &App) -> (gpui_kit::Hsla, gpui_kit::Hsla) {

@@ -257,11 +257,16 @@ impl Render for ReviewView {
             .child(
                 div()
                     .flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
                     .gap_3()
                     .child(back)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_size(theme.text_size(TextSize::Lg))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(loaded.name.clone()),
@@ -271,6 +276,7 @@ impl Render for ReviewView {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_1()
                     .child(nav(
