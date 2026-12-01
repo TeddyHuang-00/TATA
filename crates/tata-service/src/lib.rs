@@ -1055,6 +1055,20 @@ impl Service {
 
     // ----- rubrics on Canvas -----
 
+    /// A Canvas rubric another assignment of the course already uses for
+    /// this library rubric (so publishing attaches it instead of a copy).
+    fn sibling_rubric(&self, assignment: &Assignment, rubric_name: &str) -> Option<u64> {
+        let ws = self.workspace();
+        let course = ws.course(assignment.course_id).ok()?;
+        ws.assignments(&course)
+            .ok()?
+            .iter()
+            .filter(|other| other.id != assignment.id)
+            .filter_map(|other| read_json::<tata_canvas::rubric::RubricLink>(&link_path(other)))
+            .find(|link| link.library_rubric == rubric_name)
+            .map(|link| link.rubric_id)
+    }
+
     /// The link between this assignment's rubric and the Canvas one, if any.
     pub fn rubric_link(
         &self,
@@ -1980,6 +1994,9 @@ impl Service {
             last_posted: last_posted(&manifest),
             no_mark_missing: options.no_mark_missing,
             replace_rubric: options.replace_rubric,
+            link: read_json::<tata_canvas::rubric::RubricLink>(&link_path(&assignment))
+                .filter(|l| l.library_rubric == rubric_name),
+            reuse: self.sibling_rubric(&assignment, &rubric_name),
         };
         let mut plan = tata_canvas::publish::plan(
             &client,
@@ -2102,6 +2119,15 @@ impl Service {
                 .await
                 .map_err(publish_error)?;
             write_publish_manifest(assignment, &plan.criteria, all_grades, &done, manifest)?;
+            if let Some(used) = &done.rubric {
+                record_link(
+                    assignment,
+                    &rubric_name_of(self.workspace(), assignment)?,
+                    plan,
+                    &done,
+                    used,
+                )?;
+            }
             Some(publish_outcome(done))
         } else {
             let dry = report(true, None);
@@ -2140,6 +2166,7 @@ impl Service {
             no_rubric: plan.no_rubric,
             rubric_mismatch: plan.rubric_problem.clone(),
             replaces_rubric: plan.replaces_rubric,
+            reuses_rubric: plan.reuse_rubric,
             criteria: plan
                 .criteria
                 .iter()
@@ -2985,6 +3012,48 @@ fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) 
     })
 }
 
+fn rubric_name_of(ws: &Workspace, assignment: &Assignment) -> Result<String> {
+    ws.settings(assignment)?
+        .grading
+        .rubric
+        .ok_or_else(|| ServiceError::Invalid("no rubric is chosen for this assignment".into()))
+}
+
+/// Remembers which Canvas rubric and criteria a publish used, keeping who
+/// owns the rubric when a link already existed.
+fn record_link(
+    assignment: &Assignment,
+    library_rubric: &str,
+    plan: &tata_canvas::publish::Plan,
+    outcome: &tata_canvas::publish::Outcome,
+    used: &tata_canvas::models::Rubric,
+) -> Result<()> {
+    let owner = plan
+        .link
+        .as_ref()
+        .map_or(tata_canvas::rubric::Owner::Tata, |l| l.owner);
+    let criteria = plan
+        .criteria
+        .iter()
+        .zip(&outcome.criterion_ids)
+        .map(|(c, id)| tata_canvas::rubric::LinkedCriterion {
+            slug: c.slug.clone(),
+            canvas_id: id.clone(),
+        })
+        .collect();
+    write_link(
+        assignment,
+        &tata_canvas::rubric::RubricLink {
+            rubric_id: used.id,
+            library_rubric: library_rubric.to_owned(),
+            owner,
+            criteria,
+            synced: tata_canvas::rubric::CanvasRubric::from_rubric(used),
+            synced_at: now_secs(),
+        },
+    )
+}
+
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
@@ -3059,6 +3128,7 @@ fn plan_id(plan: &tata_canvas::publish::Plan, options: &PublishOptions) -> Strin
             options.overwrite,
             options.no_mark_missing,
             options.replace_rubric,
+            plan.reuse_rubric,
         )
     );
     let mut hash = tata_core::hash::InputHash::new()
@@ -3198,7 +3268,7 @@ struct Prepared {
 
 /// What a TA should know about a plan that does not stop it.
 fn publish_notes(plan: &tata_canvas::publish::Plan) -> Vec<String> {
-    let mut notes = Vec::new();
+    let mut notes = plan.notes.clone();
     if plan.posts_manually {
         notes.push(
             "Canvas posts grades for this assignment manually: students see them only after \

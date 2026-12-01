@@ -783,6 +783,10 @@ pub struct PublishReport {
     /// The mismatched Canvas rubric a new one replaces on send.
     #[serde(default)]
     pub replaces_rubric: Option<u64>,
+    /// A Canvas rubric another assignment already uses, attached on send
+    /// instead of creating a copy.
+    #[serde(default)]
+    pub reuses_rubric: Option<u64>,
     pub criteria: Vec<PublishedCriterion>,
     pub grades: Vec<PublishRow>,
     /// Graded here but not postable, with the reason.

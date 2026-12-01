@@ -315,6 +315,43 @@ impl CanvasClient {
         .await
     }
 
+    /// Attaches an existing rubric to another assignment, for grading. Never
+    /// retried, like every POST.
+    pub async fn associate_rubric(
+        &self,
+        course_id: u64,
+        rubric_id: u64,
+        assignment_id: u64,
+    ) -> Result<(), CanvasError> {
+        let url = self.endpoint(&format!("courses/{course_id}/rubric_associations"))?;
+        let form = [
+            (
+                "rubric_association[rubric_id]".to_owned(),
+                rubric_id.to_string(),
+            ),
+            (
+                "rubric_association[association_id]".to_owned(),
+                assignment_id.to_string(),
+            ),
+            (
+                "rubric_association[association_type]".to_owned(),
+                "Assignment".to_owned(),
+            ),
+            // Must be the string "1": Canvas compares the parameter to 1.
+            (
+                "rubric_association[use_for_grading]".to_owned(),
+                "1".to_owned(),
+            ),
+            (
+                "rubric_association[purpose]".to_owned(),
+                "grading".to_owned(),
+            ),
+        ];
+        self.request(Write::PostForm(&form), url.as_str(), &[])
+            .await?;
+        Ok(())
+    }
+
     /// Updates one student's submission (grade, rubric assessment, or status).
     pub async fn update_submission_json(
         &self,

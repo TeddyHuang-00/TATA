@@ -1579,7 +1579,12 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                              --no-rubric)"
                         ),
                         (Some(id), None) => println!("rubric: reuse Canvas rubric {id}"),
-                        (None, None) => println!("rubric: create on Canvas"),
+                        (None, None) => match r.reuses_rubric {
+                            Some(id) => println!(
+                                "rubric: attach Canvas rubric {id}, which another assignment uses"
+                            ),
+                            None => println!("rubric: create on Canvas"),
+                        },
                     }
                 }
                 if !r.no_rubric {

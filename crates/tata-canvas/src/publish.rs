@@ -43,6 +43,8 @@ pub struct PublicRating {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PublicCriterion {
     pub name: String,
+    /// The local criterion's id, which a rubric link maps to Canvas.
+    pub slug: String,
     pub points: f64,
     /// Highest level first.
     pub ratings: Vec<PublicRating>,
@@ -182,6 +184,7 @@ pub fn build_criteria(
                 .collect();
             PublicCriterion {
                 name: criterion.name.clone(),
+                slug: criterion.slug().unwrap_or_default(),
                 points: pts,
                 ratings,
             }
@@ -279,6 +282,8 @@ pub struct PlannedGrade {
     pub score: f64,
     /// Points and comment per criterion, in rubric order.
     pub criteria: Vec<(f64, String)>,
+    /// The level chosen per criterion, in rubric order.
+    pub levels: Vec<String>,
     /// What Canvas currently has for this student.
     pub current: CanvasRow,
     /// Whether sending changes anything on Canvas: the score, a criterion's
@@ -319,6 +324,13 @@ pub struct Plan {
     pub late_deductions: Vec<u64>,
     /// Canvas hides grades from students until they are posted by hand.
     pub posts_manually: bool,
+    /// A Canvas rubric already used by another assignment of the course,
+    /// attached on send instead of creating a copy.
+    pub reuse_rubric: Option<u64>,
+    /// Which Canvas criterion each local one is, when they are linked.
+    pub link: Option<crate::rubric::RubricLink>,
+    /// Things worth knowing about how the rubric maps onto Canvas.
+    pub notes: Vec<String>,
 }
 
 /// A student whose Canvas grade someone entered by hand.
@@ -349,6 +361,11 @@ pub struct PlanOptions {
     pub no_mark_missing: bool,
     /// Attach a new rubric when the one on Canvas does not match.
     pub replace_rubric: bool,
+    /// Which Canvas criterion each local one is.
+    pub link: Option<crate::rubric::RubricLink>,
+    /// A Canvas rubric another assignment of the course already uses for
+    /// this rubric: attached instead of creating a copy, when it matches.
+    pub reuse: Option<u64>,
 }
 
 /// Where one locally graded student lands in a plan.
@@ -374,6 +391,11 @@ fn place(
         return Ok(Placement::Skip("no submission on Canvas".to_owned()));
     }
     let mut per = Vec::with_capacity(criteria.len());
+    let levels = grade
+        .ratings
+        .iter()
+        .map(|(level, _)| level.clone())
+        .collect();
     for (criterion, (level, feedback)) in criteria.iter().zip(&grade.ratings) {
         let points = criterion.points_for(level).ok_or_else(|| {
             PublishError::Mismatch(format!(
@@ -405,9 +427,94 @@ fn place(
         student_id: grade.student_id,
         score,
         criteria: per,
+        levels,
         current: CanvasRow::from(sub),
         differs: true,
     }))
+}
+
+/// How the rubric maps onto Canvas for a plan.
+struct RubricCheck {
+    /// Our criteria at the scale Canvas will use.
+    criteria: Vec<PublicCriterion>,
+    /// Canvas criterion ids, when a Canvas rubric matches.
+    ids: Option<Vec<String>>,
+    existing: Option<u64>,
+    problem: Option<String>,
+    replaces: Option<u64>,
+    reuse: Option<u64>,
+    notes: Vec<String>,
+}
+
+/// Finds the Canvas rubric a plan posts to: the attached one (at the
+/// assignment's points, else at its own total), a sibling assignment's, or
+/// none (one is created on send).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the plan's inputs, passed through"
+)]
+async fn check_rubric(
+    client: &CanvasClient,
+    course_id: u64,
+    rubric: &Rubric,
+    coding: bool,
+    points_possible: f64,
+    attached: Option<u64>,
+    options: &PlanOptions,
+    criteria: Vec<PublicCriterion>,
+) -> Result<RubricCheck, PublishError> {
+    let link = options.link.as_ref();
+    let mut check = RubricCheck {
+        criteria,
+        ids: None,
+        existing: None,
+        problem: None,
+        replaces: None,
+        reuse: None,
+        notes: Vec::new(),
+    };
+    let Some(id) = attached else {
+        if !options.no_rubric
+            && let Some(candidate) = options.reuse
+            && let Ok(other) = client.rubric(course_id, candidate).await
+            && let Ok(map) = map_rubric(&other, &check.criteria, link)
+        {
+            check.reuse = Some(candidate);
+            check.ids = Some(map.criterion_ids);
+        }
+        return Ok(check);
+    };
+    let canvas = client.rubric(course_id, id).await?;
+    let mut mapped = map_rubric(&canvas, &check.criteria, link);
+    // A rubric whose total differs from the assignment's points (Canvas
+    // allows it) is matched at its own total.
+    let canvas_total: f64 = canvas.data.iter().map(|c| c.points).sum();
+    if mapped.is_err() && canvas_total > 0.0 && (canvas_total - points_possible).abs() > EPS {
+        let rescaled = build_criteria(rubric, canvas_total, coding)?;
+        if let Ok(map) = map_rubric(&canvas, &rescaled, link) {
+            check.criteria = rescaled;
+            mapped = Ok(map);
+            check.notes.push(format!(
+                "the rubric on Canvas totals {} points but the assignment is worth {}; grades \
+                 are posted as the rubric scores them",
+                num(canvas_total),
+                num(points_possible)
+            ));
+        }
+    }
+    match mapped {
+        Ok(map) => {
+            check.ids = Some(map.criterion_ids);
+            check.existing = Some(id);
+        }
+        Err(PublishError::Mismatch(_)) if options.replace_rubric => check.replaces = Some(id),
+        Err(PublishError::Mismatch(problem)) => {
+            check.existing = Some(id);
+            check.problem = Some(problem);
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(check)
 }
 
 /// Reads Canvas and builds the plan. Writes nothing.
@@ -430,7 +537,6 @@ pub async fn plan(
                 "the Canvas assignment has no points possible; set them on Canvas first".into(),
             )
         })?;
-    let criteria = build_criteria(rubric, points_possible, coding)?;
     let submissions: HashMap<u64, models::Submission> = client
         .submissions_with_assessments(course_id, assignment_id)
         .await?
@@ -438,6 +544,34 @@ pub async fn plan(
         .map(|s| (s.user_id, s))
         .collect();
 
+    // Check an attached rubric now (read-only), so a dry run already shows a
+    // mismatch instead of the confirmed run failing halfway. Scores-only
+    // publishes never read it.
+    let attached = if no_rubric {
+        None
+    } else {
+        assignment.rubric_settings.as_ref().map(|r| r.id)
+    };
+    let check = check_rubric(
+        client,
+        course_id,
+        rubric,
+        coding,
+        points_possible,
+        attached,
+        options,
+        build_criteria(rubric, points_possible, coding)?,
+    )
+    .await?;
+    let criteria = check.criteria;
+    let (existing_rubric, rubric_problem, replaces_rubric, reuse_rubric, notes) = (
+        check.existing,
+        check.problem,
+        check.replaces,
+        check.reuse,
+        check.notes,
+    );
+    let ids = check.ids;
     let mut planned = Vec::new();
     let mut skipped = Vec::new();
     let mut hand_graded = Vec::new();
@@ -453,42 +587,7 @@ pub async fn plan(
             Placement::Hand(row) => hand_graded.push(row),
         }
     }
-    let now = jiff::Timestamp::now();
-    let mut mark_missing = Vec::new();
-    let mut not_marked = Vec::new();
-    for sub in submissions.values().filter(|s| {
-        s.submitted_at.is_none()
-            && !s.excused.unwrap_or(false)
-            && s.late_policy_status.as_deref().is_none_or(str::is_empty)
-    }) {
-        match missing_mark(sub, now, options.no_mark_missing) {
-            Ok(()) => mark_missing.push(sub.user_id),
-            Err(why) => not_marked.push((sub.user_id, why)),
-        }
-    }
-    not_marked.sort_unstable();
-    mark_missing.sort_unstable();
-    // Check an attached rubric now (read-only), so a dry run already shows a
-    // mismatch instead of the confirmed run failing halfway. Scores-only
-    // publishes never read it.
-    let attached = if no_rubric {
-        None
-    } else {
-        assignment.rubric_settings.map(|r| r.id)
-    };
-    let mut ids = None;
-    let (existing_rubric, rubric_problem, replaces_rubric) = match attached {
-        None => (None, None, None),
-        Some(id) => match criterion_ids(&client.rubric(course_id, id).await?, &criteria) {
-            Ok(found) => {
-                ids = Some(found);
-                (Some(id), None, None)
-            }
-            Err(PublishError::Mismatch(_)) if options.replace_rubric => (None, None, Some(id)),
-            Err(PublishError::Mismatch(problem)) => (Some(id), Some(problem), None),
-            Err(e) => return Err(e),
-        },
-    };
+    let (mark_missing, not_marked) = missing_marks(&submissions, options.no_mark_missing);
     // Without a rubric to compare against (one is created on send), every
     // grade carries new rubric assessments.
     let ids = if no_rubric { Some(Vec::new()) } else { ids };
@@ -520,7 +619,33 @@ pub async fn plan(
         not_marked,
         late_deductions,
         posts_manually: assignment.post_manually.unwrap_or(false),
+        reuse_rubric,
+        link: options.link.clone(),
+        notes,
     })
+}
+
+/// Who never submitted and is marked missing now, and who is not (with why).
+fn missing_marks(
+    submissions: &HashMap<u64, models::Submission>,
+    leave_alone: bool,
+) -> (Vec<u64>, Vec<(u64, String)>) {
+    let now = jiff::Timestamp::now();
+    let mut mark = Vec::new();
+    let mut not = Vec::new();
+    for sub in submissions.values().filter(|s| {
+        s.submitted_at.is_none()
+            && !s.excused.unwrap_or(false)
+            && s.late_policy_status.as_deref().is_none_or(str::is_empty)
+    }) {
+        match missing_mark(sub, now, leave_alone) {
+            Ok(()) => mark.push(sub.user_id),
+            Err(why) => not.push((sub.user_id, why)),
+        }
+    }
+    mark.sort_unstable();
+    not.sort_unstable();
+    (mark, not)
 }
 
 /// Whether a student who never submitted is marked missing now, or why not.
@@ -543,8 +668,10 @@ fn missing_mark(
 }
 
 /// What [`execute`] or [`verify`] found.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
+    /// The Canvas rubric as used, for the rubric link.
+    pub rubric: Option<models::Rubric>,
     /// The Canvas rubric used, or `None` when this run posted scores only.
     pub rubric_id: Option<u64>,
     pub created_rubric: bool,
@@ -561,17 +688,34 @@ pub struct Outcome {
     pub mismatches: Vec<String>,
 }
 
-/// Maps our criteria to the Canvas rubric's criterion ids, refusing on any
-/// name or point mismatch.
-fn criterion_ids(
+/// Where each of our criteria and ratings is on a Canvas rubric.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RubricMap {
+    /// The Canvas criterion id per criterion, in plan order.
+    pub criterion_ids: Vec<String>,
+    /// Per criterion, the Canvas rating id of each of our ratings (same
+    /// order), when one has exactly its points.
+    pub rating_ids: Vec<Vec<Option<String>>>,
+}
+
+/// Maps our criteria onto a Canvas rubric: by the linked criterion id first,
+/// then by name. Refuses on any missing criterion or point difference.
+fn map_rubric(
     rubric: &models::Rubric,
     criteria: &[PublicCriterion],
-) -> Result<Vec<String>, PublishError> {
-    let mut ids = Vec::new();
+    link: Option<&crate::rubric::RubricLink>,
+) -> Result<RubricMap, PublishError> {
+    let mut map = RubricMap {
+        criterion_ids: Vec::new(),
+        rating_ids: Vec::new(),
+    };
     let mut problems = Vec::new();
     for c in criteria {
-        let exact = rubric.data.iter().find(|r| r.description == c.name);
-        let found = exact.or_else(|| {
+        let linked = link
+            .and_then(|l| l.canvas_id(&c.slug))
+            .and_then(|id| rubric.data.iter().find(|r| r.id == id));
+        let exact = || rubric.data.iter().find(|r| r.description == c.name);
+        let prefixed = || {
             let prefixed: Vec<_> = rubric
                 .data
                 .iter()
@@ -580,8 +724,8 @@ fn criterion_ids(
                 })
                 .collect();
             (prefixed.len() == 1).then(|| prefixed[0])
-        });
-        match found {
+        };
+        match linked.or_else(exact).or_else(prefixed) {
             None => problems.push(format!("no criterion named '{}'", c.name)),
             Some(f) if (f.points - c.points).abs() > EPS => problems.push(format!(
                 "'{}' is {} pts on Canvas but {} pts here",
@@ -589,11 +733,15 @@ fn criterion_ids(
                 num(f.points),
                 num(c.points)
             )),
-            Some(f) => ids.push(f.id.clone()),
+            Some(f) => {
+                map.criterion_ids.push(f.id.clone());
+                map.rating_ids
+                    .push(c.ratings.iter().map(|r| rating_id(f, r)).collect());
+            }
         }
     }
     if problems.is_empty() {
-        Ok(ids)
+        Ok(map)
     } else {
         Err(PublishError::Mismatch(format!(
             "the rubric attached on Canvas (id {}) does not match this assignment's rubric: {}. \
@@ -602,6 +750,22 @@ fn criterion_ids(
             problems.join("; ")
         )))
     }
+}
+
+/// The Canvas rating worth exactly this rating's points, preferring the one
+/// with the same label. Canvas stores whatever id it is sent, so a rating id
+/// whose points differ is never sent.
+fn rating_id(criterion: &models::RubricCriterion, ours: &PublicRating) -> Option<String> {
+    let same_points: Vec<_> = criterion
+        .ratings
+        .iter()
+        .filter(|r| (r.points - ours.points).abs() < EPS)
+        .collect();
+    same_points
+        .iter()
+        .find(|r| r.description.trim().eq_ignore_ascii_case(ours.label.trim()))
+        .or_else(|| (same_points.len() == 1).then(|| &same_points[0]))
+        .map(|r| r.id.clone())
 }
 
 /// Every difference between one Canvas row and its planned grade.
@@ -748,6 +912,11 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
         (None, false)
     } else if let Some(id) = plan.existing_rubric {
         (Some(client.rubric(plan.course_id, id).await?), false)
+    } else if let Some(id) = plan.reuse_rubric {
+        client
+            .associate_rubric(plan.course_id, id, plan.assignment_id)
+            .await?;
+        (Some(client.rubric(plan.course_id, id).await?), false)
     } else {
         let form = rubric_form(&plan.criteria, plan.assignment_id, &plan.title);
         (
@@ -755,15 +924,19 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             true,
         )
     };
-    let ids = match &rubric {
-        Some(rubric) => criterion_ids(rubric, &plan.criteria)?,
-        None => Vec::new(),
+    let map = match &rubric {
+        Some(rubric) => map_rubric(rubric, &plan.criteria, plan.link.as_ref())?,
+        None => RubricMap {
+            criterion_ids: Vec::new(),
+            rating_ids: Vec::new(),
+        },
     };
+    let ids = &map.criterion_ids;
 
     let mut posted = Vec::new();
     let mut unchanged = Vec::new();
     for grade in &plan.grades {
-        if row_mismatches(&grade.current, grade, &plan.criteria, &ids).is_empty() {
+        if row_mismatches(&grade.current, grade, &plan.criteria, ids).is_empty() {
             unchanged.push(grade.student_id);
             continue;
         }
@@ -771,19 +944,7 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             "submission": {"posted_grade": num(grade.score)},
         });
         if !plan.no_rubric {
-            let assessment: serde_json::Map<String, serde_json::Value> = ids
-                .iter()
-                .zip(&grade.criteria)
-                // An empty comment is sent too, so clearing feedback here
-                // clears the old comment on Canvas.
-                .map(|(id, (points, comment))| {
-                    (
-                        id.clone(),
-                        json!({"points": num(*points), "comments": comment}),
-                    )
-                })
-                .collect();
-            body["rubric_assessment"] = json!(assessment);
+            body["rubric_assessment"] = json!(assessment(plan, &map, grade));
         }
         client
             .update_submission_json(plan.course_id, plan.assignment_id, grade.student_id, &body)
@@ -797,17 +958,50 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             .await?;
     }
 
-    let (failed, mismatches) = verify_rows(client, plan, &ids).await?;
+    let (failed, mismatches) = verify_rows(client, plan, ids).await?;
     Ok(Outcome {
-        rubric_id: rubric.map(|r| r.id),
+        rubric_id: rubric.as_ref().map(|r| r.id),
+        rubric,
         created_rubric: created,
         posted,
         unchanged,
         marked_missing: plan.mark_missing.len(),
         failed,
-        criterion_ids: ids,
+        criterion_ids: map.criterion_ids,
         mismatches,
     })
+}
+
+/// One student's rubric assessment: points, the matching Canvas rating, and
+/// the comment for every criterion. An empty comment is sent too, so clearing
+/// feedback here clears the old comment on Canvas; leaving a criterion out
+/// would erase its assessment.
+fn assessment(
+    plan: &Plan,
+    map: &RubricMap,
+    grade: &PlannedGrade,
+) -> serde_json::Map<String, serde_json::Value> {
+    map.criterion_ids
+        .iter()
+        .enumerate()
+        .zip(&grade.criteria)
+        .map(|((i, id), (points, comment))| {
+            let mut entry = json!({"points": num(*points), "comments": comment});
+            let rating = grade.levels.get(i).and_then(|level| {
+                let at = plan
+                    .criteria
+                    .get(i)?
+                    .ratings
+                    .iter()
+                    .position(|r| r.level.eq_ignore_ascii_case(level.trim()))?;
+                map.rating_ids.get(i)?.get(at)?.clone()
+            });
+            if let Some(rating) = rating {
+                entry["rating_id"] = json!(rating);
+            }
+            (id.clone(), entry)
+        })
+        .collect()
 }
 
 /// Reads Canvas against the plan without writing anything. Needs the rubric
@@ -823,7 +1017,10 @@ pub async fn verify(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publi
             )
         })?;
         let rubric = client.rubric(plan.course_id, rubric_id).await?;
-        (Some(rubric_id), criterion_ids(&rubric, &plan.criteria)?)
+        (
+            Some(rubric_id),
+            map_rubric(&rubric, &plan.criteria, plan.link.as_ref())?.criterion_ids,
+        )
     };
     // Verify-only sends nothing, so it cannot expect missing marks to exist.
     let mut checked = plan.clone();
@@ -831,6 +1028,7 @@ pub async fn verify(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publi
     let (failed, mismatches) = verify_rows(client, &checked, &ids).await?;
     Ok(Outcome {
         rubric_id,
+        rubric: None,
         created_rubric: false,
         posted: Vec::new(),
         unchanged: Vec::new(),
@@ -1170,6 +1368,162 @@ mod tests {
         );
     }
 
+    /// Canvas whose rubric 77 is a renamed, 20-point copy of `rubric()` on a
+    /// 10-point assignment, with rating ids.
+    async fn canvas_renamed_rubric() -> MockServer {
+        let server = canvas_with(
+            true,
+            json!([{"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "workflow_state": "submitted"}]),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/rubrics/77"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 77, "data": [
+                {"id": "_a", "description": "Data loading (renamed)", "points": 6.0, "ratings": [
+                    {"id": "ra2", "description": "Correct", "points": 6.0},
+                    {"id": "ra1", "description": "Partial", "points": 3.0},
+                    {"id": "ra0", "description": "Incorrect", "points": 0.0}]},
+                {"id": "_b", "description": "Explanation (renamed)", "points": 14.0, "ratings": [
+                    {"id": "rb1", "description": "Correct", "points": 14.0},
+                    {"id": "rb0", "description": "Incorrect", "points": 0.0}]}
+            ]})))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn link_ab() -> crate::rubric::RubricLink {
+        crate::rubric::RubricLink {
+            rubric_id: 77,
+            library_rubric: "lab".into(),
+            owner: crate::rubric::Owner::Canvas,
+            criteria: vec![
+                crate::rubric::LinkedCriterion {
+                    slug: "load_data".into(),
+                    canvas_id: "_a".into(),
+                },
+                crate::rubric::LinkedCriterion {
+                    slug: "explain".into(),
+                    canvas_id: "_b".into(),
+                },
+            ],
+            synced: crate::rubric::CanvasRubric {
+                id: 77,
+                title: "Lab".into(),
+                points_possible: None,
+                criteria: Vec::new(),
+            },
+            synced_at: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_linked_rubric_posts_by_id_with_rating_ids_at_its_own_scale() {
+        let server = canvas_renamed_rubric().await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let grades = [grade(10, "partial", "correct")];
+        let unlinked = plan(
+            &client,
+            1,
+            2,
+            &rubric(),
+            true,
+            &grades,
+            &PlanOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(unlinked.rubric_problem.is_some(), "names differ on Canvas");
+
+        let options = PlanOptions {
+            link: Some(link_ab()),
+            ..PlanOptions::default()
+        };
+        let planned = plan(&client, 1, 2, &rubric(), true, &grades, &options)
+            .await
+            .unwrap();
+        assert_eq!(planned.rubric_problem, None);
+        assert_eq!(
+            planned.grades[0].score, 17.0,
+            "3 + 14 on the rubric's own 20 points"
+        );
+        assert!(
+            planned.notes[0].contains("totals 20"),
+            "{:?}",
+            planned.notes
+        );
+        execute(&client, &planned).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let put = requests
+            .iter()
+            .find(|r| r.method.as_str() == "PUT")
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&put.body).unwrap();
+        assert_eq!(body["rubric_assessment"]["_a"]["rating_id"], "ra1");
+        assert_eq!(body["rubric_assessment"]["_a"]["points"], "3");
+        assert_eq!(body["rubric_assessment"]["_b"]["rating_id"], "rb1");
+    }
+
+    #[tokio::test]
+    async fn a_rubric_from_another_assignment_is_attached_not_copied() {
+        let server = canvas(false).await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/rubrics/88"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"id": 88, "data": [
+                    {"id": "_a", "description": "Load data", "points": 3.0, "ratings": []},
+                    {"id": "_b", "description": "Explain", "points": 7.0, "ratings": []}
+                ]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/courses/1/rubric_associations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 5})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/courses/1/rubrics"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let options = PlanOptions {
+            reuse: Some(88),
+            ..posted(10, 9.0)
+        };
+        let planned = plan(
+            &client,
+            1,
+            2,
+            &rubric(),
+            true,
+            &[grade(10, "correct", "correct")],
+            &options,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (planned.existing_rubric, planned.reuse_rubric),
+            (None, Some(88))
+        );
+        let outcome = execute(&client, &planned).await.unwrap();
+        assert_eq!(
+            (outcome.rubric_id, outcome.created_rubric),
+            (Some(88), false)
+        );
+    }
+
     #[tokio::test]
     async fn only_unmarked_non_submitters_are_marked_missing() {
         let server = canvas_with(
@@ -1457,6 +1811,7 @@ mod tests {
                 student_id: 10,
                 score: 10.0,
                 criteria: Vec::new(),
+                levels: Vec::new(),
                 current: CanvasRow {
                     workflow_state: "graded".into(),
                     entered_score: Some(9.0),
@@ -1470,6 +1825,9 @@ mod tests {
             not_marked: Vec::new(),
             late_deductions: Vec::new(),
             posts_manually: false,
+            reuse_rubric: None,
+            link: None,
+            notes: Vec::new(),
         };
         let err = execute(&client, &planned).await.unwrap_err().to_string();
         assert!(

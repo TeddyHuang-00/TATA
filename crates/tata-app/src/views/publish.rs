@@ -579,10 +579,16 @@ fn report_view(
                 "Rubric on Canvas: reuse #{id} · {} pts",
                 report.points_possible
             ),
-            (false, None, None) => format!(
-                "Rubric on Canvas: created on send · {} pts",
-                report.points_possible
-            ),
+            (false, None, None) => match report.reuses_rubric {
+                Some(id) => format!(
+                    "Rubric on Canvas: attaches #{id}, which another assignment uses · {} pts",
+                    report.points_possible
+                ),
+                None => format!(
+                    "Rubric on Canvas: created on send · {} pts",
+                    report.points_possible
+                ),
+            },
         },
         cx,
     ));
