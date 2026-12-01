@@ -97,4 +97,4 @@ tag:
     set -euo pipefail
     version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
     jj tag set "v$version" -r main
-    git push origin "refs/tags/v$version"
+    jj git push --tag v$version
