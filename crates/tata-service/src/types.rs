@@ -222,9 +222,11 @@ pub struct SubmissionRow {
     pub seconds_late: i64,
     /// Points Canvas deducts for lateness.
     pub points_deducted: f64,
-    /// Local rubric total, TA edits applied, before the deduction.
+    /// The student's local grade mapped to the entries publish would post
+    /// (TA edits applied), before the late deduction. `None` when Canvas's
+    /// points or a rubric are unknown, so the column never mixes scales.
     pub content_score: Option<f64>,
-    /// `content_score` minus the deduction: what the student will see.
+    /// `content_score` minus the deduction, never below zero.
     pub final_score: Option<f64>,
 }
 
@@ -245,7 +247,7 @@ pub struct SubmissionChangeLine {
     /// Front end that wrote: `gui`, `cli`, or `mcp`.
     pub source: String,
     pub student_id: u64,
-    /// `status` or `seconds_late`.
+    /// `status`, `seconds_late`, or `points_deducted`.
     pub field: String,
     pub old: serde_json::Value,
     pub new: serde_json::Value,
@@ -505,7 +507,8 @@ pub struct PublishRow {
 /// What publishing did (only when confirmed or verifying).
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct PublishOutcome {
-    pub rubric_id: u64,
+    /// The Canvas rubric used, or `None` when the run posted scores only.
+    pub rubric_id: Option<u64>,
     pub created_rubric: bool,
     /// Number of students posted.
     pub posted: usize,
@@ -516,15 +519,22 @@ pub struct PublishOutcome {
     /// Student ids already matching the plan; nothing was sent.
     pub unchanged_ids: Vec<u64>,
     pub marked_missing: usize,
-    /// Student ids that still differ when Canvas is re-read; empty means
-    /// verified.
+    /// True when Canvas was re-read and matched the plan; false when nothing
+    /// was sent (an empty plan), so nothing could be verified.
+    pub verified: bool,
+    /// Student ids that still differ when Canvas is re-read; empty with
+    /// `verified` means Canvas matched.
     pub failed: Vec<u64>,
-    /// Rows that differ when Canvas is re-read afterwards; empty means
-    /// verified.
+    /// Rows that differ when Canvas is re-read afterwards; empty with
+    /// `verified` means Canvas matched.
     pub mismatches: Vec<String>,
 }
 
 /// What [`Service::publish_grades`] should do.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent publishing switches, not a state machine"
+)]
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, Serialize)]
 pub struct PublishOptions {
     /// Send the grades (false = dry run that writes nothing).
@@ -533,6 +543,13 @@ pub struct PublishOptions {
     pub verify_only: bool,
     /// Only act on rows Canvas has not graded yet.
     pub missing_only: bool,
+    /// Only act on this student.
+    #[serde(default)]
+    pub student: Option<u64>,
+    /// Post total scores only: never require, check, or create a Canvas
+    /// rubric.
+    #[serde(default)]
+    pub no_rubric: bool,
 }
 
 /// A publish plan, and its outcome when it was confirmed.
@@ -544,6 +561,8 @@ pub struct PublishReport {
     pub points_possible: f64,
     /// Rubric already on Canvas (reused), or `None` if one will be created.
     pub existing_rubric: Option<u64>,
+    /// Scores only: no Canvas rubric is read, created, or verified.
+    pub no_rubric: bool,
     pub criteria: Vec<PublishedCriterion>,
     pub grades: Vec<PublishRow>,
     /// Graded here but not postable, with the reason.

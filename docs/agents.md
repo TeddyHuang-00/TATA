@@ -29,6 +29,8 @@ tata similarity 12345/67890 --template starter.ipynb   # or --no-template
 tata compare 12345/67890 4242 4343        # what two students share
 tata integrity 12345 --check              # every assignment of a course, then repeat overlap
 tata publish 12345/67890                  # dry run; add --yes to send
+tata publish 12345/67890 --student 4242   # one student only
+tata publish 12345/67890 --no-rubric      # scores only, when Canvas's rubric differs
 tata rubric draft 12345/67890 --save-as lab-3
 tata rename 12345/67890 "Lab 1"           # a local name (Canvas keeps its own)
 tata model presets deepseek               # provider presets

@@ -478,19 +478,26 @@ impl Service {
     /// saves what it reads, then answers from the store.
     pub async fn submissions(&self, key: AssignmentKey) -> Result<Vec<SubmissionRow>> {
         let assignment = self.assignment(key)?;
-        let subs = self
-            .canvas()?
+        let canvas = self.canvas()?;
+        // Content scores are shown on Canvas's scale, so its points are needed.
+        let points_possible = canvas
+            .assignment(assignment.course_id, assignment.id)
+            .await?
+            .points_possible;
+        let subs = canvas
             .submissions(assignment.course_id, assignment.id)
             .await?;
         tata_canvas::fetch::record_metadata(&self.pipeline.store, &assignment, &subs)?;
-        let mut rows = self.rows_from(&assignment)?;
+        let mut rows = self.rows_from(&assignment, points_possible)?;
         rows.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(rows)
     }
 
     /// The rows last saved for this assignment, without reading Canvas.
     pub fn submissions_cached(&self, key: AssignmentKey) -> Result<Option<Vec<SubmissionRow>>> {
-        let mut rows = self.rows_from(&self.assignment(key)?)?;
+        // Canvas's points are unknown offline, so scores stay empty rather
+        // than showing the local rubric's scale.
+        let mut rows = self.rows_from(&self.assignment(key)?, None)?;
         if rows.is_empty() {
             return Ok(None);
         }
@@ -536,6 +543,24 @@ impl Service {
             .await?;
         let after = self.find_submission_row(&assignment, student_id).await?;
         self.log_changes(&assignment, &before, &after)?;
+        let mut problems = Vec::new();
+        if after.status != status {
+            problems.push(format!("status is '{}', expected '{status}'", after.status));
+        }
+        if let Some(seconds) = seconds
+            && u64::try_from(after.seconds_late).ok() != Some(seconds)
+        {
+            problems.push(format!(
+                "seconds late is {}, expected {seconds}",
+                after.seconds_late
+            ));
+        }
+        if !problems.is_empty() {
+            return Err(ServiceError::Invalid(format!(
+                "Canvas did not apply the change for student {student_id}: {}",
+                problems.join(", ")
+            )));
+        }
         Ok(SubmissionStatusChange {
             key,
             student_id,
@@ -562,7 +587,11 @@ impl Service {
     }
 
     /// The cached rows with the roster names and local scores applied.
-    fn rows_from(&self, assignment: &Assignment) -> Result<Vec<SubmissionRow>> {
+    fn rows_from(
+        &self,
+        assignment: &Assignment,
+        canvas_points: Option<f64>,
+    ) -> Result<Vec<SubmissionRow>> {
         let names: HashMap<u64, String> = self
             .pipeline
             .store
@@ -575,7 +604,7 @@ impl Service {
                         .collect()
                 },
             );
-        let totals = self.content_scores(assignment)?;
+        let totals = self.content_scores(assignment, canvas_points)?;
         Ok(self
             .pipeline
             .store
@@ -604,18 +633,31 @@ impl Service {
         })
     }
 
-    /// Local rubric totals by student, before Canvas's late deduction.
-    /// Missing settings or a stale grade simply leave the column empty.
-    fn content_scores(&self, assignment: &Assignment) -> Result<HashMap<u64, f64>> {
-        let Some(rubric_name) = self
-            .workspace()
-            .settings(assignment)
-            .ok()
-            .and_then(|s| s.grading.rubric)
+    /// Local grades mapped through publish's Canvas scale, so each score is
+    /// exactly what publishing would send. Missing settings, Canvas points,
+    /// or a stale grade simply leave the column empty.
+    fn content_scores(
+        &self,
+        assignment: &Assignment,
+        canvas_points: Option<f64>,
+    ) -> Result<HashMap<u64, f64>> {
+        let Ok(settings) = self.workspace().settings(assignment) else {
+            return Ok(HashMap::new());
+        };
+        let Some(rubric_name) = settings.grading.rubric else {
+            return Ok(HashMap::new());
+        };
+        let Some(points_possible) = canvas_points.filter(|points| *points > 0.0) else {
+            return Ok(HashMap::new());
+        };
+        // The same labels publish puts on Canvas (Correct/Partial/Incorrect
+        // for coding work).
+        let coding = settings.grading.prompts.iter().any(|p| p == "lab");
+        let rubric = self.workspace().rubric(&rubric_name)?;
+        let Ok(criteria) = tata_canvas::publish::build_criteria(&rubric, points_possible, coding)
         else {
             return Ok(HashMap::new());
         };
-        let rubric = self.workspace().rubric(&rubric_name)?;
         let store = &self.pipeline.store;
         let mut totals = HashMap::new();
         for (id, record) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
@@ -624,7 +666,16 @@ impl Service {
             else {
                 continue;
             };
-            totals.insert(id, scored.report.total);
+            let sum = scored
+                .report
+                .rows
+                .iter()
+                .zip(&criteria)
+                .map(|(row, criterion)| criterion.points_for(&row.rating))
+                .sum::<Option<f64>>();
+            if let Some(sum) = sum {
+                totals.insert(id, (sum * 100.0).round() / 100.0);
+            }
         }
         Ok(totals)
     }
@@ -662,6 +713,13 @@ impl Service {
                 "seconds_late",
                 serde_json::json!(before.seconds_late),
                 serde_json::json!(after.seconds_late),
+            );
+        }
+        if (before.points_deducted - after.points_deducted).abs() > 1e-9 {
+            push(
+                "points_deducted",
+                serde_json::json!(before.points_deducted),
+                serde_json::json!(after.points_deducted),
             );
         }
         if lines.is_empty() {
@@ -1395,16 +1453,30 @@ impl Service {
             &rubric,
             coding,
             &grades,
+            options.no_rubric,
         )
         .await
         .map_err(publish_error)?;
         let manifest = assignment.dir.join("canvas").join("publish.json");
-        if options.confirm {
+        // A scores-only run makes no rubric claim, so the recorded rubric is
+        // not compared.
+        if options.confirm && !options.no_rubric {
             check_publish_manifest(&manifest, plan.existing_rubric)?;
         }
         // The manifest keeps every planned score, even when this run only
-        // touches ungraded rows.
+        // touches ungraded rows or one student.
         let all_grades = plan.grades.clone();
+        if let Some(student) = options.student {
+            plan.grades.retain(|g| g.student_id == student);
+            plan.mark_missing.retain(|id| *id == student);
+            plan.skipped.retain(|(id, _)| *id == student);
+            plan.late_deductions.retain(|id| *id == student);
+            if plan.grades.is_empty() && plan.mark_missing.is_empty() && plan.skipped.is_empty() {
+                return Err(ServiceError::Invalid(format!(
+                    "student {student} has no planned grade for this assignment"
+                )));
+            }
+        }
         let already_graded = if options.missing_only {
             let total = plan.grades.len();
             // Excused rows are graded with no score; never regrade them.
@@ -1413,6 +1485,27 @@ impl Service {
         } else {
             0
         };
+        // Nothing to send: no rubric is created and no manifest is written.
+        if options.confirm && plan.grades.is_empty() && plan.mark_missing.is_empty() {
+            return Ok(self.publish_report(
+                key,
+                &plan,
+                already_graded,
+                false,
+                Some(PublishOutcome {
+                    rubric_id: plan.existing_rubric,
+                    created_rubric: false,
+                    posted: 0,
+                    posted_ids: Vec::new(),
+                    unchanged: 0,
+                    unchanged_ids: Vec::new(),
+                    marked_missing: 0,
+                    verified: false,
+                    failed: Vec::new(),
+                    mismatches: Vec::new(),
+                }),
+            ));
+        }
         let outcome = if options.verify_only {
             let done = tata_canvas::publish::verify(&client, &plan)
                 .await
@@ -1450,6 +1543,7 @@ impl Service {
             dry_run,
             points_possible: plan.points_possible,
             existing_rubric: plan.existing_rubric,
+            no_rubric: plan.no_rubric,
             criteria: plan
                 .criteria
                 .iter()
@@ -1965,7 +2059,9 @@ fn submission_status(sub: &Submission) -> String {
     }
 }
 
-/// One stored submission as the CLI, app, and MCP see it.
+/// One stored submission as the CLI, app, and MCP see it. `totals` already
+/// hold Canvas points (see [`Service::content_scores`]); without one the
+/// score columns stay empty rather than mixing scales.
 fn submission_row(
     sub: &Submission,
     names: &HashMap<u64, String>,
@@ -1985,7 +2081,7 @@ fn submission_row(
         seconds_late: sub.seconds_late,
         points_deducted: deducted,
         content_score: content,
-        final_score: content.map(|content| content - deducted),
+        final_score: content.map(|content| (content - deducted).max(0.0)),
     }
 }
 
@@ -2093,6 +2189,7 @@ fn publish_outcome(done: tata_canvas::publish::Outcome) -> PublishOutcome {
         unchanged: done.unchanged.len(),
         unchanged_ids: done.unchanged,
         marked_missing: done.marked_missing,
+        verified: done.mismatches.is_empty(),
         failed: done.failed,
         mismatches: done.mismatches,
     }
@@ -2106,15 +2203,20 @@ fn check_publish_manifest(path: &Path, attached: Option<u64>) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    let old = serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|value| value["rubric_id"].as_u64())
-        .ok_or_else(|| {
-            ServiceError::Invalid(format!(
-                "{} is not a valid publish manifest; fix or remove it before sending",
-                path.display()
-            ))
-        })?;
+    let old = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(value) if value["rubric_id"].is_null() => {
+            // A scores-only publish made no rubric claim; nothing to compare.
+            return Ok(());
+        }
+        Ok(value) => value["rubric_id"].as_u64(),
+        Err(_) => None,
+    }
+    .ok_or_else(|| {
+        ServiceError::Invalid(format!(
+            "{} is not a valid publish manifest; fix or remove it before sending",
+            path.display()
+        ))
+    })?;
     let Some(attached) = attached else {
         return Ok(());
     };
@@ -2145,7 +2247,7 @@ fn write_publish_manifest(
             "skipped"
         }
     };
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "assignment_id": assignment.id,
         "rubric_id": outcome.rubric_id,
         "published_at": std::time::SystemTime::now()
@@ -2174,6 +2276,10 @@ fn write_publish_manifest(
         "unchanged": outcome.unchanged,
         "failed": outcome.failed,
     });
+    if outcome.rubric_id.is_none() {
+        // Explicit: this publish used no Canvas rubric.
+        manifest["rubric"] = serde_json::Value::Null;
+    }
     let dir = assignment.dir.join("canvas");
     std::fs::create_dir_all(&dir)?;
     let text = serde_json::to_string_pretty(&manifest)
@@ -2303,9 +2409,9 @@ mod tests {
     }
 
     #[test]
-    fn a_row_carries_the_deduction_and_the_local_score() {
+    fn a_row_carries_canvas_points_and_the_deduction() {
         let names = HashMap::from([(10, "Ada".to_owned())]);
-        let totals = HashMap::from([(10, 5.0)]);
+        let totals = HashMap::from([(10, 10.0)]);
         let row = submission_row(
             &sub(json!({
                 "user_id": 10, "late": true, "late_policy_status": "late",
@@ -2316,7 +2422,22 @@ mod tests {
         );
         assert_eq!((row.name.as_str(), row.status.as_str()), ("Ada", "late"));
         assert_eq!((row.seconds_late, row.points_deducted), (7200, 1.5));
-        assert_eq!((row.content_score, row.final_score), (Some(5.0), Some(3.5)));
+        assert_eq!(
+            (row.content_score, row.final_score),
+            (Some(10.0), Some(8.5)),
+            "the total is already on Canvas's scale"
+        );
+    }
+
+    #[test]
+    fn a_deduction_never_makes_the_final_score_negative() {
+        let totals = HashMap::from([(10, 3.0)]);
+        let row = submission_row(
+            &sub(json!({"user_id": 10, "points_deducted": 5.0})),
+            &HashMap::new(),
+            &totals,
+        );
+        assert_eq!((row.content_score, row.final_score), (Some(3.0), Some(0.0)));
     }
 
     #[test]

@@ -775,6 +775,162 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
     assert!(!manifest_path.exists(), "verify-only writes no manifest");
 }
 
+/// Canvas whose attached 4-point rubric has nothing in common with the local
+/// 10-point one (the v1-era shape).
+async fn mismatched_rubric_canvas() -> MockServer {
+    let canvas = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 2, "name": "Lab", "points_possible": 4,
+            "rubric_settings": {"id": 255_862}
+        })))
+        .mount(&canvas)
+        .await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/255862"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 255_862, "data": [
+                {"id": "_one", "description": "Q1", "points": 4.0},
+                {"id": "_two", "description": "Style", "points": 0.0}
+            ]
+        })))
+        .mount(&canvas)
+        .await;
+    // Plan and the drift guard see ungraded rows; reads after the PUTs see
+    // the posted score, with no rubric assessment.
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
+            {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+        ])))
+        .up_to_n_times(2)
+        .mount(&canvas)
+        .await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z",
+             "entered_score": 4.0, "workflow_state": "graded"},
+            {"user_id": 11, "submitted_at": null, "late_policy_status": "missing"}
+        ])))
+        .mount(&canvas)
+        .await;
+    canvas
+}
+
+#[tokio::test]
+async fn no_rubric_posts_scores_only_despite_a_mismatched_canvas_rubric() {
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = mismatched_rubric_canvas().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    // Neither a rubric read nor a rubric create may happen.
+    Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&canvas)
+        .await;
+    Mock::given(wiremock::matchers::method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(2)
+        .mount(&canvas)
+        .await;
+
+    let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli)
+        .unwrap()
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                no_rubric: true,
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(report.no_rubric);
+    assert_eq!(report.existing_rubric, None);
+    assert_eq!(report.mark_missing, ["Alan Turing"]);
+    let outcome = report.outcome.unwrap();
+    assert_eq!(outcome.rubric_id, None);
+    assert!(!outcome.created_rubric);
+    assert_eq!(outcome.posted_ids, [10]);
+    assert_eq!(outcome.marked_missing, 1);
+    assert!(outcome.mismatches.is_empty(), "{:?}", outcome.mismatches);
+
+    let requests = canvas.received_requests().await.unwrap();
+    assert!(
+        !requests.iter().any(|r| r.url.path().contains("/rubrics")),
+        "a scores-only publish never reads the Canvas rubric"
+    );
+    let put = requests
+        .iter()
+        .find(|r| r.method.as_str() == "PUT" && r.url.path().ends_with("/submissions/10"))
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&put.body).unwrap();
+    assert_eq!(body["submission"]["posted_grade"], "4");
+    assert!(
+        body.get("rubric_assessment").is_none(),
+        "no rubric assessment may be sent: {body}"
+    );
+
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("courses/1/2/canvas/publish.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(manifest["rubric_id"].is_null(), "{manifest}");
+    assert!(manifest["rubric"].is_null(), "{manifest}");
+    assert_eq!(manifest["criteria"], json!([]));
+    assert_eq!(manifest["submissions"]["10"]["score"], 4.0);
+    assert_eq!(manifest["submissions"]["10"]["verified"], true);
+}
+
+#[tokio::test]
+async fn a_mismatched_canvas_rubric_is_still_refused_without_no_rubric() {
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = mismatched_rubric_canvas().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&canvas)
+        .await;
+    Mock::given(wiremock::matchers::method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&canvas)
+        .await;
+
+    let err = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli)
+        .unwrap()
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("does not match") && err.contains("4 pts on Canvas"),
+        "{err}"
+    );
+    assert!(!dir.path().join("courses/1/2/canvas/publish.json").exists());
+}
+
 #[tokio::test]
 async fn missing_only_skips_rows_canvas_already_graded() {
     use wiremock::matchers::method;
@@ -932,13 +1088,530 @@ async fn missing_only_never_regrades_an_excused_row() {
         )
         .await
         .unwrap();
-    assert_eq!(report.already_graded, 1);
+    assert_eq!(
+        report.already_graded, 0,
+        "an excused row never reaches the plan"
+    );
+    assert_eq!(
+        report.skipped,
+        [("Ada Lovelace".to_owned(), "excused on Canvas".to_owned())]
+    );
     assert!(
         report.grades.is_empty(),
         "an excused row is graded and must not be regraded"
     );
     let outcome = report.outcome.unwrap();
     assert_eq!(outcome.posted, 0);
+}
+
+#[tokio::test]
+async fn submissions_report_scores_on_the_canvas_scale() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    // The local rubric is worth 10; Canvas reads the assignment out of 8.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 8})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "points_deducted": 2.0},
+            {"user_id": 11, "submitted_at": null}
+        ])))
+        .mount(&canvas)
+        .await;
+    let reader = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+
+    let rows = reader.submissions(KEY).await.unwrap();
+    let ada = rows.iter().find(|row| row.student_id == 10).unwrap();
+    assert_eq!(
+        (ada.content_score, ada.final_score),
+        (Some(8.0), Some(6.0)),
+        "content is the local total rescaled to Canvas points, then the deduction"
+    );
+    let alan = rows.iter().find(|row| row.student_id == 11).unwrap();
+    assert_eq!((alan.content_score, alan.final_score), (None, None));
+}
+
+/// Publish rescales a 4×10 local rubric to a 10-point Canvas assignment:
+/// each criterion is 2.5, and a ternary partial snaps half-up to 1.5. Four
+/// partials are 6.0 as published; the old ratio (20 × 10/40) showed 5.0.
+#[tokio::test]
+async fn submissions_match_the_scores_publish_would_send() {
+    use wiremock::matchers::method;
+
+    let llm = MockServer::start().await;
+    let reply = json!({
+        "q1": {"chain_of_thought": "ok", "rating": "partial", "feedback": "Half."},
+        "q2": {"chain_of_thought": "ok", "rating": "partial", "feedback": "Half."},
+        "q3": {"chain_of_thought": "ok", "rating": "partial", "feedback": "Half."},
+        "q4": {"chain_of_thought": "ok", "rating": "partial", "feedback": "Half."}
+    });
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": reply.to_string()}}]
+        })))
+        .mount(&llm)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::init(dir.path()).unwrap();
+    std::fs::write(
+        ws.library_path(LibraryKind::Provider, "mock"),
+        format!(
+            "base_url = '{}/v1'\nmodel = 'm'\nmode = 'json'\n",
+            llm.uri()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.library_path(LibraryKind::Rubric, "four"),
+        "[[criterion]]\nname = 'Q1'\ndesc = 'One'\nrating = 'ternary'\npts = 10\n\
+         [[criterion]]\nname = 'Q2'\ndesc = 'Two'\nrating = 'ternary'\npts = 10\n\
+         [[criterion]]\nname = 'Q3'\ndesc = 'Three'\nrating = 'ternary'\npts = 10\n\
+         [[criterion]]\nname = 'Q4'\ndesc = 'Four'\nrating = 'ternary'\npts = 10\n",
+    )
+    .unwrap();
+    let course = ws.add_course(1, "Course").unwrap();
+    let assignment = ws.add_assignment(&course, 2, "Lab").unwrap();
+    let raw = assignment.raw_dir().join("10");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::write(raw.join("lab.py"), "print('ok')").unwrap();
+
+    let service = Service::open(dir.path(), Arc::new(NoSecrets), Source::Mcp).unwrap();
+    service
+        .pipeline()
+        .store
+        .upsert_students(
+            1,
+            &[Student {
+                id: 10,
+                name: "Ada Lovelace".into(),
+                sortable_name: "Lovelace, Ada".into(),
+                alias: None,
+            }],
+        )
+        .unwrap();
+    service
+        .pipeline()
+        .store
+        .upsert_submissions(
+            2,
+            &[Submission {
+                student_id: 10,
+                submitted_at: Some("2026-11-01T00:00:00Z".into()),
+                ..Submission::default()
+            }],
+        )
+        .unwrap();
+    service
+        .set_grading_setup(
+            KEY,
+            &SettingsPatch {
+                rubric: Some("four".into()),
+                provider: Some("mock".into()),
+                prompts: Some(vec!["lab".into()]),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+    let job = service
+        .start_run(
+            KEY,
+            vec![StageName::Convert, StageName::Grade],
+            RunOptions::default(),
+        )
+        .unwrap();
+    let done = wait(&service, job.job_id).await;
+    assert_eq!(done.state, JobState::Finished, "{done:?}");
+
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 10})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"}
+        ])))
+        .mount(&canvas)
+        .await;
+
+    let reader = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let rows = reader.submissions(KEY).await.unwrap();
+    let ada = rows.iter().find(|row| row.student_id == 10).unwrap();
+    assert_eq!(
+        ada.content_score,
+        Some(6.0),
+        "publish posts 4 × 1.5; the old ratio showed 5.0"
+    );
+}
+
+#[tokio::test]
+async fn publishing_one_student_leaves_everyone_else_alone() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    // A graded student missing from the Canvas roster (11) is skipped, and
+    // 12 carries a late deduction; neither may show up in a one-student
+    // report.
+    let store = &service.pipeline().store;
+    store
+        .upsert_students(
+            1,
+            &[Student {
+                id: 12,
+                name: "Grace Hopper".into(),
+                sortable_name: "Hopper, Grace".into(),
+                alias: None,
+            }],
+        )
+        .unwrap();
+    store
+        .upsert_submissions(
+            2,
+            &[
+                Submission {
+                    student_id: 11,
+                    submitted_at: Some("2026-11-01T00:00:00Z".into()),
+                    ..Submission::default()
+                },
+                Submission {
+                    student_id: 12,
+                    missing: true,
+                    ..Submission::default()
+                },
+            ],
+        )
+        .unwrap();
+    let raw = dir.path().join("courses/1/2/raw/11");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::write(raw.join("lab.py"), "print('ok')").unwrap();
+    let job = service
+        .start_run(
+            KEY,
+            vec![StageName::Convert, StageName::Grade],
+            RunOptions {
+                force: true,
+                student: Some(11),
+            },
+        )
+        .unwrap();
+    assert_eq!(wait(&service, job.job_id).await.state, JobState::Finished);
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+        })))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 9, "data": [
+                {"id": "_q", "description": "Q1", "points": 3.0},
+                {"id": "_s", "description": "Style", "points": 2.0}
+            ]
+        })))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": null},
+            {"user_id": 12, "submitted_at": null, "late_policy_status": null,
+             "points_deducted": 1.0}
+        ])))
+        .up_to_n_times(2)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
+             "workflow_state": "graded",
+             "rubric_assessment": {
+                "_q": {"points": 3.0, "comments": "Nice."},
+                "_s": {"points": 2.0, "comments": "Clear names."}
+             }},
+            {"user_id": 11, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": null},
+            {"user_id": 12, "submitted_at": null, "late_policy_status": null}
+        ])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+
+    let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp)
+        .unwrap()
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                student: Some(10),
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.grades.len(), 1);
+    assert_eq!(
+        report.mark_missing,
+        Vec::<String>::new(),
+        "another student is not marked"
+    );
+    assert_eq!(
+        report.skipped,
+        Vec::<(String, String)>::new(),
+        "another student's skip reason is not reported"
+    );
+    assert_eq!(
+        report.late_deductions,
+        Vec::<String>::new(),
+        "another student's late deduction is not reported"
+    );
+    let outcome = report.outcome.unwrap();
+    assert_eq!((outcome.posted, outcome.marked_missing), (1, 0));
+    assert!(outcome.mismatches.is_empty(), "{:?}", outcome.mismatches);
+    let puts: Vec<_> = canvas
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .map(|r| r.url.path().to_owned())
+        .collect();
+    assert_eq!(puts, ["/api/v1/courses/1/assignments/2/submissions/10"]);
+}
+
+#[tokio::test]
+async fn publishing_an_unknown_student_is_an_error_even_for_a_verify() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
+            {"user_id": 11, "submitted_at": null}
+        ])))
+        .mount(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp).unwrap();
+
+    for options in [
+        PublishOptions {
+            student: Some(99),
+            ..PublishOptions::default()
+        },
+        PublishOptions {
+            student: Some(99),
+            verify_only: true,
+            ..PublishOptions::default()
+        },
+    ] {
+        let err = publisher.publish_grades(KEY, options).await.unwrap_err();
+        assert!(
+            err.to_string().contains("student 99 has no planned grade"),
+            "{err}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn publishing_a_missing_student_posts_no_grade() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
+            {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+        ])))
+        .up_to_n_times(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/courses/1/rubrics"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "rubric": {"id": 9, "data": [
+                {"id": "_q", "description": "Q1", "points": 3.0},
+                {"id": "_s", "description": "Style", "points": 2.0}
+            ]}
+        })))
+        .expect(0)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions/11"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    // Read-back after marking.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
+            {"user_id": 11, "submitted_at": null, "late_policy_status": "missing"}
+        ])))
+        .mount(&canvas)
+        .await;
+
+    let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp)
+        .unwrap()
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                student: Some(11),
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        report.grades.is_empty(),
+        "a missing-only filter posts no grade"
+    );
+    assert_eq!(report.mark_missing, ["Alan Turing"]);
+    let outcome = report.outcome.unwrap();
+    assert_eq!((outcome.posted, outcome.marked_missing), (0, 1));
+    assert!(
+        !outcome.created_rubric,
+        "marking missing rows must not create a rubric"
+    );
+    assert_eq!(outcome.rubric_id, None);
+}
+
+#[tokio::test]
+async fn publishing_a_student_with_nothing_to_post_sends_nothing() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "excused": true,
+             "workflow_state": "graded"}
+        ])))
+        .mount(&canvas)
+        .await;
+    // No rubric is created and nothing is sent.
+    let writes = Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let creates = Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+
+    let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp)
+        .unwrap()
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                student: Some(10),
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    drop((writes, creates));
+    assert!(report.grades.is_empty());
+    assert_eq!(report.mark_missing, Vec::<String>::new());
+    let outcome = report.outcome.unwrap();
+    assert_eq!((outcome.posted, outcome.marked_missing), (0, 0));
+    assert!(
+        !outcome.verified,
+        "an empty plan never reads Canvas back, so it cannot claim verified"
+    );
+    assert_eq!(outcome.posted_ids, Vec::<u64>::new());
+    assert!(!outcome.created_rubric);
+    assert!(!dir.path().join("courses/1/2/canvas/publish.json").exists());
 }
 
 #[tokio::test]
@@ -1090,6 +1763,16 @@ async fn library_items_rename_with_their_users_and_delete_only_when_unused() {
 
 /// Canvas as the status writer sees it: one read before the PUT, one after.
 async fn status_canvas() -> (tempfile::TempDir, MockServer) {
+    status_canvas_then(json!([{
+        "user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "late": true,
+        "late_policy_status": "late", "seconds_late": 86_400, "points_deducted": 1.0
+    }]))
+    .await
+}
+
+/// Like [`status_canvas`], with the submission row Canvas reports after the
+/// PUT given by the caller.
+async fn status_canvas_then(after: serde_json::Value) -> (tempfile::TempDir, MockServer) {
     use wiremock::matchers::{body_json, method};
 
     let dir = tempfile::tempdir().unwrap();
@@ -1109,6 +1792,14 @@ async fn status_canvas() -> (tempfile::TempDir, MockServer) {
         .add_assignment(&course, 2, "Lab")
         .unwrap();
     Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 10})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2/submissions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
             "user_id": 10, "submitted_at": "2026-11-01T00:00:00Z",
@@ -1119,10 +1810,7 @@ async fn status_canvas() -> (tempfile::TempDir, MockServer) {
         .await;
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2/submissions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
-            "user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "late": true,
-            "late_policy_status": "late", "seconds_late": 86_400, "points_deducted": 1.0
-        }])))
+        .respond_with(ResponseTemplate::new(200).set_body_json(after))
         .mount(&canvas)
         .await;
     Mock::given(method("PUT"))
@@ -1152,7 +1840,7 @@ async fn a_status_write_is_verified_and_logged_line_by_line() {
     assert_eq!(change.after.final_score, None, "nothing graded locally yet");
 
     let lines = writer.submission_changes(KEY).unwrap();
-    assert_eq!(lines.len(), 2, "one line per changed field");
+    assert_eq!(lines.len(), 3, "one line per changed field");
     assert_eq!(
         (lines[0].field.as_str(), lines[0].source.as_str()),
         ("status", "cli")
@@ -1166,7 +1854,35 @@ async fn a_status_write_is_verified_and_logged_line_by_line() {
         (lines[1].old.clone(), lines[1].new.clone()),
         (json!(0), json!(86_400))
     );
+    assert_eq!(lines[2].field, "points_deducted");
+    assert_eq!(
+        (lines[2].old.clone(), lines[2].new.clone()),
+        (json!(0.0), json!(1.0))
+    );
     assert!(lines[0].at > 0);
+}
+
+#[tokio::test]
+async fn a_status_write_fails_loudly_when_canvas_reports_another_value() {
+    let (dir, _canvas) = status_canvas_then(json!([{
+        "user_id": 10, "submitted_at": "2026-11-01T00:00:00Z",
+        "late_policy_status": "extended", "seconds_late": 43_200, "points_deducted": 0.0
+    }]))
+    .await;
+    let writer = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let err = writer
+        .set_submission_status(KEY, 10, "late", Some(1.0))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("extended"),
+        "shows Canvas's actual status: {err}"
+    );
+    assert!(
+        err.contains("43200"),
+        "shows Canvas's actual seconds: {err}"
+    );
 }
 
 #[tokio::test]

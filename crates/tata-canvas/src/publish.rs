@@ -49,7 +49,9 @@ pub struct PublicCriterion {
 }
 
 impl PublicCriterion {
-    fn points_for(&self, level: &str) -> Option<f64> {
+    /// Points this criterion awards for one of its rating labels, exactly as
+    /// Canvas will record it.
+    pub fn points_for(&self, level: &str) -> Option<f64> {
         self.ratings
             .iter()
             .find(|r| r.level.eq_ignore_ascii_case(level.trim()))
@@ -262,6 +264,8 @@ pub struct Plan {
     pub criteria: Vec<PublicCriterion>,
     /// Rubric already attached on Canvas (reused, after checking it matches).
     pub existing_rubric: Option<u64>,
+    /// Scores only: no Canvas rubric is read, created, or verified.
+    pub no_rubric: bool,
     pub grades: Vec<PlannedGrade>,
     /// Graded locally but not postable, with the reason.
     pub skipped: Vec<(u64, String)>,
@@ -279,6 +283,7 @@ pub async fn plan(
     rubric: &Rubric,
     coding: bool,
     grades: &[StudentGrade],
+    no_rubric: bool,
 ) -> Result<Plan, PublishError> {
     let assignment = client.assignment(course_id, assignment_id).await?;
     let points_possible = assignment
@@ -304,6 +309,10 @@ pub async fn plan(
             skipped.push((grade.student_id, "not in the Canvas roster".to_owned()));
             continue;
         };
+        if sub.excused.unwrap_or(false) {
+            skipped.push((grade.student_id, "excused on Canvas".to_owned()));
+            continue;
+        }
         if sub.submitted_at.is_none() {
             skipped.push((grade.student_id, "no submission on Canvas".to_owned()));
             continue;
@@ -332,16 +341,22 @@ pub async fn plan(
         .values()
         .filter(|s| s.submitted_at.is_none())
         .filter(|s| !s.excused.unwrap_or(false))
-        .filter(|s| s.late_policy_status.as_deref() != Some("missing"))
+        .filter(|s| s.late_policy_status.as_deref().is_none_or(str::is_empty))
         .map(|s| s.user_id)
         .collect();
     mark_missing.sort_unstable();
     // Check an attached rubric now (read-only), so a dry run already shows a
-    // mismatch instead of the confirmed run failing halfway.
-    let existing_rubric = assignment.rubric_settings.map(|r| r.id);
-    if let Some(id) = existing_rubric {
-        criterion_ids(&client.rubric(course_id, id).await?, &criteria)?;
-    }
+    // mismatch instead of the confirmed run failing halfway. Scores-only
+    // publishes never read it.
+    let existing_rubric = if no_rubric {
+        None
+    } else {
+        let attached = assignment.rubric_settings.map(|r| r.id);
+        if let Some(id) = attached {
+            criterion_ids(&client.rubric(course_id, id).await?, &criteria)?;
+        }
+        attached
+    };
     let mut late_deductions: Vec<u64> = submissions
         .values()
         .filter(|s| s.points_deducted.unwrap_or(0.0) > 0.0)
@@ -355,6 +370,7 @@ pub async fn plan(
         points_possible,
         criteria,
         existing_rubric,
+        no_rubric,
         grades: planned,
         skipped,
         mark_missing,
@@ -365,7 +381,8 @@ pub async fn plan(
 /// What [`execute`] or [`verify`] found.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Outcome {
-    pub rubric_id: u64,
+    /// The Canvas rubric used, or `None` when this run posted scores only.
+    pub rubric_id: Option<u64>,
     pub created_rubric: bool,
     /// Student ids actually posted.
     pub posted: Vec<u64>,
@@ -558,17 +575,27 @@ async fn reject_drifted_rows(client: &CanvasClient, plan: &Plan) -> Result<(), P
     }
 }
 
-/// Performs a plan: rubric, grades, missing marks, then verification. Rows
-/// already matching the plan are left alone.
+/// Performs a plan: rubric (unless scores-only), grades, missing marks, then
+/// verification. Rows already matching the plan are left alone.
 pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, PublishError> {
     reject_drifted_rows(client, plan).await?;
-    let (rubric, created) = if let Some(id) = plan.existing_rubric {
-        (client.rubric(plan.course_id, id).await?, false)
+    // Marking missing rows needs no rubric: build or check one only when a
+    // grade carries rubric assessments.
+    let (rubric, created) = if plan.no_rubric || plan.grades.is_empty() {
+        (None, false)
+    } else if let Some(id) = plan.existing_rubric {
+        (Some(client.rubric(plan.course_id, id).await?), false)
     } else {
         let form = rubric_form(&plan.criteria, plan.assignment_id, &plan.title);
-        (client.create_rubric(plan.course_id, &form).await?, true)
+        (
+            Some(client.create_rubric(plan.course_id, &form).await?),
+            true,
+        )
     };
-    let ids = criterion_ids(&rubric, &plan.criteria)?;
+    let ids = match &rubric {
+        Some(rubric) => criterion_ids(rubric, &plan.criteria)?,
+        None => Vec::new(),
+    };
 
     let mut posted = Vec::new();
     let mut unchanged = Vec::new();
@@ -577,21 +604,23 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             unchanged.push(grade.student_id);
             continue;
         }
-        let assessment: serde_json::Map<String, serde_json::Value> = ids
-            .iter()
-            .zip(&grade.criteria)
-            .map(|(id, (points, comment))| {
-                let mut entry = json!({"points": num(*points)});
-                if !comment.is_empty() {
-                    entry["comments"] = json!(comment);
-                }
-                (id.clone(), entry)
-            })
-            .collect();
-        let body = json!({
+        let mut body = json!({
             "submission": {"posted_grade": num(grade.score)},
-            "rubric_assessment": assessment,
         });
+        if !plan.no_rubric {
+            let assessment: serde_json::Map<String, serde_json::Value> = ids
+                .iter()
+                .zip(&grade.criteria)
+                .map(|(id, (points, comment))| {
+                    let mut entry = json!({"points": num(*points)});
+                    if !comment.is_empty() {
+                        entry["comments"] = json!(comment);
+                    }
+                    (id.clone(), entry)
+                })
+                .collect();
+            body["rubric_assessment"] = json!(assessment);
+        }
         client
             .update_submission_json(plan.course_id, plan.assignment_id, grade.student_id, &body)
             .await?;
@@ -606,7 +635,7 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
 
     let (failed, mismatches) = verify_rows(client, plan, &ids).await?;
     Ok(Outcome {
-        rubric_id: rubric.id,
+        rubric_id: rubric.map(|r| r.id),
         created_rubric: created,
         posted,
         unchanged,
@@ -618,16 +647,24 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
 }
 
 /// Reads Canvas against the plan without writing anything. Needs the rubric
-/// already attached to the assignment.
+/// already attached to the assignment, unless the plan is scores-only.
 pub async fn verify(client: &CanvasClient, plan: &Plan) -> Result<Outcome, PublishError> {
-    let rubric_id = plan.existing_rubric.ok_or_else(|| {
-        PublishError::Mismatch(
-            "no rubric is attached on Canvas yet; publish once before verifying".into(),
-        )
-    })?;
-    let rubric = client.rubric(plan.course_id, rubric_id).await?;
-    let ids = criterion_ids(&rubric, &plan.criteria)?;
-    let (failed, mismatches) = verify_rows(client, plan, &ids).await?;
+    let (rubric_id, ids) = if plan.no_rubric {
+        // Nothing to compare but scores.
+        (None, Vec::new())
+    } else {
+        let rubric_id = plan.existing_rubric.ok_or_else(|| {
+            PublishError::Mismatch(
+                "no rubric is attached on Canvas yet; publish once before verifying".into(),
+            )
+        })?;
+        let rubric = client.rubric(plan.course_id, rubric_id).await?;
+        (Some(rubric_id), criterion_ids(&rubric, &plan.criteria)?)
+    };
+    // Verify-only sends nothing, so it cannot expect missing marks to exist.
+    let mut checked = plan.clone();
+    checked.mark_missing.clear();
+    let (failed, mismatches) = verify_rows(client, &checked, &ids).await?;
     Ok(Outcome {
         rubric_id,
         created_rubric: false,
@@ -808,6 +845,7 @@ mod tests {
                 grade(10, "partial", "correct"),
                 grade(11, "correct", "correct"),
             ],
+            false,
         )
         .await
         .unwrap();
@@ -827,6 +865,94 @@ mod tests {
                 .iter()
                 .map(|r| r.method.as_str())
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn only_unmarked_non_submitters_are_marked_missing() {
+        let server = canvas_with(
+            false,
+            json!([
+                {"user_id": 10, "submitted_at": null, "late_policy_status": "extended"},
+                {"user_id": 11, "submitted_at": null, "late_policy_status": "none"},
+                {"user_id": 12, "submitted_at": null, "late_policy_status": null},
+                {"user_id": 13, "submitted_at": null, "late_policy_status": "missing"},
+                {"user_id": 14, "submitted_at": null, "late_policy_status": ""}
+            ]),
+        )
+        .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let plan = plan(&client, 1, 2, &rubric(), true, &[], false)
+            .await
+            .unwrap();
+        assert_eq!(
+            plan.mark_missing,
+            vec![12, 14],
+            "only rows Canvas has no status for are marked missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn excused_rows_are_skipped_even_when_they_submitted() {
+        let server = canvas_with(
+            false,
+            json!([
+                {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "excused": true}
+            ]),
+        )
+        .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let plan = plan(
+            &client,
+            1,
+            2,
+            &rubric(),
+            true,
+            &[grade(10, "correct", "correct")],
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(plan.grades.is_empty(), "no grade for an excused student");
+        assert_eq!(plan.skipped, vec![(10, "excused on Canvas".into())]);
+        assert_eq!(plan.mark_missing, Vec::<u64>::new());
+    }
+
+    #[tokio::test]
+    async fn verify_only_does_not_expect_missing_marks() {
+        let server = canvas_with(
+            true,
+            json!([
+                {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 10.0,
+                 "workflow_state": "graded",
+                 "rubric_assessment": {
+                    "_a": {"points": 3.0, "comments": "Check the NaNs."},
+                    "_b": {"points": 7.0}
+                 }},
+                {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+            ]),
+        )
+        .await;
+        mount_rubric(&server).await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let plan = plan(
+            &client,
+            1,
+            2,
+            &rubric(),
+            true,
+            &[grade(10, "correct", "correct")],
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.mark_missing, vec![11]);
+        let outcome = verify(&client, &plan).await.unwrap();
+        assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+        assert!(
+            outcome.mismatches.is_empty(),
+            "verify-only sends nothing, so missing marks are not expected: {:?}",
+            outcome.mismatches
         );
     }
 
@@ -857,6 +983,7 @@ mod tests {
             &rubric(),
             true,
             &[grade(10, "correct", "correct")],
+            false,
         )
         .await
         .unwrap();
@@ -897,7 +1024,6 @@ mod tests {
             .unwrap();
         assert!(!String::from_utf8_lossy(&post.body).contains("secret"));
 
-        planned.grades.clear();
         planned.mark_missing.clear();
         planned.existing_rubric = Some(77);
         Mock::given(method("GET"))
@@ -944,6 +1070,7 @@ mod tests {
             &rubric(),
             true,
             &[grade(10, "correct", "correct")],
+            false,
         )
         .await
         .unwrap();
@@ -983,6 +1110,7 @@ mod tests {
             points_possible: 10.0,
             criteria: Vec::new(),
             existing_rubric: Some(77),
+            no_rubric: false,
             grades: vec![PlannedGrade {
                 student_id: 10,
                 score: 10.0,
@@ -1032,6 +1160,7 @@ mod tests {
             &rubric(),
             true,
             &[grade(10, "correct", "correct")],
+            false,
         )
         .await
         .unwrap();

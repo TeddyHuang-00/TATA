@@ -194,6 +194,13 @@ enum Command {
         /// Only grade rows Canvas has not graded yet.
         #[arg(long)]
         missing_only: bool,
+        /// Only publish this student.
+        #[arg(long, value_name = "UID")]
+        student: Option<u64>,
+        /// Post total scores only: never require, check, or create a Canvas
+        /// rubric.
+        #[arg(long)]
+        no_rubric: bool,
     },
     /// Pairs of students whose submissions overlap (--check to recompute).
     Similarity {
@@ -739,15 +746,21 @@ fn describe(before: &SubmissionRow, status: StatusArg, seconds: Option<u64>) -> 
 }
 
 fn print_change(c: &SubmissionStatusChange) {
-    println!(
-        "{} ({}): status {} → {}, late seconds {} → {} (verified)",
+    println!("{}", change_text(c));
+}
+
+fn change_text(c: &SubmissionStatusChange) -> String {
+    format!(
+        "{} ({}): status {} → {}, late seconds {} → {}, deduct {:.1} → {:.1} (verified)",
         c.before.name,
         c.student_id,
         c.before.status,
         c.after.status,
         c.before.seconds_late,
-        c.after.seconds_late
-    );
+        c.after.seconds_late,
+        c.before.points_deducted,
+        c.after.points_deducted
+    )
 }
 
 /// Whole seconds in `days`, or `None` when the value is not finite, negative,
@@ -777,8 +790,10 @@ fn show(value: &serde_json::Value) -> String {
         .map_or_else(|| value.to_string(), str::to_owned)
 }
 
-/// Reads `uid,status[,days]` rows; a first line that is not a student id is
-/// treated as a header.
+/// Reads `uid,status[,days]` rows. A first line whose first column is a
+/// header name (`uid`, `id`, `student`, `student_id`, `user_id`) is skipped;
+/// anything else must start with a student id, so a typo is an error, not a
+/// header.
 fn read_late_csv(path: &Path) -> Result<Vec<(u64, StatusArg, Option<f64>)>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -793,8 +808,18 @@ fn read_late_csv(path: &Path) -> Result<Vec<(u64, StatusArg, Option<f64>)>> {
         let cols: Vec<&str> = line.split(',').map(str::trim).collect();
         if first {
             first = false;
-            if cols.first().is_none_or(|uid| uid.parse::<u64>().is_err()) {
+            let head = cols.first().copied().unwrap_or_default();
+            if ["uid", "id", "student", "student_id", "user_id"]
+                .iter()
+                .any(|h| head.eq_ignore_ascii_case(h))
+            {
                 continue;
+            }
+            if head.parse::<u64>().is_err() {
+                anyhow::bail!(
+                    "line {at}: expected a student id first (or a header of uid, id, student, \
+                     student_id, or user_id), got {head:?}"
+                );
             }
         }
         let uid: u64 = cols
@@ -1250,6 +1275,8 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             yes,
             verify_only,
             missing_only,
+            student,
+            no_rubric,
         } => {
             let service = open(&root, Source::Cli)?;
             for issue in service.settings_issues(target)? {
@@ -1262,6 +1289,8 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         confirm: yes,
                         verify_only,
                         missing_only,
+                        student,
+                        no_rubric,
                     },
                 )
                 .await?;
@@ -1279,14 +1308,21 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         ""
                     }
                 );
-                match r.existing_rubric {
-                    Some(id) => println!("rubric: reuse Canvas rubric {id}"),
-                    None => println!("rubric: create on Canvas"),
+                let nothing_to_post = r.grades.is_empty() && r.mark_missing.is_empty();
+                if r.no_rubric {
+                    println!("rubric: none (scores only)");
+                } else if !nothing_to_post {
+                    match r.existing_rubric {
+                        Some(id) => println!("rubric: reuse Canvas rubric {id}"),
+                        None => println!("rubric: create on Canvas"),
+                    }
                 }
-                for c in &r.criteria {
-                    let levels: Vec<String> =
-                        c.ratings.iter().map(|(l, p)| format!("{l} {p}")).collect();
-                    println!("  {} ({} pts): {}", c.name, c.points, levels.join(" / "));
+                if !r.no_rubric {
+                    for c in &r.criteria {
+                        let levels: Vec<String> =
+                            c.ratings.iter().map(|(l, p)| format!("{l} {p}")).collect();
+                        println!("  {} ({} pts): {}", c.name, c.points, levels.join(" / "));
+                    }
                 }
                 let changing = r.grades.iter().filter(|g| g.changes).count();
                 println!("{changing} grade(s) differ from Canvas:");
@@ -1310,6 +1346,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     );
                 }
                 match &r.outcome {
+                    None | Some(_) if nothing_to_post => println!("\nnothing to post"),
                     None => println!("\nRun again with --yes to send these grades."),
                     Some(o) if verify_only => {
                         if o.mismatches.is_empty() {
@@ -1328,7 +1365,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                             }
                         }
                     }
-                    Some(o) if o.mismatches.is_empty() => {
+                    Some(o) if o.verified => {
                         println!("\nPosted {} grade(s); Canvas verified.", o.posted);
                         println!("skipped {} unchanged", o.unchanged);
                     }
@@ -1568,9 +1605,38 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
-    use tata_service::StageState;
+    use tata_service::{AssignmentKey, StageState, SubmissionRow, SubmissionStatusChange};
 
-    use super::{StatusArg, warnings_note};
+    use super::{StatusArg, change_text, warnings_note};
+
+    fn row(status: &str, deducted: f64) -> SubmissionRow {
+        SubmissionRow {
+            student_id: 10,
+            name: "Ada Lovelace".into(),
+            submitted_at: Some("2026-11-01T00:00:00Z".into()),
+            status: status.into(),
+            seconds_late: 0,
+            points_deducted: deducted,
+            content_score: None,
+            final_score: None,
+        }
+    }
+
+    #[test]
+    fn a_change_line_shows_the_late_deduction() {
+        let change = SubmissionStatusChange {
+            key: AssignmentKey {
+                course_id: 1,
+                assignment_id: 2,
+            },
+            student_id: 10,
+            before: row("none", 0.0),
+            after: row("late", 1.0),
+        };
+        let text = change_text(&change);
+        assert!(text.contains("status none → late"), "{text}");
+        assert!(text.contains("deduct 0.0 → 1.0"), "{text}");
+    }
 
     #[test]
     fn status_surfaces_stage_warnings() {
@@ -1630,12 +1696,45 @@ mod tests {
     }
 
     #[test]
+    fn a_late_csv_rejects_a_mistyped_first_uid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.csv");
+        std::fs::write(&path, "1O,late,1\n10,missing\n").unwrap();
+        let err = format!("{:#}", super::read_late_csv(&path).unwrap_err());
+        assert!(err.contains("line 1") && err.contains("1O"), "{err}");
+
+        // A real header word is accepted in any case.
+        std::fs::write(&path, "Student,status,days\n10,late,1\n").unwrap();
+        assert_eq!(super::read_late_csv(&path).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_canvas_export_header_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.csv");
+        std::fs::write(&path, "user_id,status,days\n10,late,2\n11,missing,\n").unwrap();
+        assert_eq!(
+            super::read_late_csv(&path).unwrap(),
+            [
+                (10, StatusArg::Late, Some(2.0)),
+                (11, StatusArg::Missing, None),
+            ],
+            "Canvas's own export header is not a student id"
+        );
+    }
+
+    #[test]
     fn late_days_must_be_finite_and_fit() {
         for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1e300, -1.0] {
             let err = super::check_days(StatusArg::Late, Some(bad)).unwrap_err();
             assert!(err.to_string().starts_with("--days"), "{bad}: {err}");
         }
         assert_eq!(super::days_to_seconds(1.0), Some(86_400));
+        assert_eq!(
+            super::days_to_seconds(0.0),
+            Some(0),
+            "0 days is a valid (no-op) late window"
+        );
     }
 
     #[test]

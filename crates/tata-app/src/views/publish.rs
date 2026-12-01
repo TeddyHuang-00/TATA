@@ -289,12 +289,13 @@ fn report_view(
         .border_color(theme.colors.border)
         .child(label(
             IconName::ListChecks,
-            match report.existing_rubric {
-                Some(id) => format!(
+            match (report.no_rubric, report.existing_rubric) {
+                (true, _) => "Rubric: not used (scores only)".to_owned(),
+                (false, Some(id)) => format!(
                     "Rubric on Canvas: reuse #{id} · {} pts",
                     report.points_possible
                 ),
-                None => format!(
+                (false, None) => format!(
                     "Rubric on Canvas: created on send · {} pts",
                     report.points_possible
                 ),
