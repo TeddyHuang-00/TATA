@@ -168,6 +168,15 @@ pub struct AssignmentView {
     canvas: Canvas,
     /// Table columns the TA hid; Student is always shown.
     hidden: BTreeSet<Column>,
+    /// Statuses read from a CSV, waiting to be sent (or why they cannot).
+    import: Option<StatusImport>,
+}
+
+/// A CSV of statuses on its way to Canvas.
+struct StatusImport {
+    file: String,
+    preview: Result<tata_service::StatusBatch, String>,
+    sending: bool,
 }
 
 /// Canvas's own view of the assignment, read on open and on refresh.
@@ -201,6 +210,7 @@ impl AssignmentView {
             settings,
             analysis: None,
             canvas: Canvas::default(),
+            import: None,
             hidden: Preferences::load()
                 .hidden_student_columns
                 .iter()
@@ -257,6 +267,127 @@ impl AssignmentView {
                         view.canvas.changes = changes;
                     }
                     Err(e) => view.canvas.error = Some(e),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Asks for a CSV of `uid,status[,days]` and previews it against Canvas.
+    fn pick_status_csv(&mut self, cx: &mut Context<Self>) {
+        // A new file replaces any preview still open.
+        self.import = None;
+        cx.notify();
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Preview statuses".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| view.preview_status_csv(&path, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn preview_status_csv(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let (Some(key), Some(service)) = (self.key(cx), self.state.read(cx).service.clone()) else {
+            return;
+        };
+        let file = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let requests = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {file}: {e}"))
+            .and_then(|text| tata_service::parse_status_csv(&text).map_err(|e| e.to_string()));
+        let requests = match requests {
+            Ok(requests) => requests,
+            Err(e) => {
+                self.import = Some(StatusImport {
+                    file,
+                    preview: Err(e),
+                    sending: false,
+                });
+                cx.notify();
+                return;
+            }
+        };
+        self.import = Some(StatusImport {
+            file: file.clone(),
+            preview: Err("Comparing with Canvas…".to_owned()),
+            sending: true,
+        });
+        cx.notify();
+        run_io(
+            cx,
+            async move {
+                service
+                    .set_submission_statuses(key, &requests, false)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |view: &mut Self, preview, cx| {
+                view.import = Some(StatusImport {
+                    file,
+                    preview,
+                    sending: false,
+                });
+                cx.notify();
+            },
+        );
+    }
+
+    /// Sends the previewed statuses; each is re-read from Canvas.
+    fn send_status_csv(&mut self, cx: &mut Context<Self>) {
+        let (Some(key), Some(service)) = (self.key(cx), self.state.read(cx).service.clone()) else {
+            return;
+        };
+        let Some(import) = self.import.as_mut() else {
+            return;
+        };
+        let Ok(batch) = &import.preview else {
+            return;
+        };
+        let requests: Vec<_> = batch.previews.iter().map(|p| p.request.clone()).collect();
+        import.sending = true;
+        cx.notify();
+        run_io(
+            cx,
+            async move {
+                service
+                    .set_submission_statuses(key, &requests, true)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |view: &mut Self, result, cx| {
+                match result {
+                    Ok(batch) => {
+                        view.import = None;
+                        view.state.update(cx, |s, cx| {
+                            s.toast(
+                                ely_core::feedback::Toast::new(format!(
+                                    "Set {} status(es) on Canvas",
+                                    batch.changes.len()
+                                ))
+                                .body("Each one was read back from Canvas and matched.")
+                                .severity(ely_core::primitives::Severity::Success),
+                                cx,
+                            );
+                        });
+                        view.load_canvas(cx);
+                    }
+                    Err(e) => {
+                        if let Some(import) = view.import.as_mut() {
+                            import.sending = false;
+                            import.preview = Err(format!(
+                                "{e}. Rows before it were sent; refresh to see Canvas now"
+                            ));
+                        }
+                    }
                 }
                 cx.notify();
             },
@@ -513,6 +644,9 @@ impl Render for AssignmentView {
                         page.child(insights(a, cx))
                     })
                     .child(canvas_bar(&self.canvas, &self.hidden, cx))
+                    .when_some(self.import.as_ref(), |page, import| {
+                        page.child(import_card(import, cx))
+                    })
                     .child(table(
                         &self.state,
                         &self.rows,
@@ -1225,6 +1359,16 @@ fn canvas_bar(
     .icon(IconName::Columns3)
     .variant(ButtonVariant::Ghost)
     .size(ControlSize::Sm);
+    let csv = {
+        let this = cx.entity().downgrade();
+        Button::new("status-csv", "Statuses from a CSV…")
+            .icon(IconName::FileSpreadsheet)
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .on_click(move |_, _, cx| {
+                let _ = this.update(cx, AssignmentView::pick_status_csv);
+            })
+    };
     div()
         .flex()
         .flex_wrap()
@@ -1232,6 +1376,7 @@ fn canvas_bar(
         .gap_3()
         .child(refresh)
         .child(columns)
+        .child(csv)
         .when_some(canvas.error.clone(), |bar, e| {
             bar.child(
                 div()
@@ -1247,6 +1392,100 @@ fn canvas_bar(
                     .child(div().flex_1().min_w_0().line_clamp(3).child(e)),
             )
         })
+}
+
+/// A CSV's statuses next to what Canvas has now, with one button to send.
+fn import_card(import: &StatusImport, cx: &Context<AssignmentView>) -> impl IntoElement {
+    let theme = cx.theme();
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border)
+        .text_size(theme.text_size(TextSize::Sm))
+        .child(label(
+            IconName::FileSpreadsheet,
+            format!("Statuses from {}", import.file),
+            cx,
+        ))
+        .child(Caption::new(
+            "Each line: student id, status (none, late, missing, extended, or excused), and \
+             days late for late; a header row is fine.",
+        ));
+    let cancel = Button::new("status-csv-cancel", "Cancel")
+        .icon(IconName::X)
+        .variant(ButtonVariant::Ghost)
+        .disabled(import.sending)
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.import = None;
+            cx.notify();
+        }));
+    match &import.preview {
+        Err(e) => {
+            card = card
+                .child(
+                    div()
+                        .text_color(if import.sending {
+                            theme.colors.fg_muted
+                        } else {
+                            theme.colors.danger
+                        })
+                        .child(e.clone()),
+                )
+                .child(div().flex().child(cancel));
+        }
+        Ok(batch) => {
+            for p in &batch.previews {
+                let days = p
+                    .request
+                    .days
+                    .map_or_else(String::new, |d| format!(", {d} day(s) late"));
+                card = card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(p.before.name.clone()),
+                        )
+                        .child(status_tag(&p.before.status, p.before.seconds_late, cx))
+                        .child(Icon::new(IconName::ArrowRight).size(IconSize::Sm))
+                        .child(format!("{}{days}", status_look(&p.request.status).2)),
+                );
+            }
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new(
+                            "status-csv-send",
+                            if import.sending {
+                                "Setting on Canvas…".to_owned()
+                            } else {
+                                format!("Set {} on Canvas", batch.previews.len())
+                            },
+                        )
+                        .icon(IconName::Send)
+                        .variant(ButtonVariant::Primary)
+                        .disabled(import.sending || batch.previews.is_empty())
+                        .on_click(cx.listener(|view, _, _, cx| view.send_status_csv(cx))),
+                    )
+                    .child(cancel)
+                    .child(Caption::new("Nothing is sent until you press Set.")),
+            );
+        }
+    }
+    card
 }
 
 /// The change log this assignment keeps, newest first.
