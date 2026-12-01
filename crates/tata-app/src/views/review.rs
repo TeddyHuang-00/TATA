@@ -490,6 +490,17 @@ impl Render for ReviewView {
             .font_weight(FontWeight::SEMIBOLD)
             .child(loaded.name.clone());
         let score = Badge::new(total).tone(Tone::Accent);
+        let publish = {
+            let state = self.state.clone();
+            Button::new("review-publish", "Publish this student…")
+                .icon(IconName::Upload)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .disabled(loaded.grade.is_none())
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| s.publish_one(student_id, cx));
+                })
+        };
         let count = |p: usize| Caption::new(format!("{} of {}", p + 1, loaded.order.len()));
 
         // Narrow windows: the nav takes its own row, so the name keeps room.
@@ -522,7 +533,16 @@ impl Render for ReviewView {
                             neighbor(1),
                         )),
                 )
-                .child(div().flex().items_center().gap_3().child(name).child(score))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .child(name)
+                        .child(score)
+                        .child(publish),
+                )
         } else {
             div()
                 .flex()
@@ -542,7 +562,8 @@ impl Render for ReviewView {
                         .gap_3()
                         .child(back)
                         .child(name)
-                        .child(score),
+                        .child(score)
+                        .child(publish),
                 )
                 .child(
                     div()

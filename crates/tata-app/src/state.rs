@@ -306,6 +306,8 @@ pub struct AppState {
     pub canvas_revision: u64,
     /// Assignments being imported right now.
     pub importing: std::collections::BTreeSet<u64>,
+    /// (assignment, student) the Publish tab is narrowed to.
+    pub publish_student: Option<(u64, u64)>,
     /// A newer release of TATA, when one was found at startup.
     pub update: Option<UpdateState>,
     pub pipeline: Option<Pipeline>,
@@ -390,6 +392,7 @@ impl AppState {
             panel_height: prefs.panel_height.unwrap_or(PANEL_HEIGHT.1),
             canvas_revision: 0,
             importing: std::collections::BTreeSet::new(),
+            publish_student: None,
             update: None,
             pipeline: None,
             service: None,
@@ -877,6 +880,16 @@ impl AppState {
         self.tab = tab;
         self.comparing = None;
         cx.notify();
+    }
+
+    /// Leaves the review for the Publish tab, narrowed to one student.
+    pub fn publish_one(&mut self, student_id: u64, cx: &mut Context<Self>) {
+        let Some((_, assignment)) = self.selected else {
+            return;
+        };
+        self.reviewing = None;
+        self.publish_student = Some((assignment, student_id));
+        self.set_tab(AssignmentTab::Publish, cx);
     }
 
     /// Opens (or, with `None`, closes) a side-by-side comparison.
