@@ -770,7 +770,7 @@ impl PublishOutcome {
     clippy::struct_excessive_bools,
     reason = "independent publishing switches, not a state machine"
 )]
-#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 pub struct PublishOptions {
     /// Send the grades (false = dry run that writes nothing).
     #[serde(default)]
