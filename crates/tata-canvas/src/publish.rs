@@ -741,12 +741,13 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             let assessment: serde_json::Map<String, serde_json::Value> = ids
                 .iter()
                 .zip(&grade.criteria)
+                // An empty comment is sent too, so clearing feedback here
+                // clears the old comment on Canvas.
                 .map(|(id, (points, comment))| {
-                    let mut entry = json!({"points": num(*points)});
-                    if !comment.is_empty() {
-                        entry["comments"] = json!(comment);
-                    }
-                    (id.clone(), entry)
+                    (
+                        id.clone(),
+                        json!({"points": num(*points), "comments": comment}),
+                    )
                 })
                 .collect();
             body["rubric_assessment"] = json!(assessment);
@@ -1297,7 +1298,10 @@ mod tests {
             body["rubric_assessment"]["_a"]["comments"],
             "Check the NaNs."
         );
-        assert!(body["rubric_assessment"]["_b"].get("comments").is_none());
+        assert_eq!(
+            body["rubric_assessment"]["_b"]["comments"], "",
+            "no feedback clears an old comment"
+        );
         let post = requests
             .iter()
             .find(|r| r.method.as_str() == "POST")
