@@ -9125,6 +9125,7 @@ name = "tata-canvas"
 version = "2.5.0"
 dependencies = [
  "futures",
+ "jiff 1.0.3",
  "pretty_assertions",
  "reqwest 0.13.5",
  "serde",

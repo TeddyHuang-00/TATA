@@ -1451,6 +1451,7 @@ impl Service {
             no_rubric: options.no_rubric,
             overwrite: options.overwrite,
             last_posted: last_posted(&manifest),
+            no_mark_missing: options.no_mark_missing,
         };
         let mut plan = tata_canvas::publish::plan(
             &client,
@@ -1575,6 +1576,11 @@ impl Service {
                 .collect(),
             already_graded,
             mark_missing: plan.mark_missing.iter().map(|id| name(*id)).collect(),
+            not_marked: plan
+                .not_marked
+                .iter()
+                .map(|(id, why)| (name(*id), why.clone()))
+                .collect(),
             late_deductions: plan.late_deductions.iter().map(|id| name(*id)).collect(),
             outcome,
         }
@@ -2178,11 +2184,13 @@ fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) 
         plan.mark_missing.retain(|id| *id == student);
         plan.skipped.retain(|(id, _)| *id == student);
         plan.hand_graded.retain(|h| h.student_id == student);
+        plan.not_marked.retain(|(id, _)| *id == student);
         plan.late_deductions.retain(|id| *id == student);
         if plan.grades.is_empty()
             && plan.mark_missing.is_empty()
             && plan.skipped.is_empty()
             && plan.hand_graded.is_empty()
+            && plan.not_marked.is_empty()
         {
             return Err(ServiceError::Invalid(format!(
                 "student {student} has no planned grade for this assignment"

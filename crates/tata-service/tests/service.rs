@@ -618,7 +618,7 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
              "workflow_state": "graded",
              "rubric_assessment": {"_q": {"points": 3.0}, "_s": {"points": 2.0}}},
-            {"user_id": 11, "submitted_at": null}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z"}
         ])))
         .up_to_n_times(2)
         .mount(&canvas)
@@ -632,7 +632,7 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
                 "_q": {"points": 3.0, "comments": "Nice."},
                 "_s": {"points": 2.0, "comments": "Clear names."}
              }},
-            {"user_id": 11, "submitted_at": null, "late_policy_status": "missing"}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": "missing"}
         ])))
         .mount(&canvas)
         .await;
@@ -803,7 +803,7 @@ async fn mismatched_rubric_canvas() -> MockServer {
         .and(path("/api/v1/courses/1/assignments/2/submissions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
-            {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null}
         ])))
         .up_to_n_times(2)
         .mount(&canvas)
@@ -813,7 +813,7 @@ async fn mismatched_rubric_canvas() -> MockServer {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z",
              "entered_score": 4.0, "workflow_state": "graded"},
-            {"user_id": 11, "submitted_at": null, "late_policy_status": "missing"}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": "missing"}
         ])))
         .mount(&canvas)
         .await;
@@ -966,7 +966,7 @@ async fn missing_only_skips_rows_canvas_already_graded() {
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
              "workflow_state": "graded",
              "rubric_assessment": {"_q": {"points": 3.0}, "_s": {"points": 2.0}}},
-            {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null}
         ])))
         .up_to_n_times(1)
         .mount(&canvas)
@@ -977,7 +977,7 @@ async fn missing_only_skips_rows_canvas_already_graded() {
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
              "workflow_state": "graded",
              "rubric_assessment": {"_q": {"points": 3.0}, "_s": {"points": 2.0}}},
-            {"user_id": 11, "submitted_at": null, "late_policy_status": "missing"}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": "missing"}
         ])))
         .mount(&canvas)
         .await;
@@ -1129,7 +1129,7 @@ async fn submissions_report_scores_on_the_canvas_scale() {
         .and(path("/api/v1/courses/1/assignments/2/submissions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "points_deducted": 2.0},
-            {"user_id": 11, "submitted_at": null}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z"}
         ])))
         .mount(&canvas)
         .await;
@@ -1349,7 +1349,7 @@ async fn publishing_one_student_leaves_everyone_else_alone() {
         .and(path("/api/v1/courses/1/assignments/2/submissions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": null},
-            {"user_id": 12, "submitted_at": null, "late_policy_status": null,
+            {"user_id": 12, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null,
              "points_deducted": 1.0}
         ])))
         .up_to_n_times(2)
@@ -1365,7 +1365,7 @@ async fn publishing_one_student_leaves_everyone_else_alone() {
                 "_s": {"points": 2.0, "comments": "Clear names."}
              }},
             {"user_id": 11, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": null},
-            {"user_id": 12, "submitted_at": null, "late_policy_status": null}
+            {"user_id": 12, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null}
         ])))
         .mount(&canvas)
         .await;
@@ -1441,7 +1441,7 @@ async fn publishing_an_unknown_student_is_an_error_even_for_a_verify() {
         .and(path("/api/v1/courses/1/assignments/2/submissions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
-            {"user_id": 11, "submitted_at": null}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z"}
         ])))
         .mount(&canvas)
         .await;
@@ -1490,7 +1490,7 @@ async fn publishing_a_missing_student_posts_no_grade() {
         .and(path("/api/v1/courses/1/assignments/2/submissions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
-            {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null}
         ])))
         .up_to_n_times(1)
         .mount(&canvas)
@@ -1517,7 +1517,7 @@ async fn publishing_a_missing_student_posts_no_grade() {
         .and(path("/api/v1/courses/1/assignments/2/submissions"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
-            {"user_id": 11, "submitted_at": null, "late_policy_status": "missing"}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": "missing"}
         ])))
         .mount(&canvas)
         .await;

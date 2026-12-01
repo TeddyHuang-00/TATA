@@ -128,6 +128,9 @@ pub struct Submission {
     pub submission_type: Option<String>,
     #[serde(default)]
     pub submitted_at: Option<String>,
+    /// This student's due date, with any override for them applied.
+    #[serde(default)]
+    pub cached_due_date: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
     #[serde(default)]

@@ -204,6 +204,9 @@ enum Command {
         /// Also replace grades someone entered on Canvas by hand.
         #[arg(long)]
         overwrite: bool,
+        /// Do not mark students who never submitted as missing.
+        #[arg(long)]
+        no_mark_missing: bool,
     },
     /// Pairs of students whose submissions overlap (--check to recompute).
     Similarity {
@@ -1281,6 +1284,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             student,
             no_rubric,
             overwrite,
+            no_mark_missing,
         } => {
             let service = open(&root, Source::Cli)?;
             for issue in service.settings_issues(target)? {
@@ -1296,6 +1300,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         student,
                         no_rubric,
                         overwrite,
+                        no_mark_missing,
                     },
                 )
                 .await?;
@@ -1340,6 +1345,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
                 if !r.mark_missing.is_empty() {
                     println!("mark missing: {}", r.mark_missing.join(", "));
+                }
+                for (who, why) in &r.not_marked {
+                    println!("not marked missing {who}: {why}");
                 }
                 for (who, why) in &r.skipped {
                     println!("skip {who}: {why}");

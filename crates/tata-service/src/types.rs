@@ -553,6 +553,10 @@ pub struct PublishOptions {
     /// Post even over grades someone entered on Canvas by hand.
     #[serde(default)]
     pub overwrite: bool,
+    /// Leave students who never submitted as they are, instead of marking
+    /// those past their due date missing.
+    #[serde(default)]
+    pub no_mark_missing: bool,
 }
 
 /// A student whose Canvas grade was entered by hand, not by TATA.
@@ -588,6 +592,10 @@ pub struct PublishReport {
     pub already_graded: usize,
     /// Non-submitters to be marked missing so Canvas's missing policy applies.
     pub mark_missing: Vec<String>,
+    /// Non-submitters not marked missing, with the reason (not due yet, no
+    /// due date, or missing marks turned off).
+    #[serde(default)]
+    pub not_marked: Vec<(String, String)>,
     /// Students with an existing late deduction on Canvas (kept on re-post).
     pub late_deductions: Vec<String>,
     pub outcome: Option<PublishOutcome>,

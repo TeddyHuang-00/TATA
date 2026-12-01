@@ -286,6 +286,10 @@ pub struct Plan {
     pub hand_graded: Vec<HandGraded>,
     /// Never submitted: marked "missing" so Canvas's missing policy applies.
     pub mark_missing: Vec<u64>,
+    /// Never submitted, but not marked missing: the due date has not passed
+    /// (or there is none), or the plan leaves missing marks alone. With the
+    /// reason.
+    pub not_marked: Vec<(u64, String)>,
     /// Already carry a late deduction on Canvas (kept on re-post).
     pub late_deductions: Vec<u64>,
 }
@@ -310,6 +314,8 @@ pub struct PlanOptions {
     /// The score TATA last posted for each student; a Canvas score that is
     /// not one of these was entered by someone else.
     pub last_posted: HashMap<u64, f64>,
+    /// Leave non-submitters as they are instead of marking them missing.
+    pub no_mark_missing: bool,
 }
 
 /// Where one locally graded student lands in a plan.
@@ -413,13 +419,20 @@ pub async fn plan(
             Placement::Hand(row) => hand_graded.push(row),
         }
     }
-    let mut mark_missing: Vec<u64> = submissions
-        .values()
-        .filter(|s| s.submitted_at.is_none())
-        .filter(|s| !s.excused.unwrap_or(false))
-        .filter(|s| s.late_policy_status.as_deref().is_none_or(str::is_empty))
-        .map(|s| s.user_id)
-        .collect();
+    let now = jiff::Timestamp::now();
+    let mut mark_missing = Vec::new();
+    let mut not_marked = Vec::new();
+    for sub in submissions.values().filter(|s| {
+        s.submitted_at.is_none()
+            && !s.excused.unwrap_or(false)
+            && s.late_policy_status.as_deref().is_none_or(str::is_empty)
+    }) {
+        match missing_mark(sub, now, options.no_mark_missing) {
+            Ok(()) => mark_missing.push(sub.user_id),
+            Err(why) => not_marked.push((sub.user_id, why)),
+        }
+    }
+    not_marked.sort_unstable();
     mark_missing.sort_unstable();
     // Check an attached rubric now (read-only), so a dry run already shows a
     // mismatch instead of the confirmed run failing halfway. Scores-only
@@ -451,8 +464,28 @@ pub async fn plan(
         skipped,
         hand_graded,
         mark_missing,
+        not_marked,
         late_deductions,
     })
+}
+
+/// Whether a student who never submitted is marked missing now, or why not.
+fn missing_mark(
+    sub: &models::Submission,
+    now: jiff::Timestamp,
+    leave_alone: bool,
+) -> Result<(), String> {
+    if leave_alone {
+        return Err("missing marks are turned off for this publish".to_owned());
+    }
+    let Some(due) = sub.cached_due_date.as_deref() else {
+        return Err("no due date".to_owned());
+    };
+    match due.parse::<jiff::Timestamp>() {
+        Ok(due) if due <= now => Ok(()),
+        Ok(_) => Err(format!("not due yet ({due})")),
+        Err(_) => Err(format!("unreadable due date '{due}'")),
+    }
 }
 
 /// What [`execute`] or [`verify`] found.
@@ -890,8 +923,8 @@ mod tests {
             json!([
                 {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 9.0,
                  "workflow_state": "graded", "rubric_assessment": {"_a": {"points": 3.0}, "_b": {"points": 7.0}}},
-                {"user_id": 11, "submitted_at": null, "late_policy_status": null},
-                {"user_id": 12, "submitted_at": null, "excused": true},
+                {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null},
+                {"user_id": 12, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "excused": true},
                 {"user_id": 13, "submitted_at": "2026-11-01T00:00:00Z", "points_deducted": 1.0}
             ]),
         )
@@ -1025,11 +1058,11 @@ mod tests {
         let server = canvas_with(
             false,
             json!([
-                {"user_id": 10, "submitted_at": null, "late_policy_status": "extended"},
-                {"user_id": 11, "submitted_at": null, "late_policy_status": "none"},
-                {"user_id": 12, "submitted_at": null, "late_policy_status": null},
-                {"user_id": 13, "submitted_at": null, "late_policy_status": "missing"},
-                {"user_id": 14, "submitted_at": null, "late_policy_status": ""}
+                {"user_id": 10, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": "extended"},
+                {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": "none"},
+                {"user_id": 12, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null},
+                {"user_id": 13, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": "missing"},
+                {"user_id": 14, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": ""}
             ]),
         )
         .await;
@@ -1042,6 +1075,40 @@ mod tests {
             vec![12, 14],
             "only rows Canvas has no status for are marked missing"
         );
+    }
+
+    #[tokio::test]
+    async fn only_students_past_their_due_date_are_marked_missing() {
+        let server = canvas_with(
+            false,
+            json!([
+                {"user_id": 10, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z"},
+                {"user_id": 11, "submitted_at": null, "cached_due_date": "2999-01-01T00:00:00Z"},
+                {"user_id": 12, "submitted_at": null, "cached_due_date": null}
+            ]),
+        )
+        .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let planned = plan(&client, 1, 2, &rubric(), true, &[], &PlanOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(planned.mark_missing, vec![10]);
+        assert_eq!(
+            planned.not_marked,
+            vec![
+                (11, "not due yet (2999-01-01T00:00:00Z)".into()),
+                (12, "no due date".into())
+            ]
+        );
+        let off = PlanOptions {
+            no_mark_missing: true,
+            ..PlanOptions::default()
+        };
+        let planned = plan(&client, 1, 2, &rubric(), true, &[], &off)
+            .await
+            .unwrap();
+        assert_eq!(planned.mark_missing, Vec::<u64>::new());
+        assert_eq!(planned.not_marked.len(), 3);
     }
 
     #[tokio::test]
@@ -1081,7 +1148,7 @@ mod tests {
                     "_a": {"points": 3.0, "comments": "Check the NaNs."},
                     "_b": {"points": 7.0}
                  }},
-                {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+                {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null}
             ]),
         )
         .await;
@@ -1204,7 +1271,7 @@ mod tests {
                 "_a": {"points": 3.0, "comments": "Check the NaNs."},
                 "_b": {"points": 7.0}
              }},
-            {"user_id": 11, "submitted_at": null, "late_policy_status": null}
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null}
         ]);
         let mut marked = row.clone();
         marked[1]["late_policy_status"] = json!("missing");
@@ -1276,6 +1343,7 @@ mod tests {
             skipped: Vec::new(),
             hand_graded: Vec::new(),
             mark_missing: Vec::new(),
+            not_marked: Vec::new(),
             late_deductions: Vec::new(),
         };
         let err = execute(&client, &planned).await.unwrap_err().to_string();
