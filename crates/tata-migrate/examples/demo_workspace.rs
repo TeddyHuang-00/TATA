@@ -364,7 +364,7 @@ fn write_assignment(
         }
         let mut ratings = Vec::new();
         for c in &rubric.criteria {
-            let top = c.rating.levels().len() - 1;
+            let top = c.level_count() - 1;
             let level = if rng.chance(78) {
                 top
             } else if top > 1 && rng.chance(80) {
@@ -372,7 +372,7 @@ fn write_assignment(
             } else {
                 0
             };
-            ratings.push((c.slug()?, c.rating.levels()[level].label));
+            ratings.push((c.slug()?, c.levels()[level].label.to_owned()));
         }
         let late = rng.chance(8);
         let name = if late {

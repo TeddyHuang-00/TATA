@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use struct_llm::ToolDefinition;
-use tata_core::rubric::{RatingScale, Rubric, RubricError};
+use tata_core::rubric::{Criterion, RatingScale, Rubric, RubricError};
 
 /// Name of the forced tool in tool-call mode.
 pub const TOOL_NAME: &str = "submit_grades";
@@ -27,10 +27,14 @@ differences → the highest level; some FUNCTIONAL or MISSING with core understa
 const FEEDBACK: &str = "Actionable feedback for the student on this criterion, or null \
 when the answer is correct and has no major flaw.";
 
-fn rating_description(scale: RatingScale, criterion_desc: &str) -> String {
-    let mut text = format!("What this criterion checks: {criterion_desc}\n\nLevels:");
-    for level in scale.levels().iter().rev() {
-        let _ = write!(text, "\n- \"{}\": {}", level.label, level.guidance);
+fn rating_description(criterion: &Criterion) -> String {
+    let mut text = format!("What this criterion checks: {}\n\nLevels:", criterion.desc);
+    for level in criterion.levels().iter().rev() {
+        if level.guidance.is_empty() {
+            let _ = write!(text, "\n- \"{}\"", level.label);
+        } else {
+            let _ = write!(text, "\n- \"{}\": {}", level.label, level.guidance);
+        }
     }
     text.push_str("\n\n");
     text.push_str(RatingScale::general_guidance());
@@ -45,13 +49,7 @@ pub fn grading_schema(rubric: &Rubric) -> Result<Value, RubricError> {
     for criterion in &rubric.criteria {
         let slug = criterion.slug()?;
         // Highest level first: models tend to read enums top-down.
-        let labels: Vec<&str> = criterion
-            .rating
-            .levels()
-            .iter()
-            .rev()
-            .map(|l| l.label)
-            .collect();
+        let labels: Vec<&str> = criterion.levels().iter().rev().map(|l| l.label).collect();
         properties.insert(
             slug.clone(),
             json!({
@@ -62,7 +60,7 @@ pub fn grading_schema(rubric: &Rubric) -> Result<Value, RubricError> {
                     "rating": {
                         "type": "string",
                         "enum": labels,
-                        "description": rating_description(criterion.rating, &criterion.desc),
+                        "description": rating_description(criterion),
                     },
                     "feedback": {"type": ["string", "null"], "description": FEEDBACK},
                 },
@@ -121,6 +119,24 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn own_levels_become_the_choices_with_their_guidance() {
+        let rubric: Rubric =
+            "[[criterion]]\nname='Plot'\ndesc='A trend plot'\npts=4\nrating='levels'\n\
+            [[criterion.level]]\nlabel='No plot'\npoints=0\n\
+            [[criterion.level]]\nlabel='Clear plot'\npoints=4\nguidance='Axes labelled'\n"
+                .parse()
+                .unwrap();
+        let schema = grading_schema(&rubric).unwrap();
+        let rating = &schema["properties"]["plot"]["properties"]["rating"];
+        assert_eq!(rating["enum"], json!(["Clear plot", "No plot"]));
+        let text = rating["description"].as_str().unwrap();
+        assert!(
+            text.contains("\"Clear plot\": Axes labelled") && text.contains("- \"No plot\""),
+            "{text}"
+        );
+    }
 
     fn rubric() -> Rubric {
         "[[criterion]]\nname = 'Q1 Load data'\ndesc = 'Reads the CSV'\nrating = 'ternary'\npts = 2\n\

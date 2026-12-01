@@ -584,7 +584,6 @@ impl Service {
                     name: criterion.name.clone(),
                     description: criterion.desc.clone(),
                     levels: criterion
-                        .rating
                         .levels()
                         .iter()
                         .rev()
@@ -2601,7 +2600,6 @@ fn criterion_analysis(
                 full_credit: share(rows.iter().filter(|r| r.points >= c.pts).count()),
                 zero_credit: share(rows.iter().filter(|r| r.points <= 0.0).count()),
                 ratings: c
-                    .rating
                     .levels()
                     .iter()
                     .rev()
@@ -3060,6 +3058,16 @@ fn rubric_view(name: &str, toml: String, rubric: &tata_core::rubric::Rubric) -> 
                 points: c.pts,
                 scale: c.rating.to_string(),
                 grading: c.grading.to_string(),
+                levels: (0..c.level_count())
+                    .rev()
+                    .map(|i| {
+                        let level = tata_core::rubric::RatingLevel(i);
+                        (
+                            c.level_label(level).unwrap_or_default().to_owned(),
+                            c.points_for(level),
+                        )
+                    })
+                    .collect(),
             })
             .collect(),
         toml,

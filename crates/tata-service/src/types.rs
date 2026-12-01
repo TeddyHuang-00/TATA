@@ -380,10 +380,13 @@ pub struct RubricCriterion {
     pub name: String,
     pub description: String,
     pub points: f64,
-    /// binary, ternary, or likert.
+    /// binary, ternary, likert, or levels (the criterion's own).
     pub scale: String,
     /// standard, strict, round up, half up, or custom.
     pub grading: String,
+    /// Every level with the points it earns, highest first.
+    #[serde(default)]
+    pub levels: Vec<(String, f64)>,
 }
 
 /// Pipeline stages.

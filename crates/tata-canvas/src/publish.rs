@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use serde_json::json;
-use tata_core::rubric::{Criterion, RatingLevel, Rubric};
+use tata_core::rubric::{Criterion, CustomLevel, RatingLevel, RatingScale, Rubric};
 
 use crate::{CanvasClient, CanvasError, models};
 
@@ -150,16 +150,33 @@ pub fn build_criteria(
                     .custom_scale
                     .as_ref()
                     .map(|s| s.iter().map(|v| round2(v * scale)).collect()),
+                levels: criterion
+                    .levels
+                    .iter()
+                    .map(|l| CustomLevel {
+                        points: round2(l.points * scale),
+                        ..l.clone()
+                    })
+                    .collect(),
                 ..criterion.clone()
             };
-            let levels = criterion.rating.levels();
-            let names = labels(levels.len(), coding);
+            let levels = criterion.levels();
+            // A criterion's own levels are already words for students (they
+            // usually come from Canvas); built-in scales get generic ones.
+            let names: Vec<String> = if criterion.rating == RatingScale::Levels {
+                levels.iter().rev().map(|l| l.label.to_owned()).collect()
+            } else {
+                labels(levels.len(), coding)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            };
             let ratings = (0..levels.len())
                 .rev()
                 .zip(names)
                 .map(|(i, label)| PublicRating {
                     level: levels[i].label.to_owned(),
-                    label: label.to_owned(),
+                    label,
                     points: round2(public.points_for(RatingLevel(i))),
                 })
                 .collect();
@@ -887,6 +904,28 @@ mod tests {
         );
         let general = build_criteria(&strict, 8.0, false).unwrap();
         assert_eq!(general[1].ratings[1].label, "Good");
+    }
+
+    #[test]
+    fn own_levels_keep_their_labels_and_scale() {
+        let rubric: Rubric = "[[criterion]]\nname='Plot'\ndesc='secret'\npts=4\nrating='levels'\n\
+            [[criterion.level]]\nlabel='No plot'\npoints=0\n\
+            [[criterion.level]]\nlabel='Some plot'\npoints=2\nguidance='secret too'\n\
+            [[criterion.level]]\nlabel='Clear plot'\npoints=4\n"
+            .parse()
+            .unwrap();
+        let c = build_criteria(&rubric, 8.0, true).unwrap();
+        let ratings: Vec<_> = c[0]
+            .ratings
+            .iter()
+            .map(|r| (r.label.as_str(), r.points))
+            .collect();
+        assert_eq!(
+            ratings,
+            [("Clear plot", 8.0), ("Some plot", 4.0), ("No plot", 0.0)]
+        );
+        let form = rubric_form(&c, 42, "Lab 1");
+        assert!(form.iter().all(|(_, v)| !v.contains("secret")));
     }
 
     #[test]

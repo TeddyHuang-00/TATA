@@ -7,9 +7,27 @@
 //! name = "Data loading"
 //! desc = "Reads the CSV with pandas and drops empty rows."
 //! pts = 10
-//! rating = "ternary"        # binary | ternary | likert
+//! rating = "ternary"        # binary | ternary | likert | levels
 //! grading = "half up"       # standard (default) | strict | round up | half up | custom
 //! # custom_scale = [0, 4, 10]  # only with grading = "custom", lowest → highest
+//! ```
+//!
+//! A criterion can also name its own levels (as a rubric made on Canvas does),
+//! lowest first, each with its points and optional guidance for the model:
+//!
+//! ```toml
+//! [[criterion]]
+//! name = "Plots the trend"
+//! desc = "A line plot of the yearly mean with labelled axes."
+//! pts = 4
+//! rating = "levels"
+//! [[criterion.level]]
+//! label = "No plot"
+//! points = 0
+//! [[criterion.level]]
+//! label = "Clear plot"
+//! points = 4
+//! guidance = "Both axes labelled and the trend visible."
 //! ```
 
 use std::{collections::HashSet, fmt, path::Path, str::FromStr};
@@ -34,6 +52,28 @@ pub enum RatingScale {
     Ternary,
     /// Five levels from completely incorrect to completely correct.
     Likert,
+    /// The criterion's own [`CustomLevel`]s, e.g. a rubric imported from
+    /// Canvas.
+    Levels,
+}
+
+/// One level of a criterion with its own scale.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomLevel {
+    /// What the model answers with, and what students see on Canvas.
+    pub label: String,
+    pub points: f64,
+    /// When to pick this level; for the model only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub guidance: String,
+}
+
+/// A level of any scale, borrowed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LevelRef<'a> {
+    pub label: &'a str,
+    pub guidance: &'a str,
 }
 
 const COSMETIC_OK: &str = "Differences that are only cosmetic (variable names, formatting, \
@@ -102,14 +142,17 @@ const TERNARY_FRACTIONS: &[f64] = &[0.0, 0.5, 1.0];
 const LIKERT_FRACTIONS: &[f64] = &[0.0, 0.0, 0.25, 0.75, 1.0];
 
 impl RatingScale {
+    /// The built-in scales (not [`Self::Levels`], which a criterion defines).
     pub const ALL: [Self; 3] = [Self::Binary, Self::Ternary, Self::Likert];
 
-    /// Levels ordered from lowest to highest correctness.
-    pub const fn levels(self) -> &'static [Level] {
+    /// A built-in scale's levels, lowest first; empty for [`Self::Levels`]
+    /// (see [`Criterion::levels`]).
+    pub const fn preset_levels(self) -> &'static [Level] {
         match self {
             Self::Binary => BINARY,
             Self::Ternary => TERNARY,
             Self::Likert => LIKERT,
+            Self::Levels => &[],
         }
     }
 
@@ -118,37 +161,13 @@ impl RatingScale {
         COSMETIC_OK
     }
 
-    /// Number of levels on this scale.
-    pub const fn level_count(self) -> usize {
-        self.levels().len()
-    }
-
-    /// The highest (fully correct) level.
-    pub const fn top(self) -> RatingLevel {
-        RatingLevel(self.level_count() - 1)
-    }
-
-    /// Parses a level label case-insensitively (`"Partial"` → ternary level 1).
-    pub fn parse_level(self, label: &str) -> Option<RatingLevel> {
-        let label = label.trim();
-        self.levels()
-            .iter()
-            .position(|level| level.label.eq_ignore_ascii_case(label))
-            .map(RatingLevel)
-    }
-
-    /// The label of `level`. Panics if the level does not belong to this scale.
-    pub const fn label(self, level: RatingLevel) -> &'static str {
-        self.levels()[level.0].label
-    }
-
-    const fn standard_fraction(self, level: RatingLevel) -> f64 {
-        let fractions = match self {
+    const fn standard_fractions(self) -> &'static [f64] {
+        match self {
             Self::Binary => BINARY_FRACTIONS,
             Self::Ternary => TERNARY_FRACTIONS,
             Self::Likert => LIKERT_FRACTIONS,
-        };
-        fractions[level.0]
+            Self::Levels => &[],
+        }
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -156,6 +175,7 @@ impl RatingScale {
             Self::Binary => "binary",
             Self::Ternary => "ternary",
             Self::Likert => "likert",
+            Self::Levels => "levels",
         }
     }
 }
@@ -237,9 +257,65 @@ pub struct Criterion {
     /// [`Grading::Custom`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_scale: Option<Vec<f64>>,
+    /// The criterion's own levels, lowest first, for
+    /// `rating = "levels"`.
+    #[serde(default, rename = "level", skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<CustomLevel>,
 }
 
 impl Criterion {
+    /// Levels ordered from lowest to highest.
+    pub fn levels(&self) -> Vec<LevelRef<'_>> {
+        match self.rating {
+            RatingScale::Levels => self
+                .levels
+                .iter()
+                .map(|l| LevelRef {
+                    label: &l.label,
+                    guidance: &l.guidance,
+                })
+                .collect(),
+            preset => preset
+                .preset_levels()
+                .iter()
+                .map(|l| LevelRef {
+                    label: l.label,
+                    guidance: l.guidance,
+                })
+                .collect(),
+        }
+    }
+
+    /// Number of levels.
+    pub const fn level_count(&self) -> usize {
+        match self.rating {
+            RatingScale::Levels => self.levels.len(),
+            preset => preset.preset_levels().len(),
+        }
+    }
+
+    /// The highest level.
+    pub const fn top(&self) -> RatingLevel {
+        RatingLevel(self.level_count().saturating_sub(1))
+    }
+
+    /// Parses a level label case-insensitively (`"Partial"` → ternary level 1).
+    pub fn parse_level(&self, label: &str) -> Option<RatingLevel> {
+        let label = label.trim();
+        self.levels()
+            .iter()
+            .position(|level| level.label.eq_ignore_ascii_case(label))
+            .map(RatingLevel)
+    }
+
+    /// The label of `level`, if the scale has it.
+    pub fn level_label(&self, level: RatingLevel) -> Option<&str> {
+        match self.rating {
+            RatingScale::Levels => self.levels.get(level.0).map(|l| l.label.as_str()),
+            preset => preset.preset_levels().get(level.0).map(|l| l.label),
+        }
+    }
+
     /// Stable identifier used as the key in grading responses.
     pub fn slug(&self) -> Result<String, RubricError> {
         slugify(&self.name)
@@ -251,15 +327,15 @@ impl Criterion {
     /// If `level` is outside this criterion's scale; [`Rubric::validate`]
     /// rules that out for loaded rubrics.
     pub fn points_for(&self, level: RatingLevel) -> f64 {
-        assert!(
-            level.0 < self.rating.level_count(),
-            "level outside rating scale"
-        );
-        let standard = self.pts * self.rating.standard_fraction(level);
+        assert!(level.0 < self.level_count(), "level outside rating scale");
+        if self.rating == RatingScale::Levels {
+            return self.levels[level.0].points;
+        }
+        let standard = self.pts * self.rating.standard_fractions()[level.0];
         match self.grading {
             Grading::Standard => standard,
             Grading::Strict => {
-                if level == self.rating.top() {
+                if level == self.top() {
                     self.pts
                 } else {
                     0.0
@@ -282,9 +358,7 @@ impl Criterion {
     /// Points for a rating label, or `None` if the label is not on this
     /// criterion's scale.
     pub fn points_for_label(&self, label: &str) -> Option<f64> {
-        self.rating
-            .parse_level(label)
-            .map(|level| self.points_for(level))
+        self.parse_level(label).map(|level| self.points_for(level))
     }
 
     fn problems(&self) -> Vec<String> {
@@ -299,12 +373,21 @@ impl Criterion {
                 fmt_pts(self.pts)
             ));
         }
+        if self.rating == RatingScale::Levels {
+            out.extend(self.level_problems());
+            return out;
+        }
+        if !self.levels.is_empty() {
+            out.push(format!(
+                "'{name}': [[criterion.level]] is only used with rating = \"levels\""
+            ));
+        }
         match (&self.grading, &self.custom_scale) {
             (Grading::Custom, None) => out.push(format!(
                 "'{name}': grading = \"custom\" needs a custom_scale"
             )),
             (Grading::Custom, Some(scale)) => {
-                let want = self.rating.level_count();
+                let want = self.level_count();
                 if scale.len() != want {
                     out.push(format!(
                         "'{name}': custom_scale needs {want} values for a {} scale (got {})",
@@ -331,6 +414,50 @@ impl Criterion {
                 "'{name}': custom_scale is only used with grading = \"custom\""
             )),
             (_, None) => {}
+        }
+        out
+    }
+}
+
+impl Criterion {
+    /// Problems with a criterion's own levels.
+    fn level_problems(&self) -> Vec<String> {
+        let name = &self.name;
+        let mut out = Vec::new();
+        if self.levels.len() < 2 {
+            out.push(format!(
+                "'{name}': rating = \"levels\" needs at least two [[criterion.level]]"
+            ));
+        }
+        if self.grading != Grading::Standard || self.custom_scale.is_some() {
+            out.push(format!(
+                "'{name}': with rating = \"levels\" each level has its own points; drop \
+                 grading and custom_scale"
+            ));
+        }
+        let mut labels = HashSet::new();
+        for level in &self.levels {
+            if level.label.trim().is_empty() {
+                out.push(format!("'{name}': a level has no label"));
+            } else if !labels.insert(level.label.trim().to_lowercase()) {
+                out.push(format!(
+                    "'{name}': two levels are labelled '{}'",
+                    level.label.trim()
+                ));
+            }
+            if !level.points.is_finite() || level.points > self.pts + 1e-9 {
+                out.push(format!(
+                    "'{name}': level '{}' is worth {} but the criterion only {}",
+                    level.label,
+                    fmt_pts(level.points),
+                    fmt_pts(self.pts)
+                ));
+            }
+        }
+        if self.levels.windows(2).any(|w| w[0].points > w[1].points) {
+            out.push(format!(
+                "'{name}': levels must go from lowest to highest points"
+            ));
         }
         out
     }
@@ -467,6 +594,7 @@ mod tests {
             rating,
             grading,
             custom_scale: None,
+            levels: Vec::new(),
         }
     }
 
@@ -657,6 +785,41 @@ mod tests {
         assert_eq!(rubric.max_points(), 30.0);
         let again: Rubric = rubric.to_toml().parse().unwrap();
         assert_eq!(again, rubric);
+    }
+
+    #[test]
+    fn own_levels_score_round_trip_and_validate() {
+        let text = "[[criterion]]\nname='Plot'\ndesc='d'\npts=4\nrating='levels'\n\
+            [[criterion.level]]\nlabel='No plot'\npoints=0\n\
+            [[criterion.level]]\nlabel='Some plot'\npoints=2\nguidance='Axes missing'\n\
+            [[criterion.level]]\nlabel='Clear plot'\npoints=4\n";
+        let r: Rubric = text.parse().unwrap();
+        let c = &r.criteria[0];
+        assert_eq!(c.level_count(), 3);
+        assert_eq!(c.points_for_label("some PLOT"), Some(2.0));
+        assert_eq!(c.top(), RatingLevel(2));
+        assert_eq!(c.levels()[1].guidance, "Axes missing");
+        assert_eq!(c.level_label(RatingLevel(2)), Some("Clear plot"));
+        let again: Rubric = r.to_toml().parse().unwrap();
+        assert_eq!(again, r);
+
+        let bad = "[[criterion]]\nname='P'\ndesc='d'\npts=2\nrating='levels'\ngrading='strict'\n\
+            [[criterion.level]]\nlabel='A'\npoints=3\n[[criterion.level]]\nlabel='a'\npoints=1\n";
+        let Err(RubricError::Invalid(problems)) = bad.parse::<Rubric>() else {
+            panic!("expected problems");
+        };
+        let joined = problems.join("\n");
+        for want in [
+            "drop grading",
+            "labelled 'a'",
+            "worth 3",
+            "lowest to highest",
+        ] {
+            assert!(joined.contains(want), "{want}: {joined}");
+        }
+        let stray = "[[criterion]]\nname='P'\ndesc='d'\npts=2\nrating='binary'\n\
+            [[criterion.level]]\nlabel='A'\npoints=1\n";
+        assert!(stray.parse::<Rubric>().is_err());
     }
 
     #[test]

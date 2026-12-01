@@ -172,6 +172,7 @@ pub async fn draft_rubric(
                 rating: RatingScale::Ternary,
                 grading: Grading::Standard,
                 custom_scale: None,
+                levels: Vec::new(),
             })
             .collect(),
     };
