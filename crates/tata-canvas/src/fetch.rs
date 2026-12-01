@@ -320,11 +320,15 @@ async fn download_plan(
     })
 }
 
-fn record_metadata(
+pub fn record_metadata(
     store: &Store,
     assignment: &Assignment,
     submissions: &[Submission],
-) -> Result<(), FetchError> {
+) -> Result<(), store::StoreError> {
+    if submissions.is_empty() {
+        // An empty listing may be a permission hiccup: never wipe cached rows.
+        return Ok(());
+    }
     let students: Vec<store::Student> = submissions
         .iter()
         .filter_map(|s| s.user.as_ref())
@@ -349,6 +353,10 @@ fn record_metadata(
             missing: s.missing,
             workflow_state: s.workflow_state.clone(),
             attempt: s.attempt,
+            late_policy_status: s.late_policy_status.clone(),
+            excused: s.excused.unwrap_or(false),
+            seconds_late: s.seconds_late.unwrap_or(0),
+            points_deducted: s.points_deducted.unwrap_or(0.0),
         })
         .collect();
     store.upsert_submissions(assignment.id, &rows)?;
@@ -591,6 +599,11 @@ mod tests {
         let (summary, _) = run(&f).await;
         assert!(summary.kept_existing);
         assert!(raw.join("10").exists());
+        assert_eq!(
+            f.store.submissions(2).unwrap().len(),
+            2,
+            "an empty listing must not wipe cached rows"
+        );
     }
 
     #[tokio::test]

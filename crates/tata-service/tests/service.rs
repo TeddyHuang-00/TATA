@@ -1220,3 +1220,31 @@ async fn a_rejected_status_write_logs_nothing() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn cached_rows_match_the_fresh_read_and_skip_canvas() {
+    let (dir, canvas) = status_canvas().await;
+    let reader = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    assert!(
+        reader.submissions_cached(KEY).unwrap().is_none(),
+        "nothing is cached before the first read"
+    );
+
+    let fresh = reader.submissions(KEY).await.unwrap();
+    assert_eq!(fresh.len(), 1);
+    let cached = reader.submissions_cached(KEY).unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_value(&cached).unwrap(),
+        serde_json::to_value(&fresh).unwrap(),
+        "one mapper serves both reads"
+    );
+
+    let hits = canvas
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().ends_with("/submissions"))
+        .count();
+    assert_eq!(hits, 1, "the cached read must not call Canvas");
+}

@@ -96,6 +96,14 @@ const MIGRATIONS: &[M<'static>] = &[
     ) STRICT;
     ",
     ),
+    M::up(
+        "
+    ALTER TABLE submissions ADD COLUMN late_policy_status TEXT;
+    ALTER TABLE submissions ADD COLUMN excused INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE submissions ADD COLUMN seconds_late INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE submissions ADD COLUMN points_deducted REAL NOT NULL DEFAULT 0;
+    ",
+    ),
 ];
 
 /// Similarity of two students' submissions to one assignment.
@@ -206,7 +214,7 @@ impl Student {
 }
 
 /// Canvas metadata about one submission.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Submission {
     pub student_id: u64,
     /// RFC 3339 timestamp, absent if never submitted.
@@ -215,6 +223,13 @@ pub struct Submission {
     pub missing: bool,
     pub workflow_state: String,
     pub attempt: Option<u32>,
+    /// `missing`, `late`, `none`, or `extended` as set in `SpeedGrader`.
+    pub late_policy_status: Option<String>,
+    pub excused: bool,
+    /// Seconds Canvas counts the submission as late.
+    pub seconds_late: i64,
+    /// Points Canvas deducts for lateness.
+    pub points_deducted: f64,
 }
 
 /// A stored stage result.
@@ -375,12 +390,16 @@ impl Store {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO submissions
-                   (assignment_id, student_id, submitted_at, late, missing, workflow_state, attempt)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                   (assignment_id, student_id, submitted_at, late, missing, workflow_state, attempt,
+                    late_policy_status, excused, seconds_late, points_deducted)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (assignment_id, student_id) DO UPDATE SET
                    submitted_at = excluded.submitted_at, late = excluded.late,
                    missing = excluded.missing, workflow_state = excluded.workflow_state,
-                   attempt = excluded.attempt",
+                   attempt = excluded.attempt,
+                   late_policy_status = excluded.late_policy_status,
+                   excused = excluded.excused, seconds_late = excluded.seconds_late,
+                   points_deducted = excluded.points_deducted",
             )?;
             for s in submissions {
                 stmt.execute(params![
@@ -390,7 +409,11 @@ impl Store {
                     s.late,
                     s.missing,
                     s.workflow_state,
-                    s.attempt
+                    s.attempt,
+                    s.late_policy_status,
+                    s.excused,
+                    s.seconds_late,
+                    s.points_deducted
                 ])?;
             }
         }
@@ -401,7 +424,8 @@ impl Store {
     pub fn submissions(&self, assignment_id: u64) -> Result<Vec<Submission>, StoreError> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT student_id, submitted_at, late, missing, workflow_state, attempt
+            "SELECT student_id, submitted_at, late, missing, workflow_state, attempt,
+                    late_policy_status, excused, seconds_late, points_deducted
              FROM submissions WHERE assignment_id = ?1 ORDER BY student_id",
         )?;
         let rows = stmt.query_map([sql_id(assignment_id)], |row| {
@@ -412,6 +436,10 @@ impl Store {
                 missing: row.get(3)?,
                 workflow_state: row.get(4)?,
                 attempt: row.get(5)?,
+                late_policy_status: row.get(6)?,
+                excused: row.get(7)?,
+                seconds_late: row.get(8)?,
+                points_deducted: row.get(9)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -855,6 +883,10 @@ mod tests {
             missing: false,
             workflow_state: "submitted".into(),
             attempt: Some(2),
+            late_policy_status: Some("late".into()),
+            excused: false,
+            seconds_late: 7200,
+            points_deducted: 1.5,
         };
         store
             .upsert_submissions(5, std::slice::from_ref(&sub))

@@ -14,10 +14,10 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicU64},
 };
 
-use tata_canvas::{CanvasClient, SubmissionParams, models::Submission};
+use tata_canvas::{CanvasClient, SubmissionParams};
 use tata_core::{
     edit::TomlFile,
-    store::{GradeOverride, Source, Stage as StoreStage},
+    store::{GradeOverride, Source, Stage as StoreStage, Submission},
     workspace::{Assignment, LibraryKind, Workspace},
 };
 use tata_pipeline::{ConvertRecord, Event, ItemStatus, Pipeline, Secrets, Sink};
@@ -474,12 +474,28 @@ impl Service {
 
     // ----- submission status (late / missing / extended / excused) -----
 
-    /// Every student's Canvas status with TATA's local grade. Reads only.
+    /// Every student's Canvas status with TATA's local grade. Reads Canvas,
+    /// saves what it reads, then answers from the store.
     pub async fn submissions(&self, key: AssignmentKey) -> Result<Vec<SubmissionRow>> {
         let assignment = self.assignment(key)?;
-        let mut rows = self.submission_rows(&assignment).await?;
+        let subs = self
+            .canvas()?
+            .submissions(assignment.course_id, assignment.id)
+            .await?;
+        tata_canvas::fetch::record_metadata(&self.pipeline.store, &assignment, &subs)?;
+        let mut rows = self.rows_from(&assignment)?;
         rows.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(rows)
+    }
+
+    /// The rows last saved for this assignment, without reading Canvas.
+    pub fn submissions_cached(&self, key: AssignmentKey) -> Result<Option<Vec<SubmissionRow>>> {
+        let mut rows = self.rows_from(&self.assignment(key)?)?;
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Some(rows))
     }
 
     /// Sets one student's status. `days` is only accepted with `late`; the
@@ -545,7 +561,8 @@ impl Service {
             .collect()
     }
 
-    async fn submission_rows(&self, assignment: &Assignment) -> Result<Vec<SubmissionRow>> {
+    /// The cached rows with the roster names and local scores applied.
+    fn rows_from(&self, assignment: &Assignment) -> Result<Vec<SubmissionRow>> {
         let names: HashMap<u64, String> = self
             .pipeline
             .store
@@ -559,11 +576,10 @@ impl Service {
                 },
             );
         let totals = self.content_scores(assignment)?;
-        let subs = self
-            .canvas()?
-            .submissions(assignment.course_id, assignment.id)
-            .await?;
-        Ok(subs
+        Ok(self
+            .pipeline
+            .store
+            .submissions(assignment.id)?
             .iter()
             .map(|sub| submission_row(sub, &names, &totals))
             .collect())
@@ -574,15 +590,18 @@ impl Service {
         assignment: &Assignment,
         student_id: u64,
     ) -> Result<SubmissionRow> {
-        self.submission_rows(assignment)
-            .await?
-            .into_iter()
-            .find(|row| row.student_id == student_id)
-            .ok_or_else(|| {
-                ServiceError::NotFound(format!(
-                    "student {student_id} has no submission in this assignment on Canvas"
-                ))
-            })
+        self.submissions(AssignmentKey {
+            course_id: assignment.course_id,
+            assignment_id: assignment.id,
+        })
+        .await?
+        .into_iter()
+        .find(|row| row.student_id == student_id)
+        .ok_or_else(|| {
+            ServiceError::NotFound(format!(
+                "student {student_id} has no submission in this assignment on Canvas"
+            ))
+        })
     }
 
     /// Local rubric totals by student, before Canvas's late deduction.
@@ -1927,7 +1946,7 @@ fn days_to_secs(days: f64) -> Option<u64> {
 /// The status word Canvas reports; an explicit override wins over its
 /// computed flags.
 fn submission_status(sub: &Submission) -> String {
-    if sub.excused == Some(true) {
+    if sub.excused {
         return "excused".into();
     }
     if let Some(status) = sub
@@ -1946,25 +1965,24 @@ fn submission_status(sub: &Submission) -> String {
     }
 }
 
-/// One Canvas submission as the CLI, app, and MCP see it.
+/// One stored submission as the CLI, app, and MCP see it.
 fn submission_row(
     sub: &Submission,
     names: &HashMap<u64, String>,
     totals: &HashMap<u64, f64>,
 ) -> SubmissionRow {
-    let content = totals.get(&sub.user_id).copied();
-    let deducted = sub.points_deducted.unwrap_or(0.0);
+    let content = totals.get(&sub.student_id).copied();
+    let deducted = sub.points_deducted;
     SubmissionRow {
-        student_id: sub.user_id,
+        student_id: sub.student_id,
         name: names
-            .get(&sub.user_id)
+            .get(&sub.student_id)
             .cloned()
-            .or_else(|| sub.user.as_ref().map(|user| user.name.clone()))
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| sub.user_id.to_string()),
+            .unwrap_or_else(|| sub.student_id.to_string()),
         submitted_at: sub.submitted_at.clone(),
         status: submission_status(sub),
-        seconds_late: sub.seconds_late.unwrap_or(0),
+        seconds_late: sub.seconds_late,
         points_deducted: deducted,
         content_score: content,
         final_score: content.map(|content| content - deducted),
@@ -2243,8 +2261,21 @@ mod tests {
 
     use super::*;
 
+    /// Canvas JSON as the store holds it (mirrors `record_metadata`).
     fn sub(value: serde_json::Value) -> Submission {
-        serde_json::from_value(value).unwrap()
+        let canvas: tata_canvas::models::Submission = serde_json::from_value(value).unwrap();
+        Submission {
+            student_id: canvas.user_id,
+            submitted_at: canvas.submitted_at,
+            late: canvas.late,
+            missing: canvas.missing,
+            workflow_state: canvas.workflow_state,
+            attempt: canvas.attempt,
+            late_policy_status: canvas.late_policy_status,
+            excused: canvas.excused.unwrap_or(false),
+            seconds_late: canvas.seconds_late.unwrap_or(0),
+            points_deducted: canvas.points_deducted.unwrap_or(0.0),
+        }
     }
 
     #[test]
@@ -2291,11 +2322,11 @@ mod tests {
     #[test]
     fn a_row_without_a_local_grade_has_no_scores() {
         let row = submission_row(
-            &sub(json!({"user_id": 10, "user": {"id": 10, "name": "Ada"}})),
+            &sub(json!({"user_id": 10})),
             &HashMap::new(),
             &HashMap::new(),
         );
-        assert_eq!(row.name, "Ada");
+        assert_eq!(row.name, "10");
         assert_eq!((row.content_score, row.final_score), (None, None));
     }
 }

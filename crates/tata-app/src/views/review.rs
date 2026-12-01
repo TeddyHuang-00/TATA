@@ -214,8 +214,24 @@ impl ReviewView {
         self.canvas.loading = true;
         self.canvas.error = None;
         self.canvas.loaded_for = Some(key);
-        cx.notify();
         let (course_id, assignment_id, ..) = key;
+        // Paint the saved row now; the Canvas answer replaces it below.
+        if let Ok(Some(rows)) = service.submissions_cached(AssignmentKey {
+            course_id,
+            assignment_id,
+        }) && let Some(row) = rows.into_iter().find(|r| r.student_id == student)
+        {
+            if self
+                .canvas
+                .draft
+                .as_ref()
+                .is_none_or(|d| d.student != student)
+            {
+                self.canvas.draft = Some(StatusDraft::new(&row));
+            }
+            self.canvas.row = Some(row);
+        }
+        cx.notify();
         // There is no single-row call, so this reads every row of the
         // assignment.
         run_io(

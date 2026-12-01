@@ -237,6 +237,10 @@ impl AssignmentView {
         self.canvas.loading = true;
         self.canvas.error = None;
         self.canvas.loaded_for = Some((key.course_id, key.assignment_id, revision));
+        // Paint the saved rows now; the Canvas answer replaces them below.
+        if let Ok(Some(rows)) = service.submissions_cached(key) {
+            self.canvas.rows = rows;
+        }
         cx.notify();
         run_io(
             cx,

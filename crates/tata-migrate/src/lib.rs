@@ -663,6 +663,10 @@ impl Migrator {
                 missing: false,
                 workflow_state: "submitted".to_owned(),
                 attempt: None,
+                late_policy_status: None,
+                excused: false,
+                seconds_late: 0,
+                points_deducted: 0.0,
             })
             .collect();
         pipeline
