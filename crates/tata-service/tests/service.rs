@@ -16,7 +16,7 @@ use tata_core::{
 use tata_pipeline::{Secrets, Sink};
 use tata_service::{
     AssignmentKey, JobState, OverrideRequest, PublishOptions, PublishReport, RunOptions, Service,
-    ServiceError, SettingsPatch, StageName, StageState,
+    ServiceError, SettingsPatch, StageName, StageState, StatusRequest,
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -2021,6 +2021,50 @@ async fn status_canvas_then(after: serde_json::Value) -> (tempfile::TempDir, Moc
         .mount(&canvas)
         .await;
     (dir, canvas)
+}
+
+#[tokio::test]
+async fn a_status_batch_previews_then_sends_and_refuses_unknown_students() {
+    let (dir, canvas) = status_canvas().await;
+    let writer = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp).unwrap();
+    let late = StatusRequest {
+        student_id: 10,
+        status: "late".into(),
+        days: Some(1.0),
+    };
+    let stranger = StatusRequest {
+        student_id: 99,
+        status: "excused".into(),
+        days: None,
+    };
+    let err = writer
+        .set_submission_statuses(KEY, &[late.clone(), stranger], true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("student 99") && err.contains("nothing was sent"),
+        "{err}"
+    );
+    let preview = writer
+        .set_submission_statuses(KEY, std::slice::from_ref(&late), false)
+        .await
+        .unwrap();
+    assert!(preview.dry_run && preview.changes.is_empty());
+    assert_eq!(preview.previews[0].before.status, "late", "Canvas now");
+    let puts = |requests: Vec<wiremock::Request>| {
+        requests
+            .iter()
+            .filter(|r| r.method.as_str() == "PUT")
+            .count()
+    };
+    assert_eq!(puts(canvas.received_requests().await.unwrap()), 0);
+    let sent = writer
+        .set_submission_statuses(KEY, &[late], true)
+        .await
+        .unwrap();
+    assert_eq!(sent.changes.len(), 1);
+    assert_eq!(puts(canvas.received_requests().await.unwrap()), 1);
 }
 
 #[tokio::test]

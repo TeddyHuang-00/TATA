@@ -29,7 +29,7 @@ use tata_core::{edit::TomlFile, store::Source, workspace::Workspace};
 use tata_pipeline::{Event, ItemStatus, Sink};
 use tata_service::{
     AssignmentKey, OverrideRequest, PublishOptions, RunOptions, Service, SettingsPatch, StageName,
-    StageState, SubmissionRow, SubmissionStatusChange,
+    StageState, StatusRequest, SubmissionRow, SubmissionStatusChange,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -741,8 +741,8 @@ fn points(value: Option<f64>) -> String {
 }
 
 /// `Ada Lovelace (10): status none → late, late seconds 0 → 86400`
-fn describe(before: &SubmissionRow, status: StatusArg, seconds: Option<u64>) -> String {
-    let mut parts = vec![format!("status {} → {}", before.status, status.as_str())];
+fn describe(before: &SubmissionRow, status: &str, seconds: Option<u64>) -> String {
+    let mut parts = vec![format!("status {} → {status}", before.status)];
     if let Some(seconds) = seconds {
         parts.push(format!("late seconds {} → {seconds}", before.seconds_late));
     }
@@ -803,54 +803,10 @@ fn show(value: &serde_json::Value) -> String {
 /// header name (`uid`, `id`, `student`, `student_id`, `user_id`) is skipped;
 /// anything else must start with a student id, so a typo is an error, not a
 /// header.
-fn read_late_csv(path: &Path) -> Result<Vec<(u64, StatusArg, Option<f64>)>> {
+fn read_late_csv(path: &Path) -> Result<Vec<StatusRequest>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-    let mut rows = Vec::new();
-    let mut first = true;
-    for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let at = index + 1;
-        let cols: Vec<&str> = line.split(',').map(str::trim).collect();
-        if first {
-            first = false;
-            let head = cols.first().copied().unwrap_or_default();
-            if ["uid", "id", "student", "student_id", "user_id"]
-                .iter()
-                .any(|h| head.eq_ignore_ascii_case(h))
-            {
-                continue;
-            }
-            if head.parse::<u64>().is_err() {
-                anyhow::bail!(
-                    "line {at}: expected a student id first (or a header of uid, id, student, \
-                     student_id, or user_id), got {head:?}"
-                );
-            }
-        }
-        let uid: u64 = cols
-            .first()
-            .and_then(|uid| uid.parse().ok())
-            .ok_or_else(|| anyhow::anyhow!("line {at}: expected a student id first"))?;
-        let status = cols
-            .get(1)
-            .ok_or_else(|| anyhow::anyhow!("line {at}: a status is missing"))?;
-        let status =
-            StatusArg::from_str(status, true).map_err(|e| anyhow::anyhow!("line {at}: {e}"))?;
-        let days = match cols.get(2).copied().filter(|days| !days.is_empty()) {
-            Some(days) => Some(
-                days.parse::<f64>()
-                    .map_err(|_| anyhow::anyhow!("line {at}: bad days '{days}'"))?,
-            ),
-            None => None,
-        };
-        check_days(status, days).with_context(|| format!("line {at}"))?;
-        rows.push((uid, status, days));
-    }
-    Ok(rows)
+    Ok(tata_service::parse_status_csv(&text)?)
 }
 
 fn print_grade(g: &tata_service::GradeView) {
@@ -1086,7 +1042,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 });
                 if !yes {
                     emit(json, &plan, |_| {
-                        println!("{}", describe(before, status, seconds));
+                        println!("{}", describe(before, status.as_str(), seconds));
                         println!("dry run: nothing sent. Re-run with --yes to send.");
                     })?;
                     return Ok(ExitCode::SUCCESS);
@@ -1098,47 +1054,26 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             LateAction::Apply { target, csv, yes } => {
                 let service = open(&root, Source::Cli)?;
-                let rows = read_late_csv(&csv)?;
-                let current = service.submissions(target).await?;
-                let known = |uid: u64| current.iter().any(|row| row.student_id == uid);
-                if let Some((uid, _, _)) = rows.iter().find(|(uid, _, _)| !known(*uid)) {
-                    anyhow::bail!(
-                        "student {uid} is not in this assignment's submissions; nothing was sent"
-                    );
-                }
-                let mut report = Vec::new();
-                let mut sent = 0;
-                for (uid, status, days) in rows {
-                    let seconds = days.and_then(days_to_seconds);
-                    let before = current.iter().find(|row| row.student_id == uid).cloned();
-                    let before = before.ok_or_else(|| {
-                        anyhow::anyhow!("student {uid} is not in this assignment's submissions")
-                    })?;
-                    if !yes {
-                        if !json {
-                            println!("{}", describe(&before, status, seconds));
+                let requests = read_late_csv(&csv)?;
+                let batch = service
+                    .set_submission_statuses(target, &requests, yes)
+                    .await?;
+                emit(json, &batch, |batch| {
+                    if batch.dry_run {
+                        for p in &batch.previews {
+                            let seconds = p.request.days.and_then(days_to_seconds);
+                            println!("{}", describe(&p.before, &p.request.status, seconds));
                         }
-                        report.push(serde_json::json!({
-                            "dry_run": true, "student_id": uid, "before": before,
-                            "status": status.as_str(), "seconds_late_override": seconds,
-                        }));
-                        continue;
-                    }
-                    let change = service
-                        .set_submission_status(target, uid, status.as_str(), days)
-                        .await?;
-                    sent += 1;
-                    if !json {
-                        print_change(&change);
-                    }
-                    report.push(serde_json::json!({"dry_run": false, "change": change}));
-                }
-                emit(json, &report, |report| {
-                    if yes {
-                        println!("{sent} student(s) updated; Canvas re-read and verified.");
-                    } else {
-                        println!("{} row(s); nothing sent.", report.len());
+                        println!("{} row(s); nothing sent.", batch.previews.len());
                         println!("dry run: re-run with --yes to send.");
+                    } else {
+                        for change in &batch.changes {
+                            print_change(change);
+                        }
+                        println!(
+                            "{} student(s) updated; Canvas re-read and verified.",
+                            batch.changes.len()
+                        );
                     }
                 })?;
             }
@@ -1716,6 +1651,14 @@ mod tests {
         );
     }
 
+    fn rows(path: &std::path::Path) -> Vec<(u64, String, Option<f64>)> {
+        super::read_late_csv(path)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.student_id, r.status, r.days))
+            .collect()
+    }
+
     #[test]
     fn a_late_csv_takes_a_header_and_skips_blanks() {
         let dir = tempfile::tempdir().unwrap();
@@ -1726,16 +1669,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            super::read_late_csv(&path).unwrap(),
+            rows(&path),
             [
-                (10, StatusArg::Late, Some(2.0)),
-                (11, StatusArg::Excused, None),
-                (12, StatusArg::Missing, None),
-            ]
-        );
-        assert_eq!(
-            super::read_late_csv(&path).unwrap()[0].2,
-            Some(2.0),
+                (10, "late".to_owned(), Some(2.0)),
+                (11, "excused".to_owned(), None),
+                (12, "missing".to_owned(), None),
+            ],
             "days reach the writer as days"
         );
     }
@@ -1771,10 +1710,10 @@ mod tests {
         let path = dir.path().join("late.csv");
         std::fs::write(&path, "user_id,status,days\n10,late,2\n11,missing,\n").unwrap();
         assert_eq!(
-            super::read_late_csv(&path).unwrap(),
+            rows(&path),
             [
-                (10, StatusArg::Late, Some(2.0)),
-                (11, StatusArg::Missing, None),
+                (10, "late".to_owned(), Some(2.0)),
+                (11, "missing".to_owned(), None),
             ],
             "Canvas's own export header is not a student id"
         );

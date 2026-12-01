@@ -19,7 +19,8 @@ use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
     CourseSimilarity, ExportManifest, GradeView, GradingSetup, JobStatus, OverrideRequest,
     PairComparison, PublishOptions, PublishReport, RubricDraft, RubricView, RunOptions, Service,
-    SettingsPatch, SimilarityReport, StageName, SubmissionView, WorkspaceStatus,
+    SettingsPatch, SimilarityReport, StageName, StatusBatch, StatusRequest, SubmissionChangeLine,
+    SubmissionRow, SubmissionView, WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
@@ -27,9 +28,10 @@ const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an 
 Typical flow: workspace_status → (list_canvas_courses / list_canvas_assignments → import_assignment) \
 → get_grading_setup / set_grading_setup (rubric and provider must be chosen) → run_stages \
 (returns a job; poll job_status until it is no longer running) → assignment_status → get_grade / \
-get_submission → set_override to correct a criterion. For academic integrity: check_similarity \
+get_submission → set_override to correct a criterion. Late work: list_submissions → \
+set_submission_statuses (preview, then confirm=true). For academic integrity: check_similarity \
 → compare_pair to see the shared passages. To finish: publish_grades (dry run), review, then \
-publish_grades with confirm=true.
+publish_grades with the same options, confirm=true, and the plan_id it returned.
 
 Stages: fetch (download from Canvas), convert (to Markdown), grade (LLM), score (apply rubric + \
 overrides). Stages skip students whose inputs are unchanged, so rerunning is cheap and resumes \
@@ -219,6 +221,28 @@ struct PairParams {
     assignment_id: u64,
     student_a: u64,
     student_b: u64,
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+struct Submissions {
+    submissions: Vec<SubmissionRow>,
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+struct StatusLog {
+    changes: Vec<SubmissionChangeLine>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct StatusParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// One entry per student: status is none, late, missing, extended, or
+    /// excused; days only with late.
+    changes: Vec<StatusRequest>,
+    /// false (default): show each student's current row and send nothing.
+    #[serde(default)]
+    confirm: bool,
 }
 
 #[derive(Debug, JsonSchema, Serialize)]
@@ -476,6 +500,54 @@ impl TataMcp {
     )]
     async fn export_grades(&self, Parameters(t): Parameters<Target>) -> ToolResult<ExportManifest> {
         ok(self.service.export_grades(t.key()))
+    }
+
+    #[tool(
+        description = "Every student's Canvas status (none, late, missing, extended, excused), seconds late, Canvas's late deduction, and the score TATA would publish. Reads Canvas.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_submissions(&self, Parameters(t): Parameters<Target>) -> ToolResult<Submissions> {
+        ok(self
+            .service
+            .submissions(t.key())
+            .await
+            .map(|submissions| Submissions { submissions }))
+    }
+
+    #[tool(
+        description = "Set students' late/missing/extended/excused status on Canvas. With confirm=false (default) nothing is sent: each student's current row is returned to review. With confirm=true each change is sent, re-read from Canvas, verified, and logged; a failed write stops the rest.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn set_submission_statuses(
+        &self,
+        Parameters(p): Parameters<StatusParams>,
+    ) -> ToolResult<StatusBatch> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self
+            .service
+            .set_submission_statuses(key, &p.changes, p.confirm)
+            .await)
+    }
+
+    #[tool(
+        description = "The log of status changes made from TATA: when, which front end, the student, the field, and old and new values.",
+        annotations(read_only_hint = true)
+    )]
+    async fn submission_status_log(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<StatusLog> {
+        ok(self
+            .service
+            .submission_changes(t.key())
+            .map(|changes| StatusLog { changes }))
     }
 
     #[tool(

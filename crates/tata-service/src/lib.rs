@@ -569,6 +569,53 @@ impl Service {
         })
     }
 
+    /// Previews several status changes, or with `confirm` sends them one by
+    /// one, each re-read and verified. Every student is checked against
+    /// Canvas before anything is sent; a failed write stops the batch.
+    pub async fn set_submission_statuses(
+        &self,
+        key: AssignmentKey,
+        requests: &[StatusRequest],
+        confirm: bool,
+    ) -> Result<StatusBatch> {
+        for r in requests {
+            check_status_request(r)?;
+        }
+        let rows = self.submissions(key).await?;
+        let mut previews = Vec::with_capacity(requests.len());
+        for r in requests {
+            let before = rows
+                .iter()
+                .find(|row| row.student_id == r.student_id)
+                .cloned()
+                .ok_or_else(|| {
+                    ServiceError::NotFound(format!(
+                        "student {} is not in this assignment's submissions; nothing was sent",
+                        r.student_id
+                    ))
+                })?;
+            previews.push(StatusPreview {
+                before,
+                request: r.clone(),
+            });
+        }
+        let mut changes = Vec::new();
+        if confirm {
+            for r in requests {
+                changes.push(
+                    self.set_submission_status(key, r.student_id, &r.status, r.days)
+                        .await?,
+                );
+            }
+        }
+        Ok(StatusBatch {
+            key,
+            dry_run: !confirm,
+            previews,
+            changes,
+        })
+    }
+
     /// The change log written by [`Self::set_submission_status`].
     pub fn submission_changes(&self, key: AssignmentKey) -> Result<Vec<SubmissionChangeLine>> {
         let path = self.assignment(key)?.dir.join("logs").join(CHANGE_LOG);
@@ -2143,6 +2190,78 @@ fn days_to_secs(days: f64) -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
+const STATUSES: [&str; 5] = ["none", "late", "missing", "extended", "excused"];
+
+fn check_status_request(r: &StatusRequest) -> Result<()> {
+    if !STATUSES.contains(&r.status.as_str()) {
+        return Err(ServiceError::Invalid(format!(
+            "student {}: unknown status '{}'; expected none, late, missing, extended, or excused",
+            r.student_id, r.status
+        )));
+    }
+    match r.days {
+        Some(_) if r.status != "late" => Err(ServiceError::Invalid(format!(
+            "student {}: days only applies to 'late'",
+            r.student_id
+        ))),
+        Some(days) if days_to_secs(days).is_none() => Err(ServiceError::Invalid(format!(
+            "student {}: days must be a finite, non-negative number",
+            r.student_id
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Reads `uid,status[,days]` lines (a header row and `#` comments are
+/// allowed), as exported from a spreadsheet.
+pub fn parse_status_csv(text: &str) -> Result<Vec<StatusRequest>> {
+    let mut rows = Vec::new();
+    let mut first = true;
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = index + 1;
+        let bad = |what: String| ServiceError::Invalid(format!("line {at}: {what}"));
+        let cols: Vec<&str> = line.split(',').map(str::trim).collect();
+        let head = cols.first().copied().unwrap_or_default();
+        if std::mem::take(&mut first)
+            && ["uid", "id", "student", "student_id", "user_id"]
+                .iter()
+                .any(|h| head.eq_ignore_ascii_case(h))
+        {
+            continue;
+        }
+        let student_id = head.parse().map_err(|_| {
+            bad(format!(
+                "expected a student id first (or a header of uid, id, student, student_id, or \
+                 user_id), got {head:?}"
+            ))
+        })?;
+        let status = cols
+            .get(1)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad("a status is missing".to_owned()))?
+            .to_lowercase();
+        let days = match cols.get(2).copied().filter(|d| !d.is_empty()) {
+            Some(days) => Some(
+                days.parse::<f64>()
+                    .map_err(|_| bad(format!("bad days '{days}'")))?,
+            ),
+            None => None,
+        };
+        let request = StatusRequest {
+            student_id,
+            status,
+            days,
+        };
+        check_status_request(&request).map_err(|e| bad(e.to_string()))?;
+        rows.push(request);
+    }
+    Ok(rows)
+}
+
 /// The status word Canvas reports; an explicit override wins over its
 /// computed flags.
 fn submission_status(sub: &Submission) -> String {
@@ -2713,6 +2832,41 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn status_csv_takes_headers_comments_and_days() {
+        let rows = parse_status_csv(
+            "\u{feff}uid,status,days\n# late work\n10, Late, 1.5\n11,excused\n\n12,none,\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rows,
+            [
+                StatusRequest {
+                    student_id: 10,
+                    status: "late".into(),
+                    days: Some(1.5)
+                },
+                StatusRequest {
+                    student_id: 11,
+                    status: "excused".into(),
+                    days: None
+                },
+                StatusRequest {
+                    student_id: 12,
+                    status: "none".into(),
+                    days: None
+                },
+            ]
+        );
+        let err = parse_status_csv("10,missing,2\n").unwrap_err().to_string();
+        assert!(
+            err.contains("line 1") && err.contains("only applies to 'late'"),
+            "{err}"
+        );
+        let err = parse_status_csv("ada,late\n").unwrap_err().to_string();
+        assert!(err.contains("expected a student id"), "{err}");
+    }
 
     #[test]
     fn last_posted_reads_new_and_old_manifests() {

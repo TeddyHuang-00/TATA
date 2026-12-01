@@ -239,6 +239,36 @@ pub struct SubmissionStatusChange {
     pub after: SubmissionRow,
 }
 
+/// One status to set: `none`, `late` (optionally with `days`), `missing`,
+/// `extended`, or `excused`.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct StatusRequest {
+    pub student_id: u64,
+    pub status: String,
+    /// Days late; only with `late`.
+    #[serde(default)]
+    pub days: Option<f64>,
+}
+
+/// A status change not sent yet: the row now and what was asked.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct StatusPreview {
+    pub before: SubmissionRow,
+    pub request: StatusRequest,
+}
+
+/// Several status changes, previewed or sent.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct StatusBatch {
+    pub key: AssignmentKey,
+    /// True when nothing was sent.
+    pub dry_run: bool,
+    /// Every request with the student's current row.
+    pub previews: Vec<StatusPreview>,
+    /// What Canvas shows after each write (empty on a dry run).
+    pub changes: Vec<SubmissionStatusChange>,
+}
+
 /// One line of `logs/submission_changes.jsonl`.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct SubmissionChangeLine {

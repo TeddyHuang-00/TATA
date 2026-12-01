@@ -101,6 +101,9 @@ fn mcp_server_lists_and_calls_tools() {
         "get_grade",
         "set_similarity_template",
         "check_course_similarity",
+        "list_submissions",
+        "set_submission_statuses",
+        "submission_status_log",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }
@@ -108,7 +111,10 @@ fn mcp_server_lists_and_calls_tools() {
     assert_eq!(grade_tool["annotations"]["readOnlyHint"], true);
     assert!(grade_tool["inputSchema"]["properties"]["student_id"].is_object());
 
-    let publish = tools.iter().find(|t| t["name"] == "publish_grades").unwrap();
+    let publish = tools
+        .iter()
+        .find(|t| t["name"] == "publish_grades")
+        .unwrap();
     for option in [
         "plan_id",
         "verify_only",
