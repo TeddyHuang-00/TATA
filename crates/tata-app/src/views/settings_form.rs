@@ -446,6 +446,34 @@ impl Render for SettingsForm {
                 }),
                 cx,
             ));
+            let labels = Select::new(
+                "set-labels",
+                [
+                    Choice::new("auto", "Automatic").note("Coding labels with the lab prompt"),
+                    Choice::new("coding", "Correct / Partial / Incorrect"),
+                    Choice::new("general", "Perfect / Flawed / Invalid"),
+                ],
+            )
+            .label("Rating labels on Canvas")
+            .selected(e.publish.labels.as_str())
+            .on_change(cx.listener(|form, v: &SharedString, _, cx| {
+                form.write("publish", "labels", Some(v.as_ref().into()), cx);
+            }));
+            column = column.child(row(
+                "Rating labels on Canvas",
+                "The words students see for each level of a criterion when grades are published.",
+                labels.into_any_element(),
+                here("publish", "labels").then(|| {
+                    reset(
+                        "reset-labels",
+                        "publish",
+                        "labels",
+                        p.publish.labels.as_str().to_owned(),
+                        cx,
+                    )
+                }),
+                cx,
+            ));
             let style = Select::new(
                 "set-style",
                 [

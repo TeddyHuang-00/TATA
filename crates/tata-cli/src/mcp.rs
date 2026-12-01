@@ -19,8 +19,8 @@ use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
     CourseSimilarity, ExportManifest, GradeView, GradingSetup, JobStatus, OverrideRequest,
     PairComparison, PublishOptions, PublishReport, RubricDraft, RubricView, RunOptions, Service,
-    SettingsPatch, SimilarityReport, StageName, StatusBatch, StatusRequest, SubmissionChangeLine,
-    SubmissionRow, SubmissionView, WorkspaceStatus,
+    SettingsLevel, SettingsPatch, SettingsView, SimilarityReport, StageName, StatusBatch,
+    StatusRequest, SubmissionChangeLine, SubmissionRow, SubmissionView, WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
@@ -221,6 +221,22 @@ struct PairParams {
     assignment_id: u64,
     student_a: u64,
     student_b: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct LevelParams {
+    /// Which settings file: the workspace, a course, or an assignment.
+    level: SettingsLevel,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SetSettingParams {
+    level: SettingsLevel,
+    /// `section.key`, e.g. `plagiarism.display_threshold` or `publish.labels`.
+    field: String,
+    /// The new value; null removes it from this level so the level above
+    /// applies.
+    value: Option<serde_json::Value>,
 }
 
 #[derive(Debug, JsonSchema, Serialize)]
@@ -500,6 +516,30 @@ impl TataMcp {
     )]
     async fn export_grades(&self, Parameters(t): Parameters<Target>) -> ToolResult<ExportManifest> {
         ok(self.service.export_grades(t.key()))
+    }
+
+    #[tool(
+        description = "All settings in effect at the workspace, a course, or an assignment (levels above applied), which keys that level sets itself, and any out-of-range values.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_settings(
+        &self,
+        Parameters(p): Parameters<LevelParams>,
+    ) -> ToolResult<SettingsView> {
+        ok(self.service.settings_at(p.level))
+    }
+
+    #[tool(
+        description = "Set one setting (section.key) at the workspace, a course, or an assignment; value null resets it to the level above. Invalid values are refused and nothing changes.",
+        annotations(destructive_hint = false, idempotent_hint = true)
+    )]
+    async fn set_setting(
+        &self,
+        Parameters(p): Parameters<SetSettingParams>,
+    ) -> ToolResult<SettingsView> {
+        ok(self
+            .service
+            .set_setting(p.level, &p.field, p.value.as_ref()))
     }
 
     #[tool(

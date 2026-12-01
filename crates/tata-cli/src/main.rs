@@ -28,8 +28,8 @@ use serde::Serialize;
 use tata_core::{edit::TomlFile, store::Source, workspace::Workspace};
 use tata_pipeline::{Event, ItemStatus, Sink};
 use tata_service::{
-    AssignmentKey, OverrideRequest, PublishOptions, RunOptions, Service, SettingsPatch, StageName,
-    StageState, StatusRequest, SubmissionRow, SubmissionStatusChange,
+    AssignmentKey, OverrideRequest, PublishOptions, RunOptions, Service, SettingsLevel,
+    SettingsPatch, StageName, StageState, StatusRequest, SubmissionRow, SubmissionStatusChange,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -117,6 +117,11 @@ enum Command {
         max_parallel: Option<u32>,
         #[arg(long)]
         visual: Option<bool>,
+    },
+    /// Show or change settings for the workspace, a course, or an assignment.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
     },
     /// Rename a course (`12345`) or assignment (`12345/67890`) in TATA only.
     Rename {
@@ -302,6 +307,55 @@ enum StageArg {
     Convert,
     Grade,
     Score,
+}
+
+/// Which settings file: the workspace's unless a course or assignment is
+/// given.
+#[derive(clap::Args, Clone, Copy)]
+struct LevelArgs {
+    /// A course's settings.
+    #[arg(long, conflicts_with = "assignment")]
+    course: Option<u64>,
+    /// An assignment's settings (`<course>/<assignment>`).
+    #[arg(long)]
+    assignment: Option<AssignmentKey>,
+}
+
+impl LevelArgs {
+    const fn level(self) -> SettingsLevel {
+        match (self.course, self.assignment) {
+            (_, Some(key)) => SettingsLevel::Assignment {
+                course_id: key.course_id,
+                assignment_id: key.assignment_id,
+            },
+            (Some(course_id), None) => SettingsLevel::Course { course_id },
+            (None, None) => SettingsLevel::Workspace,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Every setting in effect, marking those set at this level.
+    Show {
+        #[command(flatten)]
+        at: LevelArgs,
+    },
+    /// Set `section.key` (e.g. `plagiarism.display_threshold 0.7`,
+    /// `publish.labels coding`, `grading.prompts '["system","lab"]'`).
+    Set {
+        field: String,
+        /// A number, true/false, a JSON list, or text.
+        value: String,
+        #[command(flatten)]
+        at: LevelArgs,
+    },
+    /// Remove `section.key` from this level so the level above applies.
+    Reset {
+        field: String,
+        #[command(flatten)]
+        at: LevelArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -809,6 +863,30 @@ fn read_late_csv(path: &Path) -> Result<Vec<StatusRequest>> {
     Ok(tata_service::parse_status_csv(&text)?)
 }
 
+fn print_settings(view: &tata_service::SettingsView) {
+    let Some(sections) = view.effective.as_object() else {
+        return;
+    };
+    for (section, fields) in sections {
+        let Some(fields) = fields.as_object() else {
+            continue;
+        };
+        println!("[{section}]");
+        for (key, value) in fields {
+            let name = format!("{section}.{key}");
+            let mark = if view.set_here.contains(&name) {
+                "  (set here)"
+            } else {
+                ""
+            };
+            println!("  {key} = {value}{mark}");
+        }
+    }
+    for issue in &view.issues {
+        println!("warning: {issue}");
+    }
+}
+
 fn print_grade(g: &tata_service::GradeView) {
     println!("{} — {:.1} / {:.1}", g.name, g.total, g.max);
     for c in &g.criteria {
@@ -1078,6 +1156,22 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 })?;
             }
         },
+        Command::Config { action } => {
+            let service = open(&root, Source::Cli)?;
+            let view = match action {
+                ConfigAction::Show { at } => service.settings_at(at.level())?,
+                ConfigAction::Set { field, value, at } => {
+                    // Text that is not JSON (e.g. `coding`) is a string.
+                    let value =
+                        serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value));
+                    service.set_setting(at.level(), &field, Some(&value))?
+                }
+                ConfigAction::Reset { field, at } => {
+                    service.set_setting(at.level(), &field, None)?
+                }
+            };
+            emit(json, &view, print_settings)?;
+        }
         Command::Log { target } => {
             let lines = open(&root, Source::Cli)?.submission_changes(target)?;
             emit(json, &lines, |lines| {

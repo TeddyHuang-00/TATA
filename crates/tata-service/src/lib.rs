@@ -17,6 +17,7 @@ use std::{
 use tata_canvas::{CanvasClient, SubmissionParams};
 use tata_core::{
     edit::TomlFile,
+    settings::Settings,
     store::{GradeOverride, Source, Stage as StoreStage, Submission},
     workspace::{Assignment, LibraryKind, Workspace},
 };
@@ -280,6 +281,143 @@ impl Service {
         }
         file.save()?;
         self.grading_setup(key)
+    }
+
+    /// The settings file of `level`, and the settings in effect there.
+    fn level_file(&self, level: SettingsLevel) -> Result<(std::path::PathBuf, Settings)> {
+        let ws = self.workspace();
+        Ok(match level {
+            SettingsLevel::Workspace => (ws.config_path(), ws.default_settings()?),
+            SettingsLevel::Course { course_id } => {
+                let course = ws.course(course_id)?;
+                (course.config_path(), ws.course_settings(&course)?)
+            }
+            SettingsLevel::Assignment {
+                course_id,
+                assignment_id,
+            } => {
+                let assignment = self.assignment(AssignmentKey {
+                    course_id,
+                    assignment_id,
+                })?;
+                (assignment.config_path(), ws.settings(&assignment)?)
+            }
+        })
+    }
+
+    /// Every setting in effect at `level`, and which ones that level sets.
+    pub fn settings_at(&self, level: SettingsLevel) -> Result<SettingsView> {
+        let (path, settings) = self.level_file(level)?;
+        let file = TomlFile::open(&path)?;
+        let effective = serde_json::to_value(&settings)
+            .map_err(|e| ServiceError::Invalid(format!("cannot encode settings: {e}")))?;
+        let mut set_here = Vec::new();
+        for section in tata_core::settings::SECTIONS {
+            if let Some(serde_json::Value::Object(fields)) = effective.get(section) {
+                for key in fields.keys() {
+                    if file.get(section, key).is_some() {
+                        set_here.push(format!("{section}.{key}"));
+                    }
+                }
+            }
+        }
+        Ok(SettingsView {
+            level,
+            effective,
+            set_here,
+            issues: settings.issues().iter().map(ToString::to_string).collect(),
+        })
+    }
+
+    /// Sets `section.key` (e.g. `plagiarism.display_threshold`) at `level`, or
+    /// with `None` removes it so the level above applies. A value the
+    /// settings cannot take is refused and the file left as it was.
+    pub fn set_setting(
+        &self,
+        level: SettingsLevel,
+        field: &str,
+        value: Option<&serde_json::Value>,
+    ) -> Result<SettingsView> {
+        let (section, key) = field
+            .split_once('.')
+            .filter(|(section, key)| {
+                tata_core::settings::SECTIONS.contains(section) && !key.is_empty()
+            })
+            .ok_or_else(|| {
+                ServiceError::Invalid(format!(
+                    "'{field}' is not a setting; use section.key with a section of {}",
+                    tata_core::settings::SECTIONS.join(", ")
+                ))
+            })?;
+        if let Some(value) = value {
+            self.check_library_value(field, value)?;
+        }
+        let (path, _) = self.level_file(level)?;
+        let before = std::fs::read_to_string(&path).ok();
+        let mut file = TomlFile::open(&path)?;
+        match value {
+            Some(value) => {
+                let toml: tata_core::edit::Value = match value {
+                    serde_json::Value::Object(_) | serde_json::Value::Null => None,
+                    other => other.to_string().parse().ok(),
+                }
+                .ok_or_else(|| {
+                    ServiceError::Invalid(format!(
+                        "{field}: give a string, number, true/false, or a list of them"
+                    ))
+                })?;
+                file.set(section, key, toml)?;
+            }
+            None => {
+                file.remove(section, key);
+            }
+        }
+        file.save()?;
+        let checked = self
+            .level_file(level)
+            .map(|(_, settings)| settings.issues());
+        let problem = match checked {
+            Err(e) => Some(e.to_string()),
+            Ok(issues) => issues
+                .iter()
+                .find(|i| i.field == field)
+                .map(ToString::to_string),
+        };
+        if let Some(problem) = problem {
+            match before {
+                Some(text) => std::fs::write(&path, text)?,
+                None => std::fs::remove_file(&path)?,
+            }
+            return Err(ServiceError::Invalid(format!(
+                "{field} was not changed: {problem}"
+            )));
+        }
+        self.settings_at(level)
+    }
+
+    /// Library names in `grading.rubric`, `grading.provider`, and
+    /// `grading.prompts` must exist.
+    fn check_library_value(&self, field: &str, value: &serde_json::Value) -> Result<()> {
+        let kind = match field {
+            "grading.rubric" => LibraryKind::Rubric,
+            "grading.provider" => LibraryKind::Provider,
+            "grading.prompts" => LibraryKind::Prompt,
+            _ => return Ok(()),
+        };
+        let names: Vec<&str> = match value {
+            serde_json::Value::String(name) => vec![name.as_str()],
+            serde_json::Value::Array(items) => items.iter().filter_map(|v| v.as_str()).collect(),
+            _ => Vec::new(),
+        };
+        let known = self.workspace().library_names(kind)?;
+        names
+            .iter()
+            .find(|n| !known.iter().any(|k| k == *n))
+            .map_or(Ok(()), |missing| {
+                Err(ServiceError::Invalid(format!(
+                    "no {kind:?} named '{missing}' in the library"
+                )))
+            })
     }
 
     pub fn assignment_status(&self, key: AssignmentKey) -> Result<AssignmentStatus> {

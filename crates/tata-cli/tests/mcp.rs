@@ -104,6 +104,8 @@ fn mcp_server_lists_and_calls_tools() {
         "list_submissions",
         "set_submission_statuses",
         "submission_status_log",
+        "get_settings",
+        "set_setting",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }
@@ -133,6 +135,15 @@ fn mcp_server_lists_and_calls_tools() {
 
     let status = client.tool("workspace_status", json!({}));
     assert_eq!(status["structuredContent"]["rubrics"], json!(["example"]));
+
+    let set = client.tool(
+        "set_setting",
+        json!({"level": {"level": "workspace"}, "field": "publish.labels", "value": "general"}),
+    );
+    assert_eq!(
+        set["structuredContent"]["effective"]["publish"]["labels"],
+        "general"
+    );
 
     let check = client.tool(
         "validate_rubric",

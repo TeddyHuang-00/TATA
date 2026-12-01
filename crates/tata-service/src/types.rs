@@ -99,6 +99,31 @@ pub struct GradingSetup {
     pub missing: Vec<String>,
 }
 
+/// Which settings file to read or change.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "level", rename_all = "snake_case")]
+pub enum SettingsLevel {
+    /// `tata.toml`: defaults for every course.
+    Workspace,
+    /// `course.toml`: defaults for one course's assignments.
+    Course { course_id: u64 },
+    /// `assignment.toml`.
+    Assignment { course_id: u64, assignment_id: u64 },
+}
+
+/// Settings in effect at one level, and which of them that level sets.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct SettingsView {
+    pub level: SettingsLevel,
+    /// Every section with the values in effect here (levels above applied).
+    pub effective: serde_json::Value,
+    /// `section.key` names set in this level's own file; everything else is
+    /// inherited.
+    pub set_here: Vec<String>,
+    /// Out-of-range or inconsistent values, as `section.key: message`.
+    pub issues: Vec<String>,
+}
+
 /// Changes to an assignment's grading settings; absent fields stay as they are.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 pub struct SettingsPatch {

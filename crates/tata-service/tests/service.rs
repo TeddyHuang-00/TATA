@@ -16,7 +16,7 @@ use tata_core::{
 use tata_pipeline::{Secrets, Sink};
 use tata_service::{
     AssignmentKey, JobState, OverrideRequest, PublishOptions, PublishReport, RunOptions, Service,
-    ServiceError, SettingsPatch, StageName, StageState, StatusRequest,
+    ServiceError, SettingsLevel, SettingsPatch, StageName, StageState, StatusRequest,
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -1899,6 +1899,60 @@ async fn a_manifest_for_another_rubric_or_broken_json_refuses_before_sending() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("not a valid publish manifest"), "{err}");
+}
+
+#[tokio::test]
+async fn settings_are_read_and_changed_at_every_level() {
+    let (dir, _llm, service) = fixture().await;
+    let course = SettingsLevel::Course { course_id: 1 };
+    let lab = SettingsLevel::Assignment {
+        course_id: 1,
+        assignment_id: 2,
+    };
+    service
+        .set_setting(course, "plagiarism.display_threshold", Some(&json!(0.6)))
+        .unwrap();
+    let here = service
+        .set_setting(
+            SettingsLevel::Workspace,
+            "publish.labels",
+            Some(&json!("coding")),
+        )
+        .unwrap();
+    assert!(here.set_here.contains(&"publish.labels".to_owned()));
+    let view = service.settings_at(lab).unwrap();
+    assert_eq!(view.effective["plagiarism"]["display_threshold"], 0.6);
+    assert_eq!(view.effective["publish"]["labels"], "coding");
+    assert!(
+        !view
+            .set_here
+            .contains(&"plagiarism.display_threshold".to_owned()),
+        "inherited from the course"
+    );
+
+    let course_file = dir.path().join("courses/1/course.toml");
+    let before = std::fs::read_to_string(&course_file).unwrap();
+    for (field, value, why) in [
+        ("plagiarism.display_threshold", json!(3), "between 0 and 1"),
+        ("publish.labels", json!("fancy"), "fancy"),
+        ("grading.rubric", json!("nope"), "no Rubric named 'nope'"),
+        ("nonsense.key", json!(1), "not a setting"),
+    ] {
+        let err = service
+            .set_setting(course, field, Some(&value))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(why), "{field}: {err}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&course_file).unwrap(),
+        before,
+        "refused values leave the file alone"
+    );
+    let reset = service
+        .set_setting(course, "plagiarism.display_threshold", None)
+        .unwrap();
+    assert_eq!(reset.effective["plagiarism"]["display_threshold"], 0.8);
 }
 
 #[tokio::test]
