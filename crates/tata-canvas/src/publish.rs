@@ -37,6 +37,8 @@ pub struct PublicRating {
     /// Generic label shown on Canvas.
     pub label: String,
     pub points: f64,
+    /// The level's guidance; sent only when descriptions are shared.
+    pub guidance: String,
 }
 
 /// A criterion as it exists on Canvas.
@@ -45,6 +47,8 @@ pub struct PublicCriterion {
     pub name: String,
     /// The local criterion's id, which a rubric link maps to Canvas.
     pub slug: String,
+    /// What earns credit; sent only when descriptions are shared.
+    pub description: String,
     pub points: f64,
     /// Highest level first.
     pub ratings: Vec<PublicRating>,
@@ -180,11 +184,13 @@ pub fn build_criteria(
                     level: levels[i].label.to_owned(),
                     label,
                     points: round2(public.points_for(RatingLevel(i))),
+                    guidance: levels[i].guidance.to_owned(),
                 })
                 .collect();
             PublicCriterion {
                 name: criterion.name.clone(),
                 slug: criterion.slug().unwrap_or_default(),
+                description: criterion.desc.clone(),
                 points: pts,
                 ratings,
             }
@@ -192,9 +198,71 @@ pub fn build_criteria(
         .collect())
 }
 
-/// Indexed form fields for `POST /courses/:id/rubrics`.
-fn rubric_form(
+/// Our criteria as Canvas should hold them.
+///
+/// Criteria and ratings already on `current` keep their ids (so assessments
+/// keep pointing at them) and, unless `share` is set, their long
+/// descriptions: Canvas erases any field a rubric update leaves out, and our
+/// private notes are never sent without `share`.
+pub fn canvas_criteria(
     criteria: &[PublicCriterion],
+    current: Option<&models::Rubric>,
+    link: Option<&crate::rubric::RubricLink>,
+    share: bool,
+) -> Vec<models::RubricCriterion> {
+    criteria
+        .iter()
+        .map(|c| {
+            let existing = current.and_then(|r| {
+                link.and_then(|l| l.canvas_id(&c.slug))
+                    .and_then(|id| r.data.iter().find(|x| x.id == id))
+                    .or_else(|| r.data.iter().find(|x| x.description == c.name))
+            });
+            let ratings = c
+                .ratings
+                .iter()
+                .map(|r| {
+                    let old = existing.and_then(|e| {
+                        e.ratings
+                            .iter()
+                            .find(|x| x.description.trim().eq_ignore_ascii_case(r.label.trim()))
+                            .or_else(|| {
+                                e.ratings.iter().find(|x| (x.points - r.points).abs() < EPS)
+                            })
+                    });
+                    models::RubricRating {
+                        id: old.map_or_else(String::new, |o| o.id.clone()),
+                        description: r.label.clone(),
+                        long_description: if share {
+                            r.guidance.clone()
+                        } else {
+                            old.map_or_else(String::new, |o| o.long_description.clone())
+                        },
+                        points: r.points,
+                    }
+                })
+                .collect();
+            models::RubricCriterion {
+                id: existing.map_or_else(String::new, |e| e.id.clone()),
+                description: c.name.clone(),
+                long_description: if share {
+                    c.description.clone()
+                } else {
+                    existing.map_or_else(String::new, |e| e.long_description.clone())
+                },
+                points: c.points,
+                criterion_use_range: existing.is_some_and(|e| e.criterion_use_range),
+                learning_outcome_id: None,
+                ratings,
+            }
+        })
+        .collect()
+}
+
+/// Indexed form fields for creating (`POST`) or rewriting (`PUT`) a rubric
+/// attached to `assignment_id` for grading. Ids are sent when known.
+pub fn rubric_form(
+    criteria: &[models::RubricCriterion],
     assignment_id: u64,
     title: &str,
 ) -> Vec<(String, String)> {
@@ -204,17 +272,37 @@ fn rubric_form(
             "rubric[free_form_criterion_comments]".to_owned(),
             "false".to_owned(),
         ),
+        // A rubric update would otherwise change the assignment's points.
+        (
+            "rubric[skip_updating_points_possible]".to_owned(),
+            "true".to_owned(),
+        ),
     ];
     for (i, c) in criteria.iter().enumerate() {
         let prefix = format!("rubric[criteria][{i}]");
-        form.push((format!("{prefix}[description]"), c.name.clone()));
+        if !c.id.is_empty() {
+            form.push((format!("{prefix}[id]"), c.id.clone()));
+        }
+        form.push((format!("{prefix}[description]"), c.description.clone()));
+        form.push((
+            format!("{prefix}[long_description]"),
+            c.long_description.clone(),
+        ));
         form.push((format!("{prefix}[points]"), num(c.points)));
+        if c.criterion_use_range {
+            form.push((format!("{prefix}[criterion_use_range]"), "true".to_owned()));
+        }
         for (j, r) in c.ratings.iter().enumerate() {
+            let rating = format!("{prefix}[ratings][{j}]");
+            if !r.id.is_empty() {
+                form.push((format!("{rating}[id]"), r.id.clone()));
+            }
+            form.push((format!("{rating}[description]"), r.description.clone()));
             form.push((
-                format!("{prefix}[ratings][{j}][description]"),
-                r.label.clone(),
+                format!("{rating}[long_description]"),
+                r.long_description.clone(),
             ));
-            form.push((format!("{prefix}[ratings][{j}][points]"), num(r.points)));
+            form.push((format!("{rating}[points]"), num(r.points)));
         }
     }
     form.extend([
@@ -331,6 +419,9 @@ pub struct Plan {
     pub link: Option<crate::rubric::RubricLink>,
     /// Things worth knowing about how the rubric maps onto Canvas.
     pub notes: Vec<String>,
+    /// Criterion descriptions and level guidance go into a rubric this plan
+    /// creates.
+    pub share_descriptions: bool,
 }
 
 /// A student whose Canvas grade someone entered by hand.
@@ -366,6 +457,8 @@ pub struct PlanOptions {
     /// A Canvas rubric another assignment of the course already uses for
     /// this rubric: attached instead of creating a copy, when it matches.
     pub reuse: Option<u64>,
+    /// Put criterion descriptions and level guidance on Canvas.
+    pub share_descriptions: bool,
 }
 
 /// Where one locally graded student lands in a plan.
@@ -622,6 +715,7 @@ pub async fn plan(
         reuse_rubric,
         link: options.link.clone(),
         notes,
+        share_descriptions: options.share_descriptions,
     })
 }
 
@@ -918,7 +1012,8 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             .await?;
         (Some(client.rubric(plan.course_id, id).await?), false)
     } else {
-        let form = rubric_form(&plan.criteria, plan.assignment_id, &plan.title);
+        let criteria = canvas_criteria(&plan.criteria, None, None, plan.share_descriptions);
+        let form = rubric_form(&criteria, plan.assignment_id, &plan.title);
         (
             Some(client.create_rubric(plan.course_id, &form).await?),
             true,
@@ -1122,14 +1217,14 @@ mod tests {
             ratings,
             [("Clear plot", 8.0), ("Some plot", 4.0), ("No plot", 0.0)]
         );
-        let form = rubric_form(&c, 42, "Lab 1");
+        let form = rubric_form(&canvas_criteria(&c, None, None, false), 42, "Lab 1");
         assert!(form.iter().all(|(_, v)| !v.contains("secret")));
     }
 
     #[test]
     fn rubric_form_carries_names_and_labels_only() {
         let c = build_criteria(&rubric(), 10.0, true).unwrap();
-        let form = rubric_form(&c, 42, "Lab 1");
+        let form = rubric_form(&canvas_criteria(&c, None, None, false), 42, "Lab 1");
         assert!(
             form.iter().all(|(_, v)| !v.contains("secret")),
             "descriptions never leave"
@@ -1828,6 +1923,7 @@ mod tests {
             reuse_rubric: None,
             link: None,
             notes: Vec::new(),
+            share_descriptions: false,
         };
         let err = execute(&client, &planned).await.unwrap_err().to_string();
         assert!(

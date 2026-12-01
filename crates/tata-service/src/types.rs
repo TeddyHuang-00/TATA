@@ -132,6 +132,60 @@ pub enum RubricSuggestion {
     Link,
 }
 
+/// One difference between a rubric now and when it was last synced.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct RubricChange {
+    pub criterion: String,
+    pub what: String,
+    /// Changes scores (points, levels, criteria), not just wording.
+    pub structural: bool,
+}
+
+/// Where a linked rubric stands against Canvas.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncState {
+    /// The assignment's rubric is not linked to a Canvas rubric.
+    NotLinked,
+    InSync,
+    /// Canvas changed since the last sync: pull.
+    CanvasChanged,
+    /// The local rubric changed since the last sync: push.
+    LocalChanged,
+    /// Both changed: choose one side.
+    BothChanged,
+}
+
+/// A linked rubric compared with Canvas and with the last sync.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct RubricSync {
+    pub state: SyncState,
+    pub library_rubric: Option<String>,
+    pub canvas_rubric: Option<u64>,
+    /// `canvas` (imported) or `tata` (made in TATA).
+    pub owner: Option<String>,
+    pub canvas_changes: Vec<RubricChange>,
+    pub local_changes: Vec<RubricChange>,
+    /// Whether descriptions are shared with Canvas
+    /// (`publish.sync_descriptions`).
+    pub shares_descriptions: bool,
+    /// Other assignments grading with the same library rubric, which a pull
+    /// changes too.
+    pub also_used_by: Vec<String>,
+}
+
+/// What a push to Canvas did.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct RubricPush {
+    /// The Canvas rubric the assignment uses now.
+    pub canvas_rubric: u64,
+    /// True when a new rubric was made (structural changes), false when the
+    /// rubric was edited in place.
+    pub created: bool,
+    pub changes: Vec<RubricChange>,
+    pub notes: Vec<String>,
+}
+
 /// Importing a Canvas rubric into the library.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 pub struct ImportRubricOptions {

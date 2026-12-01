@@ -248,9 +248,12 @@ impl CanvasClient {
                 Write::None => self.http.get(url),
                 Write::PostForm(form) => self.http.post(url).form(form),
                 Write::PutJson(body) => self.http.put(url).json(body),
+                Write::PutForm(form) => self.http.put(url).form(form),
             };
             let result = builder.bearer_auth(&self.token).query(query).send().await;
-            let retryable = !matches!(write, Write::PostForm(_))
+            // A rubric PUT on a shared rubric makes a copy, so neither it nor a
+            // POST is ever repeated.
+            let retryable = !matches!(write, Write::PostForm(_) | Write::PutForm(_))
                 && match &result {
                     Ok(r) => is_retryable(r),
                     Err(e) => e.is_timeout() || e.is_connect(),
@@ -313,6 +316,28 @@ impl CanvasClient {
             &[("include[]", "user"), ("include[]", "rubric_assessment")],
         )
         .await
+    }
+
+    /// Rewrites a rubric's title and criteria. On a rubric attached to more
+    /// than one assignment Canvas copies it for the association named in the
+    /// form; the rubric returned is the one now attached. Never retried.
+    pub async fn update_rubric(
+        &self,
+        course_id: u64,
+        rubric_id: u64,
+        form: &[(String, String)],
+    ) -> Result<Rubric, CanvasError> {
+        let path = format!("courses/{course_id}/rubrics/{rubric_id}");
+        let url = self.endpoint(&path)?;
+        let response = self
+            .request(Write::PutForm(form), url.as_str(), &[])
+            .await?;
+        let value: serde_json::Value = decode(&path, response).await?;
+        let rubric = value.get("rubric").cloned().unwrap_or(value);
+        serde_json::from_value(rubric).map_err(|e| CanvasError::Decode {
+            path,
+            message: e.to_string(),
+        })
     }
 
     /// Attaches an existing rubric to another assignment, for grading. Never
@@ -384,6 +409,7 @@ impl CanvasClient {
 enum Write<'a> {
     None,
     PostForm(&'a [(String, String)]),
+    PutForm(&'a [(String, String)]),
     PutJson(&'a serde_json::Value),
 }
 

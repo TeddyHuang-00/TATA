@@ -231,6 +231,104 @@ pub fn to_local(canvas: &CanvasRubric) -> Imported {
     }
 }
 
+/// One difference between two versions of a rubric.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Change {
+    /// The criterion's name (as it reads now, or as it did if removed).
+    pub criterion: String,
+    /// What changed, in words.
+    pub what: String,
+    /// Points, levels, or criteria added or removed (anything that changes
+    /// scores), rather than wording.
+    pub structural: bool,
+}
+
+fn points_of(c: &models::RubricCriterion) -> Vec<f64> {
+    let mut points: Vec<f64> = c.ratings.iter().map(|r| r.points).collect();
+    points.sort_by(f64::total_cmp);
+    points
+}
+
+/// What differs from `before` to `after`, criteria matched by id (a criterion
+/// with no id is new). Descriptions count only with `descriptions`.
+pub fn changes(
+    before: &[models::RubricCriterion],
+    after: &[models::RubricCriterion],
+    descriptions: bool,
+) -> Vec<Change> {
+    let mut out = Vec::new();
+    let mut push = |criterion: &str, what: String, structural: bool| {
+        out.push(Change {
+            criterion: criterion.to_owned(),
+            what,
+            structural,
+        });
+    };
+    for now in after {
+        let Some(old) = before.iter().find(|b| !now.id.is_empty() && b.id == now.id) else {
+            push(&now.description, "added".to_owned(), true);
+            continue;
+        };
+        if old.description.trim() != now.description.trim() {
+            push(
+                &now.description,
+                format!("renamed from '{}'", old.description.trim()),
+                false,
+            );
+        }
+        if (old.points - now.points).abs() > 1e-6 {
+            push(
+                &now.description,
+                format!("{} → {} pts", fmt_pts(old.points), fmt_pts(now.points)),
+                true,
+            );
+        }
+        let (a, b) = (points_of(old), points_of(now));
+        if a.len() != b.len() || a.iter().zip(&b).any(|(x, y)| (x - y).abs() > 1e-6) {
+            push(
+                &now.description,
+                "levels or their points changed".to_owned(),
+                true,
+            );
+        } else {
+            let label = |c: &models::RubricCriterion, p: f64| {
+                c.ratings
+                    .iter()
+                    .find(|r| (r.points - p).abs() < 1e-6)
+                    .map(|r| r.description.trim().to_owned())
+            };
+            if b.iter().any(|p| label(old, *p) != label(now, *p)) {
+                push(&now.description, "level names changed".to_owned(), false);
+            }
+            let guidance = |c: &models::RubricCriterion| {
+                let mut all: Vec<_> = c
+                    .ratings
+                    .iter()
+                    .map(|r| (r.points.to_bits(), r.long_description.trim().to_owned()))
+                    .collect();
+                all.sort();
+                all
+            };
+            if descriptions && guidance(old) != guidance(now) {
+                push(
+                    &now.description,
+                    "level descriptions changed".to_owned(),
+                    false,
+                );
+            }
+        }
+        if descriptions && old.long_description.trim() != now.long_description.trim() {
+            push(&now.description, "description changed".to_owned(), false);
+        }
+    }
+    for old in before {
+        if !after.iter().any(|a| a.id == old.id) {
+            push(&old.description, "removed".to_owned(), true);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::float_cmp)]
 mod tests {
@@ -263,6 +361,49 @@ mod tests {
         }))
         .unwrap();
         CanvasRubric::attached(&assignment).unwrap()
+    }
+
+    #[test]
+    fn changes_tell_wording_from_structure() {
+        let before = canvas().criteria;
+        let mut after = before.clone();
+        after[0].description = "Loads data".into();
+        after[0].long_description = "New text".into();
+        after[1].ratings[1].points = 1.0;
+        after[2].ratings[0].description = "Done".into();
+        after.remove(1);
+        after.push(models::RubricCriterion {
+            id: String::new(),
+            description: "Tests".into(),
+            long_description: String::new(),
+            points: 1.0,
+            criterion_use_range: false,
+            learning_outcome_id: None,
+            ratings: Vec::new(),
+        });
+        let found: Vec<_> = changes(&before, &after, false)
+            .into_iter()
+            .map(|c| (c.criterion, c.what, c.structural))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "Loads data".to_owned(),
+                    "renamed from 'Loads the dataset'".to_owned(),
+                    false
+                ),
+                ("Plots".to_owned(), "level names changed".to_owned(), false),
+                ("Tests".to_owned(), "added".to_owned(), true),
+                ("Plots".to_owned(), "removed".to_owned(), true),
+            ]
+        );
+        assert!(
+            changes(&before, &after, true)
+                .iter()
+                .any(|c| c.what == "description changed"),
+            "descriptions count only when shared"
+        );
     }
 
     #[test]

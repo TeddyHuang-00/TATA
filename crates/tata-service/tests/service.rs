@@ -17,7 +17,7 @@ use tata_pipeline::{Secrets, Sink};
 use tata_service::{
     AssignmentKey, ImportRubricOptions, JobState, OverrideRequest, PublishOptions, PublishReport,
     RubricSuggestion, RunOptions, Service, ServiceError, SettingsLevel, SettingsPatch, StageName,
-    StageState, StatusRequest,
+    StageState, StatusRequest, SyncState,
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -2029,7 +2029,7 @@ async fn canvas_with_rubric(dir: &std::path::Path) -> MockServer {
 #[tokio::test]
 async fn a_canvas_rubric_is_offered_imported_with_notes_and_linked() {
     let (dir, _llm, _service) = fixture().await;
-    let _canvas = canvas_with_rubric(dir.path()).await;
+    let canvas = canvas_with_rubric(dir.path()).await;
     let model = MockServer::start().await;
     let notes = json!({"criteria": [{
         "name": "Plots", "desc": "A line plot of the yearly mean.",
@@ -2106,7 +2106,7 @@ async fn a_canvas_rubric_is_offered_imported_with_notes_and_linked() {
         (77, "_b")
     );
 
-    // Importing again finds the same rubric under the same name.
+    // Importing what is already linked updates it and keeps the notes.
     let again = ta
         .import_canvas_rubric(
             KEY,
@@ -2117,8 +2117,75 @@ async fn a_canvas_rubric_is_offered_imported_with_notes_and_linked() {
         )
         .await
         .unwrap();
-    assert_eq!(again.saved_as, "Lab rubric 2", "different text: the notes");
-    assert_eq!(again.without_notes, ["Plots"]);
+    assert_eq!(again.saved_as, "Lab rubric");
+    assert_eq!(again.without_notes, Vec::<String>::new());
+    assert!(
+        ta.rubric("Lab rubric")
+            .unwrap()
+            .toml
+            .contains("Trend visible")
+    );
+    assert_eq!(ta.rubric_sync(KEY).await.unwrap().state, SyncState::InSync);
+
+    // A level renamed here is wording: pushed in place, without the notes.
+    let path_ = dir.path().join("library/rubrics/Lab rubric.toml");
+    let text = std::fs::read_to_string(&path_).unwrap();
+    std::fs::write(
+        &path_,
+        text.replace("label = \"Clear plot\"", "label = \"Clear chart\""),
+    )
+    .unwrap();
+    let status = ta.rubric_sync(KEY).await.unwrap();
+    assert_eq!(status.state, SyncState::LocalChanged, "{status:?}");
+    assert!(!status.local_changes[0].structural);
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 77, "title": "Lab: rubric!", "data": [
+            {"id": "_a", "description": "Loads data", "points": 6, "long_description": "Reads data.csv with pandas.",
+             "ratings": [{"id": "r1", "description": "Full marks", "points": 6},
+                         {"id": "r2", "description": "Partly", "points": 3},
+                         {"id": "r3", "description": "No marks", "points": 0}]},
+            {"id": "_b", "description": "Plots", "points": 4, "long_description": "",
+             "ratings": [{"id": "r4", "description": "Clear plot", "points": 4},
+                         {"id": "r5", "description": "No plot", "points": 0}]}
+        ]})))
+        .mount(&canvas)
+        .await;
+    Mock::given(wiremock::matchers::method("PUT"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rubric": {"id": 77, "title": "Lab: rubric!", "data": [
+            {"id": "_a", "description": "Loads data", "points": 6, "long_description": "Reads data.csv with pandas.",
+             "ratings": [{"id": "r1", "description": "Full marks", "points": 6},
+                         {"id": "r2", "description": "Partly", "points": 3},
+                         {"id": "r3", "description": "No marks", "points": 0}]},
+            {"id": "_b", "description": "Plots", "points": 4, "long_description": "",
+             "ratings": [{"id": "r4", "description": "Clear chart", "points": 4},
+                         {"id": "r5", "description": "No plot", "points": 0}]}
+        ]}})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    let pushed = ta.push_rubric(KEY).await.unwrap();
+    assert!(!pushed.created, "edited in place");
+    let put = canvas
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.method.as_str() == "PUT")
+        .unwrap();
+    let form = String::from_utf8_lossy(&put.body).into_owned();
+    assert!(form.contains("Clear+chart"), "{form}");
+    assert!(
+        form.contains("Reads+data.csv+with+pandas"),
+        "Canvas's own text is resent: {form}"
+    );
+    assert!(!form.contains("yearly+mean"), "notes stay private: {form}");
+    assert!(
+        form.contains("skip_updating_points_possible%5D=true"),
+        "{form}"
+    );
+    assert!(form.contains("%5Bid%5D=r4"), "ids kept: {form}");
 }
 
 #[tokio::test]

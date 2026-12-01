@@ -154,6 +154,10 @@ impl std::str::FromStr for RatingLabels {
 pub struct Publish {
     /// Which rating labels the Canvas rubric shows.
     pub labels: RatingLabels,
+    /// Send criterion descriptions and level guidance to Canvas, where every
+    /// student can read them. Off by default: they often say what a correct
+    /// answer is.
+    pub sync_descriptions: bool,
 }
 
 /// Similarity detection.
