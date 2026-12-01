@@ -601,8 +601,23 @@ fn header(
             state.update(cx, |s, cx| s.run(&target, vec![stage], cx));
         }
     };
+    let again = {
+        let state = state.clone();
+        let target = assignment.clone();
+        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            let target = target.clone();
+            state.update(cx, |s, cx| s.grade_again(&target, None, cx));
+        }
+    };
     if compact {
         let mut row = div().flex().flex_wrap().gap_1();
+        row = row.child(
+            Button::new("grade-all-again", "Grade all again")
+                .icon(IconName::RotateCcw)
+                .variant(ButtonVariant::Ghost)
+                .disabled(disabled)
+                .on_click(again),
+        );
         for stage in Stage::ALL {
             row = row.child(
                 Button::new(
@@ -617,6 +632,13 @@ fn header(
         }
         page.child(row)
     } else {
+        let page = page.action(
+            IconButton::new("grade-all-again", IconName::RotateCcw)
+                .tooltip("Grade everyone again, even unchanged (edits are kept)")
+                .variant(ButtonVariant::Ghost)
+                .disabled(disabled)
+                .on_click(again),
+        );
         Stage::ALL.into_iter().fold(page, |page, stage| {
             let key = match stage {
                 Stage::Fetch => "F",

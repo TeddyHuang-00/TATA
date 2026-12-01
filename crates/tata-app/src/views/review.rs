@@ -490,6 +490,26 @@ impl Render for ReviewView {
             .font_weight(FontWeight::SEMIBOLD)
             .child(loaded.name.clone());
         let score = Badge::new(total).tone(Tone::Accent);
+        let again = {
+            let state = self.state.clone();
+            let running = self
+                .state
+                .read(cx)
+                .selected_assignment()
+                .is_some_and(|a| self.state.read(cx).is_running(a.id));
+            Button::new("review-grade-again", "Grade again")
+                .icon(IconName::RotateCcw)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .disabled(running)
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| {
+                        if let Some(assignment) = s.selected_assignment().cloned() {
+                            s.grade_again(&assignment, Some(student_id), cx);
+                        }
+                    });
+                })
+        };
         let publish = {
             let state = self.state.clone();
             Button::new("review-publish", "Publish this student…")
@@ -541,6 +561,7 @@ impl Render for ReviewView {
                         .gap_3()
                         .child(name)
                         .child(score)
+                        .child(again)
                         .child(publish),
                 )
         } else {
@@ -563,6 +584,7 @@ impl Render for ReviewView {
                         .child(back)
                         .child(name)
                         .child(score)
+                        .child(again)
                         .child(publish),
                 )
                 .child(

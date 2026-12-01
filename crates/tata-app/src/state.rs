@@ -1224,6 +1224,31 @@ impl AppState {
 
     /// Starts `stages` for an assignment in the background.
     pub fn run(&mut self, assignment: &Assignment, stages: Vec<Stage>, cx: &mut Context<Self>) {
+        self.run_scoped(assignment, stages, tata_pipeline::GradeScope::default(), cx);
+    }
+
+    /// Grades again even what has not changed: one student, or everyone.
+    pub fn grade_again(
+        &mut self,
+        assignment: &Assignment,
+        student: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = tata_pipeline::GradeScope {
+            force: student.is_none(),
+            student,
+        };
+        self.run_scoped(assignment, vec![Stage::Grade, Stage::Score], scope, cx);
+    }
+
+    /// [`Self::run`] with grades forced or narrowed to one student.
+    fn run_scoped(
+        &mut self,
+        assignment: &Assignment,
+        stages: Vec<Stage>,
+        scope: tata_pipeline::GradeScope,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pipeline) = self.pipeline.clone() else {
             return;
         };
@@ -1243,7 +1268,7 @@ impl AppState {
         let target = assignment.clone();
         Runtime::handle(cx).spawn(async move {
             let result = pipeline
-                .run_stages(&stages, &target, &cancel, &sink)
+                .run_stages_with(&stages, &target, scope, &cancel, &sink)
                 .await
                 .map(|_| ())
                 .map_err(|e| e.to_string());
