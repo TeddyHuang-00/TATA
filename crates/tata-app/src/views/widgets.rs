@@ -60,22 +60,28 @@ impl RenderOnce for Page {
             .text_size(theme.text_size(TextSize::Xxl))
             .font_weight(FontWeight::SEMIBOLD)
             .child(self.title);
-        // The subtitle shares its row with the actions, so a long course name
-        // wraps instead of squeezing them out; the title keeps a row of its
-        // own.
-        let mut row = div().flex().items_center().gap_6().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .whitespace_normal()
-                .text_size(theme.text_size(TextSize::Md))
-                .text_color(theme.colors.fg_muted)
-                .children(self.subtitle),
-        );
+        // The subtitle shares its row with the actions; when both do not fit,
+        // the actions move below rather than squeezing the subtitle into a
+        // column of single letters. The title keeps a row of its own.
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_6()
+            .gap_y_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(gpui_kit::px(180.))
+                    .whitespace_normal()
+                    .text_size(theme.text_size(TextSize::Md))
+                    .text_color(theme.colors.fg_muted)
+                    .children(self.subtitle),
+            );
         row = row.child(
             div()
                 .flex()
-                .flex_none()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .children(self.actions),

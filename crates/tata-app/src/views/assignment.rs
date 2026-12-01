@@ -1201,9 +1201,14 @@ fn canvas_rubric_strip(
     };
     if let Some(info) = &setup.canvas_rubric {
         let summary = format!(
-            "“{}” on Canvas: {} criteria, {} pts",
+            "“{}” on Canvas: {} {}, {} pts",
             info.title,
             info.criteria.len(),
+            if info.criteria.len() == 1 {
+                "criterion"
+            } else {
+                "criteria"
+            },
             tata_core::rubric::fmt_pts(info.points)
         );
         match info.suggestion {
@@ -1255,7 +1260,11 @@ fn canvas_rubric_strip(
     (empty > 0).then(|| {
         strip(
             IconName::CircleAlert,
-            format!("{empty} criteria have no notes for the model."),
+            if empty == 1 {
+                "1 criterion has no notes for the model.".to_owned()
+            } else {
+                format!("{empty} criteria have no notes for the model.")
+            },
         )
         .when(has_model, |d| {
             d.child(action(
@@ -1690,7 +1699,7 @@ fn sync_strip(sync: &RubricSyncPanel, cx: &Context<AssignmentView>) -> Option<im
     .on_click(cx.listener(|view, _, _, cx| view.sync_rubric(true, cx)));
     let both = status.state == SyncState::BothChanged;
     let mut note = Vec::new();
-    if !status.also_used_by.is_empty() {
+    if !status.also_used_by.is_empty() && !status.canvas_changes.is_empty() {
         note.push(format!(
             "Canvas's version also changes the rubric for {}.",
             status.also_used_by.join(", ")

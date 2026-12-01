@@ -1069,6 +1069,23 @@ impl Service {
             .map(|link| link.rubric_id)
     }
 
+    /// Who owns the library rubric according to a sibling assignment's link.
+    fn sibling_owner(
+        &self,
+        assignment: &Assignment,
+        rubric_name: &str,
+    ) -> Option<tata_canvas::rubric::Owner> {
+        let ws = self.workspace();
+        let course = ws.course(assignment.course_id).ok()?;
+        ws.assignments(&course)
+            .ok()?
+            .iter()
+            .filter(|other| other.id != assignment.id)
+            .filter_map(|other| read_json::<tata_canvas::rubric::RubricLink>(&link_path(other)))
+            .find(|link| link.library_rubric == rubric_name)
+            .map(|link| link.owner)
+    }
+
     /// The link between this assignment's rubric and the Canvas one, if any.
     pub fn rubric_link(
         &self,
@@ -1352,6 +1369,39 @@ impl Service {
         })
     }
 
+    /// Applies criterion renames to every other link to `rubric`.
+    fn rename_linked_slugs(
+        &self,
+        assignment: &Assignment,
+        rubric: &str,
+        renamed: &HashMap<String, String>,
+    ) -> Result<()> {
+        if renamed.is_empty() {
+            return Ok(());
+        }
+        let ws = self.workspace();
+        for course in ws.courses()? {
+            for other in ws.assignments(&course)? {
+                if (other.course_id, other.id) == (assignment.course_id, assignment.id) {
+                    continue;
+                }
+                let Some(mut link) =
+                    read_json::<tata_canvas::rubric::RubricLink>(&link_path(&other))
+                        .filter(|l| l.library_rubric == rubric)
+                else {
+                    continue;
+                };
+                for c in &mut link.criteria {
+                    if let Some(new) = renamed.get(&c.slug) {
+                        c.slug.clone_from(new);
+                    }
+                }
+                write_link(&other, &link)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Assignment names other than `assignment` that grade with `rubric`.
     fn rubric_users_besides(&self, assignment: &Assignment, rubric: &str) -> Result<Vec<String>> {
         let ws = self.workspace();
@@ -1411,6 +1461,20 @@ impl Service {
             ));
         }
         let view = self.save_rubric(&link.library_rubric, &rubric.to_toml())?;
+        // Renamed criteria have new ids here; other assignments linked to the
+        // same library rubric follow, so their links keep pointing at Canvas.
+        let renamed: HashMap<String, String> = link
+            .criteria
+            .iter()
+            .filter_map(|old| {
+                imported
+                    .criteria
+                    .iter()
+                    .find(|new| new.canvas_id == old.canvas_id && new.slug != old.slug)
+                    .map(|new| (old.slug.clone(), new.slug.clone()))
+            })
+            .collect();
+        self.rename_linked_slugs(&assignment, &link.library_rubric, &renamed)?;
         let others = self.rubric_users_besides(&assignment, &link.library_rubric)?;
         if !others.is_empty() {
             notes.push(format!("also changed for {}", others.join(", ")));
@@ -2477,13 +2541,15 @@ impl Service {
                 .map_err(publish_error)?;
             write_publish_manifest(assignment, &plan.criteria, all_grades, &done, manifest)?;
             if let Some(used) = &done.rubric {
-                record_link(
-                    assignment,
-                    &rubric_name_of(self.workspace(), assignment)?,
-                    plan,
-                    &done,
-                    used,
-                )?;
+                let name = rubric_name_of(self.workspace(), assignment)?;
+                // Without a link of its own, the library rubric's owner is the
+                // one a sibling assignment's link records.
+                let owner = plan
+                    .link
+                    .as_ref()
+                    .map(|l| l.owner)
+                    .or_else(|| self.sibling_owner(assignment, &name));
+                record_link(assignment, &name, owner, plan, &done, used)?;
             }
             Some(publish_outcome(done))
         } else {
@@ -3463,14 +3529,12 @@ fn rubric_name_of(ws: &Workspace, assignment: &Assignment) -> Result<String> {
 fn record_link(
     assignment: &Assignment,
     library_rubric: &str,
+    owner: Option<tata_canvas::rubric::Owner>,
     plan: &tata_canvas::publish::Plan,
     outcome: &tata_canvas::publish::Outcome,
     used: &tata_canvas::models::Rubric,
 ) -> Result<()> {
-    let owner = plan
-        .link
-        .as_ref()
-        .map_or(tata_canvas::rubric::Owner::Tata, |l| l.owner);
+    let owner = owner.unwrap_or(tata_canvas::rubric::Owner::Tata);
     let criteria = plan
         .criteria
         .iter()
