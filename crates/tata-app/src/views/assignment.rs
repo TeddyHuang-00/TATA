@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use ely_core::{
     buttons::{Button, ButtonVariant, IconButton},
     data_display::{Badge, Tone},
-    forms::{CheckboxGroup, Choice, Select, Stepper},
+    forms::{CheckboxGroup, Choice, Select},
     motion::ProgressBar,
     overlays::Popover,
     primitives::{Icon, IconName, Tooltip},
@@ -14,9 +14,9 @@ use ely_core::{
     typography::Caption,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use tata_core::{
     edit::TomlFile,
@@ -34,7 +34,7 @@ use crate::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
         similarity::SimilarityView,
-        widgets::{Page, label, message_block, tag, tone_colors},
+        widgets::{Page, label, points, status_look, status_tag, tag, tone_colors},
     },
 };
 
@@ -130,15 +130,6 @@ fn column_box(column: Column) -> Div {
     }
 }
 
-/// The statuses Canvas accepts, as the service names them.
-const STATUSES: [(&str, &str); 5] = [
-    ("none", "On time"),
-    ("late", "Late"),
-    ("missing", "Missing"),
-    ("extended", "Extended"),
-    ("excused", "Excused"),
-];
-
 /// One table row, rebuilt from the store and the live job.
 #[derive(Clone, Debug, PartialEq)]
 struct StudentRow {
@@ -175,8 +166,6 @@ pub struct AssignmentView {
     analysis: Option<tata_service::Analysis>,
     /// Canvas's submissions and this assignment's change log.
     canvas: Canvas,
-    /// The student whose status is being edited, if any.
-    draft: Option<StatusDraft>,
     /// Table columns the TA hid; Student is always shown.
     hidden: BTreeSet<Column>,
 }
@@ -189,40 +178,7 @@ struct Canvas {
     loading: bool,
     error: Option<String>,
     /// What `rows` were read for, so a render does not ask twice.
-    loaded_for: Option<(u64, u64)>,
-}
-
-/// A status change being prepared: a plan, then a confirm.
-struct StatusDraft {
-    student: u64,
-    status: String,
-    days: f64,
-    /// The first press only arms the write; the second sends it.
-    armed: bool,
-    sending: bool,
-    /// Canvas's answer: the row as re-read, or why it refused.
-    outcome: Option<Result<SubmissionRow, String>>,
-}
-
-impl StatusDraft {
-    fn new(row: &SubmissionRow) -> Self {
-        let known = STATUSES.iter().any(|(status, _)| *status == row.status);
-        // The stepper moves half a day at a time; start it on that grid.
-        #[allow(clippy::cast_precision_loss)]
-        let days = ((row.seconds_late as f64 / 86_400.0) * 2.0).round() / 2.0;
-        Self {
-            student: row.student_id,
-            status: if known {
-                row.status.clone()
-            } else {
-                "none".to_owned()
-            },
-            days: days.max(0.0),
-            armed: false,
-            sending: false,
-            outcome: None,
-        }
-    }
+    loaded_for: Option<(u64, u64, u64)>,
 }
 
 impl AssignmentView {
@@ -245,7 +201,6 @@ impl AssignmentView {
             settings,
             analysis: None,
             canvas: Canvas::default(),
-            draft: None,
             hidden: Preferences::load()
                 .hidden_student_columns
                 .iter()
@@ -257,9 +212,14 @@ impl AssignmentView {
         view
     }
 
-    /// Reads Canvas's submissions and the change log, unless already read.
+    /// Reads Canvas's submissions and the change log, unless already read
+    /// for this assignment at the current Canvas revision.
     fn ensure_canvas(&mut self, cx: &mut Context<Self>) {
-        let key = self.state.read(cx).selected;
+        let (selected, revision) = {
+            let state = self.state.read(cx);
+            (state.selected, state.canvas_revision)
+        };
+        let key = selected.map(|(course_id, assignment_id)| (course_id, assignment_id, revision));
         if key.is_some() && key != self.canvas.loaded_for && !self.canvas.loading {
             self.load_canvas(cx);
         }
@@ -269,16 +229,14 @@ impl AssignmentView {
         let (Some(key), service) = (self.key(cx), self.state.read(cx).service.clone()) else {
             return;
         };
-        if self.canvas.loaded_for != Some((key.course_id, key.assignment_id)) {
-            self.draft = None;
-        }
+        let revision = self.state.read(cx).canvas_revision;
         let Some(service) = service else {
             self.canvas.error = Some("No workspace is open, so Canvas cannot be read.".to_owned());
             return;
         };
         self.canvas.loading = true;
         self.canvas.error = None;
-        self.canvas.loaded_for = Some((key.course_id, key.assignment_id));
+        self.canvas.loaded_for = Some((key.course_id, key.assignment_id, revision));
         cx.notify();
         run_io(
             cx,
@@ -301,17 +259,6 @@ impl AssignmentView {
         );
     }
 
-    /// Opens the status editor for a student. Reads nothing, writes nothing.
-    fn edit_status(&mut self, student_id: u64, cx: &mut Context<Self>) {
-        self.draft = self
-            .canvas
-            .rows
-            .iter()
-            .find(|row| row.student_id == student_id)
-            .map(StatusDraft::new);
-        cx.notify();
-    }
-
     /// Keeps the columns the TA left checked, and remembers them.
     fn show_columns(&mut self, visible: &[SharedString], cx: &mut Context<Self>) {
         self.hidden = Column::ALL
@@ -329,93 +276,6 @@ impl AssignmentView {
             .collect();
         preferences.save();
         cx.notify();
-    }
-
-    /// A changed choice only replaces the plan; the armed flag drops so the
-    /// write always takes two presses.
-    fn replan(
-        &mut self,
-        student: u64,
-        status: Option<String>,
-        days: Option<f64>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(draft) = self.draft.as_mut().filter(|d| d.student == student) else {
-            return;
-        };
-        if let Some(status) = status {
-            draft.status = status;
-        }
-        if let Some(days) = days {
-            draft.days = days;
-        }
-        draft.armed = false;
-        draft.outcome = None;
-        cx.notify();
-    }
-
-    /// Sends the armed plan, then shows Canvas's re-read row or its refusal.
-    fn confirm_status(&mut self, cx: &mut Context<Self>) {
-        let (Some(draft), Some(key), Some(service)) = (
-            self.draft.as_ref().filter(|d| d.armed && !d.sending),
-            self.key(cx),
-            self.state.read(cx).service.clone(),
-        ) else {
-            return;
-        };
-        let (student, (status, days)) = (draft.student, params_for(&draft.status, draft.days));
-        let status = status.to_owned();
-        if let Some(draft) = self.draft.as_mut() {
-            draft.sending = true;
-            draft.armed = false;
-        }
-        cx.notify();
-        run_io(
-            cx,
-            async move {
-                service
-                    .set_submission_status(key, student, &status, days)
-                    .await
-                    .map_err(|e| e.to_string())
-            },
-            move |view: &mut Self, result, cx| {
-                let change = match result {
-                    Ok(change) => {
-                        if let Some(slot) = view
-                            .canvas
-                            .rows
-                            .iter_mut()
-                            .find(|row| row.student_id == change.student_id)
-                        {
-                            *slot = change.after.clone();
-                        }
-                        Some(change.after)
-                    }
-                    Err(e) => {
-                        if let Some(draft) = view.draft.as_mut() {
-                            draft.sending = false;
-                            draft.outcome = Some(Err(e));
-                        }
-                        cx.notify();
-                        return;
-                    }
-                };
-                let lines = view
-                    .state
-                    .read(cx)
-                    .service
-                    .as_ref()
-                    .and_then(|s| s.submission_changes(key).ok());
-                if let Some(lines) = lines {
-                    view.canvas.changes = lines;
-                }
-                if let Some(draft) = view.draft.as_mut() {
-                    draft.sending = false;
-                    draft.outcome = change.map(Ok);
-                }
-                cx.notify();
-            },
-        );
     }
 
     fn key(&self, cx: &App) -> Option<AssignmentKey> {
@@ -655,20 +515,8 @@ impl Render for AssignmentView {
                         &self.rows,
                         &self.canvas.rows,
                         &self.hidden,
-                        self.draft.as_ref().map(|d| d.student),
                         cx,
                     ))
-                    .when_some(self.draft.as_ref(), |page, draft| {
-                        page.child(status_editor(
-                            draft,
-                            self.canvas
-                                .rows
-                                .iter()
-                                .find(|r| r.student_id == draft.student),
-                            &self.rows,
-                            cx,
-                        ))
-                    })
                     .child(changes_section(&self.canvas.changes, &self.rows, cx)),
                 AssignmentTab::Similarity => page
                     .child(tabs(&self.state, tab))
@@ -1046,14 +894,24 @@ fn cell(cell: &Cell, done: &str, id: SharedString, cx: &App) -> impl IntoElement
     if let Cell::Ok(warnings) = cell
         && !warnings.is_empty()
     {
-        return tag(
-            IconName::TriangleAlert,
-            warnings_text(warnings.len()),
-            Tone::Warning,
-            cx,
-        )
-        .id(id)
-        .tooltip(Tooltip::text(format!("{done}\n{}", warnings.join("\n"))));
+        return div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .tooltip(Tooltip::text(format!("{done}\n{}", warnings.join("\n"))))
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size(IconSize::Xs)
+                    .color(cx.theme().colors.warning),
+            )
+            .child(
+                div()
+                    .text_size(cx.theme().text_size(TextSize::Xs))
+                    .text_color(cx.theme().colors.warning)
+                    .child(warnings.len().to_string()),
+            );
     }
     let (icon, tone, tip) = match cell {
         Cell::Empty => (IconName::Minus, Tone::Neutral, "not yet".to_owned()),
@@ -1077,7 +935,6 @@ fn table(
     rows: &[StudentRow],
     canvas: &[SubmissionRow],
     hidden: &BTreeSet<Column>,
-    selected: Option<u64>,
     cx: &Context<AssignmentView>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -1143,20 +1000,12 @@ fn table(
                 }
                 Column::Status => {
                     let status = match fact {
-                        Some(fact) => {
-                            let view = cx.entity().downgrade();
-                            div()
-                                .id(SharedString::from(format!("status-{student_id}")))
-                                .flex()
-                                .min_w_0()
-                                .cursor_pointer()
-                                .tooltip(Tooltip::text(status_look(&fact.status).2.to_owned()))
-                                .on_click(move |_, _, cx| {
-                                    let _ = view
-                                        .update(cx, |view, cx| view.edit_status(student_id, cx));
-                                })
-                                .child(status_tag(&fact.status, fact.seconds_late, cx))
-                        }
+                        Some(fact) => div()
+                            .id(SharedString::from(format!("status-{student_id}")))
+                            .flex()
+                            .min_w_0()
+                            .tooltip(Tooltip::text(status_look(&fact.status).2.to_owned()))
+                            .child(status_tag(&fact.status, fact.seconds_late, cx)),
                         None => div()
                             .id(SharedString::from(format!("status-{student_id}")))
                             .flex()
@@ -1243,7 +1092,6 @@ fn table(
                             open.update(cx, |s, cx| s.review(Some(student_id), cx));
                         })
                 })
-                .when(selected == Some(student_id), |r| r.bg(theme.colors.hover))
                 .border_t_1()
                 .border_color(theme.colors.border)
                 .when(!row.submitted, |r| r.text_color(theme.colors.fg_subtle))
@@ -1279,8 +1127,21 @@ fn table(
             div()
                 .id("students-table-scroll")
                 .overflow_x_scroll()
+                // A vertical wheel must not drift the table sideways, and a
+                // sideways gesture must not reach the page's own y-scroller.
+                .restrict_scroll_to_axis()
+                .on_scroll(|event, window, cx| {
+                    if claims_horizontal(event.delta.pixel_delta(window.line_height())) {
+                        cx.stop_propagation();
+                    }
+                })
                 .child(body),
         )
+}
+
+/// Whether a scroll is a sideways gesture the table should keep for itself.
+fn claims_horizontal(delta: gpui_kit::Point<Pixels>) -> bool {
+    delta.x.abs() > delta.y.abs()
 }
 
 /// The status control above the table: refresh, which columns show, and why
@@ -1344,213 +1205,6 @@ fn canvas_bar(
                     .child(div().flex_1().min_w_0().line_clamp(3).child(e)),
             )
         })
-}
-
-/// The plan for one student's status, armed by one press and sent by the next.
-fn status_editor(
-    draft: &StatusDraft,
-    before: Option<&SubmissionRow>,
-    rows: &[StudentRow],
-    cx: &Context<AssignmentView>,
-) -> AnyElement {
-    let theme = cx.theme();
-    let student = draft.student;
-    let name = rows
-        .iter()
-        .find(|r| r.id == student)
-        .map_or_else(|| student.to_string(), |r| r.name.clone());
-    let this = cx.entity().downgrade();
-    let select = Select::new(
-        "late-status",
-        STATUSES
-            .iter()
-            .map(|(value, label)| Choice::new(*value, *label)),
-    )
-    .label("Canvas status")
-    .selected(draft.status.clone())
-    .on_change({
-        let this = this.clone();
-        move |value: &SharedString, _, cx: &mut App| {
-            let status = value.to_string();
-            let _ = this.update(cx, |view: &mut AssignmentView, cx| {
-                view.replan(student, Some(status), None, cx);
-            });
-        }
-    });
-    let stepper = Stepper::new("late-days", draft.days)
-        .range(0.0, 30.0)
-        .step(0.5)
-        .precision(1)
-        .on_change({
-            let this = this.clone();
-            move |days, _, cx: &mut App| {
-                let _ = this.update(cx, |view: &mut AssignmentView, cx| {
-                    view.replan(student, None, Some(days), cx);
-                });
-            }
-        });
-    let closable = this.clone();
-    let close = IconButton::new("late-close", IconName::X)
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Sm)
-        .tooltip("Close")
-        .on_click(move |_, _, cx| {
-            let _ = closable.update(cx, |view: &mut AssignmentView, cx| {
-                view.draft = None;
-                cx.notify();
-            });
-        });
-
-    let (arm, cancel, confirm) = (this.clone(), this.clone(), this);
-    let buttons = if draft.sending {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                Button::new("late-send", "Setting…")
-                    .loading(true)
-                    .disabled(true),
-            )
-            .into_any_element()
-    } else if draft.armed {
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                Button::new(
-                    "late-confirm",
-                    format!("Confirm: set status {} for {name}", draft.status),
-                )
-                .icon(IconName::Send)
-                .variant(ButtonVariant::Primary)
-                .on_click(move |_, _, cx| {
-                    let _ = confirm.update(cx, |view: &mut AssignmentView, cx| {
-                        view.confirm_status(cx);
-                    });
-                }),
-            )
-            .child(
-                Button::new("late-cancel", "Cancel")
-                    .icon(IconName::X)
-                    .variant(ButtonVariant::Ghost)
-                    .on_click(move |_, _, cx| {
-                        let _ = cancel.update(cx, |view: &mut AssignmentView, cx| {
-                            view.replan(student, None, None, cx);
-                        });
-                    }),
-            )
-            .into_any_element()
-    } else {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                Button::new("late-arm", "Set on Canvas…")
-                    .icon(IconName::Upload)
-                    .variant(ButtonVariant::Secondary)
-                    .disabled(before.is_none())
-                    .on_click(move |_, _, cx| {
-                        let _ = arm.update(cx, |view: &mut AssignmentView, cx| {
-                            if let Some(draft) = view.draft.as_mut() {
-                                draft.armed = true;
-                                draft.outcome = None;
-                            }
-                            cx.notify();
-                        });
-                    }),
-            )
-            .into_any_element()
-    };
-
-    let plan = before.map_or_else(
-        || "This student has no row on Canvas.".to_owned(),
-        |before| preview(before, &draft.status, draft.days),
-    );
-    let outcome = match &draft.outcome {
-        None => None,
-        Some(Ok(after)) => Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(Badge::new("Canvas verified").tone(Tone::Success))
-                .child(Caption::new(format!(
-                    "{} · {} s late · {:.1} pts deducted · final {}",
-                    after.status,
-                    after.seconds_late,
-                    after.points_deducted,
-                    points(after.final_score)
-                )))
-                .into_any_element(),
-        ),
-        Some(Err(e)) => Some(
-            div()
-                .p_3()
-                .rounded(theme.radius(Radius::Lg))
-                .bg(theme.colors.danger_subtle)
-                .text_size(theme.text_size(TextSize::Sm))
-                .child(message_block(
-                    e,
-                    IconName::OctagonAlert,
-                    theme.colors.danger,
-                    cx,
-                ))
-                .into_any_element(),
-        ),
-    };
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded(theme.radius(Radius::Lg))
-        .border_1()
-        .border_color(theme.colors.border)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w_0().child(label(
-                    IconName::Clock,
-                    format!("Canvas status — {name}"),
-                    cx,
-                )))
-                .child(close),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_end()
-                .gap_4()
-                .child(div().min_w(px(180.)).flex_1().max_w(px(280.)).child(select))
-                .when(draft.status == "late", |row| {
-                    row.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(stepper)
-                            .child(Caption::new("days late")),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .text_size(theme.text_size(TextSize::Sm))
-                .text_color(theme.colors.fg_muted)
-                .child(plan),
-        )
-        .child(buttons)
-        .children(outcome)
-        .into_any_element()
 }
 
 /// The change log this assignment keeps, newest first.
@@ -1652,66 +1306,6 @@ fn submitted_text(at: Option<&str>) -> String {
     .unwrap_or_else(|| "—".to_owned())
 }
 
-/// A score as one decimal, or a dash.
-fn points(value: Option<f64>) -> String {
-    value.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"))
-}
-
-/// The icon and colour of one Canvas status, and the name its tooltip shows.
-/// An unknown status keeps Canvas's word so nothing is hidden.
-fn status_look(status: &str) -> (IconName, Tone, &str) {
-    match status {
-        "none" => (IconName::CircleCheck, Tone::Success, "On time"),
-        "late" => (IconName::Clock, Tone::Warning, "Late"),
-        "missing" => (IconName::Ban, Tone::Neutral, "Missing"),
-        "extended" => (IconName::CalendarDays, Tone::Info, "Extended"),
-        "excused" => (IconName::Shield, Tone::Accent, "Excused"),
-        other => (IconName::Clock, Tone::Neutral, other),
-    }
-}
-
-/// One status cell: the icon carries the state, and only lateness keeps text
-/// because that number is worth reading at a glance.
-fn status_tag(status: &str, seconds: i64, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (icon, tone, _) = status_look(status);
-    let color = tone_colors(tone, cx).1;
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_1()
-        .text_size(theme.text_size(TextSize::Xs))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(color)
-        .child(Icon::new(icon).size(IconSize::Sm).color(color))
-        .when(status == "late" && seconds > 0, |d| {
-            d.child(short_duration(seconds))
-        })
-}
-
-/// Seconds as one unit: the largest whose tenth still reads, with no `2.0`.
-#[allow(clippy::cast_precision_loss)]
-fn short_duration(seconds: i64) -> String {
-    let (value, unit) = match seconds {
-        ..=90 => return format!("{seconds} s"),
-        91..3_600 => (seconds as f64 / 60.0, "min"),
-        3_600..172_800 => (seconds as f64 / 3_600.0, "h"),
-        _ => (seconds as f64 / 86_400.0, "d"),
-    };
-    let value = (value * 10.0).round() / 10.0;
-    if value.fract() == 0.0 {
-        format!("{value:.0} {unit}")
-    } else {
-        format!("{value:.1} {unit}")
-    }
-}
-
-/// A warning count in words, because the number is worth reading.
-fn warnings_text(count: usize) -> String {
-    format!("{count} warning{}", if count == 1 { "" } else { "s" })
-}
-
 /// Why TATA's local score and Canvas disagree, when they do.
 fn drift_note(row: &SubmissionRow) -> Option<String> {
     if row.status != "late" && row.points_deducted > 0.0 {
@@ -1725,30 +1319,6 @@ fn drift_note(row: &SubmissionRow) -> Option<String> {
         Some("Canvas says late but counts no lateness".to_owned())
     } else {
         None
-    }
-}
-
-/// What `set_submission_status` is called with: days ride only with late.
-fn params_for(status: &str, days: f64) -> (&str, Option<f64>) {
-    (status, (status == "late").then_some(days))
-}
-
-/// Whole seconds in `days`, as the service converts it; `None` when the
-/// value is not finite, negative, or too large for a `Duration`.
-fn days_to_seconds(days: f64) -> Option<u64> {
-    std::time::Duration::try_from_secs_f64(days * 86_400.0)
-        .ok()
-        .map(|d| d.as_secs())
-}
-
-/// The armed plan in words: "status none → late · `seconds_late_override` …".
-fn preview(before: &SubmissionRow, status: &str, days: f64) -> String {
-    match days_to_seconds(days) {
-        Some(seconds) if status == "late" => format!(
-            "status {} → late · seconds_late_override {} → {seconds}",
-            before.status, before.seconds_late
-        ),
-        _ => format!("status {} → {status}", before.status),
     }
 }
 
@@ -1771,6 +1341,8 @@ fn ago(now: i64, at: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::Point;
+
     use super::*;
 
     fn row(status: &str, seconds: i64, deducted: f64) -> SubmissionRow {
@@ -1795,36 +1367,6 @@ mod tests {
             old: serde_json::json!("none"),
             new: serde_json::json!("late"),
         }
-    }
-
-    #[test]
-    fn only_late_carries_the_days() {
-        assert_eq!(params_for("late", 1.5), ("late", Some(1.5)));
-        assert_eq!(params_for("none", 1.5), ("none", None));
-        assert_eq!(params_for("excused", 1.5), ("excused", None));
-        assert_eq!(
-            STATUSES.map(|(status, _)| status),
-            ["none", "late", "missing", "extended", "excused"]
-        );
-    }
-
-    #[test]
-    fn days_become_whole_seconds() {
-        assert_eq!(days_to_seconds(1.5), Some(129_600));
-        assert_eq!(days_to_seconds(0.0), Some(0));
-        assert_eq!(days_to_seconds(-1.0), None);
-        assert_eq!(days_to_seconds(f64::NAN), None);
-        assert_eq!(days_to_seconds(f64::INFINITY), None);
-    }
-
-    #[test]
-    fn the_preview_names_the_override_only_for_late() {
-        let before = row("none", 0, 0.0);
-        assert_eq!(
-            preview(&before, "late", 0.5),
-            "status none → late · seconds_late_override 0 → 43200"
-        );
-        assert_eq!(preview(&before, "excused", 0.5), "status none → excused");
     }
 
     #[test]
@@ -1869,41 +1411,18 @@ mod tests {
     }
 
     #[test]
+    fn sideways_scrolls_are_claimed_but_vertical_ones_are_not() {
+        assert!(claims_horizontal(Point::new(px(3.0), px(0.4))));
+        assert!(!claims_horizontal(Point::new(px(0.0), px(12.0))));
+        assert!(!claims_horizontal(Point::new(px(2.0), px(2.0))));
+    }
+
+    #[test]
     fn times_and_durations_read_shortly() {
         assert_eq!(submitted_text(Some("2026-11-01T12:30:00Z")), "Nov 1");
         assert_eq!(submitted_text(Some("2026-11-20T18:34:00Z")), "Nov 20");
         assert_eq!(submitted_text(None), "—");
         assert_eq!(submitted_text(Some("not a date")), "—");
-        assert_eq!(short_duration(45), "45 s");
-        assert_eq!(short_duration(900), "15 min");
-        assert_eq!(short_duration(91), "1.5 min");
-        assert_eq!(short_duration(3_600), "1 h");
-        assert_eq!(short_duration(124_200), "34.5 h");
-        assert_eq!(short_duration(172_800), "2 d");
-        assert_eq!(short_duration(90), "90 s");
         assert_eq!(ago(1_000, 1_000), "0 s ago");
-    }
-
-    #[test]
-    fn statuses_are_icons_whose_tooltip_is_the_name() {
-        for (status, name) in STATUSES {
-            let (icon, _, tooltip) = status_look(status);
-            assert_eq!(tooltip, name);
-            // Every state keeps its own icon, so colour and shape both tell.
-            assert_eq!(
-                STATUSES
-                    .iter()
-                    .filter(|(other, _)| status_look(other).0 == icon)
-                    .count(),
-                1
-            );
-        }
-        assert_eq!(status_look("weird").2, "weird");
-    }
-
-    #[test]
-    fn warning_counts_read_as_words() {
-        assert_eq!(warnings_text(1), "1 warning");
-        assert_eq!(warnings_text(2), "2 warnings");
     }
 }

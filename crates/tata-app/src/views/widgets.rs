@@ -186,6 +186,67 @@ pub fn tag(icon: IconName, label: impl Into<gpui_kit::SharedString>, tone: Tone,
         .child(label.into())
 }
 
+/// A score as one decimal, or a dash.
+pub fn points(value: Option<f64>) -> String {
+    value.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"))
+}
+
+/// The icon and colour of one Canvas status, and the name its tooltip shows.
+/// An unknown status keeps Canvas's word so nothing is hidden.
+pub fn status_look(status: &str) -> (IconName, Tone, &str) {
+    match status {
+        "none" => (IconName::CircleCheck, Tone::Success, "On time"),
+        "late" => (IconName::Clock, Tone::Warning, "Late"),
+        "missing" => (IconName::Ban, Tone::Neutral, "Missing"),
+        "extended" => (IconName::CalendarDays, Tone::Info, "Extended"),
+        "excused" => (IconName::Shield, Tone::Accent, "Excused"),
+        other => (IconName::Clock, Tone::Neutral, other),
+    }
+}
+
+/// One status cell: the icon carries the state, and only lateness keeps text
+/// because that number is worth reading at a glance.
+pub fn status_tag(status: &str, seconds: i64, cx: &App) -> Div {
+    use gpui_kit::prelude::FluentBuilder;
+    let theme = cx.theme();
+    let (icon, tone, _) = status_look(status);
+    // Accent's text colour is for an accent fill, so it vanishes on a surface.
+    let color = if tone == Tone::Accent {
+        theme.colors.fg
+    } else {
+        tone_colors(tone, cx).1
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .text_size(theme.text_size(TextSize::Xs))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .child(Icon::new(icon).size(IconSize::Sm).color(color))
+        .when(status == "late" && seconds > 0, |d| {
+            d.child(short_duration(seconds))
+        })
+}
+
+/// Seconds as one unit: the largest whose tenth still reads, with no `2.0`.
+#[allow(clippy::cast_precision_loss)]
+fn short_duration(seconds: i64) -> String {
+    let (value, unit) = match seconds {
+        ..=90 => return format!("{seconds} s"),
+        91..3_600 => (seconds as f64 / 60.0, "min"),
+        3_600..172_800 => (seconds as f64 / 3_600.0, "h"),
+        _ => (seconds as f64 / 86_400.0, "d"),
+    };
+    let value = (value * 10.0).round() / 10.0;
+    if value.fract() == 0.0 {
+        format!("{value:.0} {unit}")
+    } else {
+        format!("{value:.1} {unit}")
+    }
+}
+
 /// A small heading with an icon, for sections inside a card.
 pub fn label(
     icon: IconName,
@@ -267,7 +328,18 @@ fn split_message(text: &str) -> (&str, Vec<&str>, Option<&str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::split_message;
+    use super::{short_duration, split_message};
+
+    #[test]
+    fn durations_read_shortly() {
+        assert_eq!(short_duration(45), "45 s");
+        assert_eq!(short_duration(900), "15 min");
+        assert_eq!(short_duration(91), "1.5 min");
+        assert_eq!(short_duration(3_600), "1 h");
+        assert_eq!(short_duration(124_200), "34.5 h");
+        assert_eq!(short_duration(172_800), "2 d");
+        assert_eq!(short_duration(90), "90 s");
+    }
 
     #[test]
     fn messages_split_into_head_items_and_hint() {

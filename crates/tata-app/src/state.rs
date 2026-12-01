@@ -51,6 +51,9 @@ pub struct Preferences {
     /// Width of the grading panel beside a submission, in pixels.
     #[serde(default)]
     pub panel_width: Option<f32>,
+    /// Height of the grading panel stacked under a submission, in pixels.
+    #[serde(default)]
+    pub panel_height: Option<f32>,
     /// Students-table columns the user hid; Student is always shown.
     #[serde(default)]
     pub hidden_student_columns: Vec<String>,
@@ -59,6 +62,7 @@ pub struct Preferences {
 /// Limits for the draggable widths.
 pub const SIDEBAR_WIDTH: (f32, f32, f32) = (180.0, 260.0, 520.0);
 pub const PANEL_WIDTH: (f32, f32, f32) = (300.0, 440.0, 900.0);
+pub const PANEL_HEIGHT: (f32, f32, f32) = (180.0, 320.0, 800.0);
 
 const fn default_scale() -> f32 {
     1.0
@@ -296,6 +300,10 @@ pub struct AppState {
     pub sidebar_width: f32,
     /// Grading panel width (saved in preferences).
     pub panel_width: f32,
+    /// Grading panel height when stacked (saved in preferences).
+    pub panel_height: f32,
+    /// Bumped when Canvas's submissions change from inside the app.
+    pub canvas_revision: u64,
     /// A newer release of TATA, when one was found at startup.
     pub update: Option<UpdateState>,
     pub pipeline: Option<Pipeline>,
@@ -377,6 +385,8 @@ impl AppState {
             collapsed: prefs.collapsed_courses,
             sidebar_width: prefs.sidebar_width.unwrap_or(SIDEBAR_WIDTH.1),
             panel_width: prefs.panel_width.unwrap_or(PANEL_WIDTH.1),
+            panel_height: prefs.panel_height.unwrap_or(PANEL_HEIGHT.1),
+            canvas_revision: 0,
             update: None,
             pipeline: None,
             service: None,
@@ -444,12 +454,13 @@ impl AppState {
         cx.notify();
     }
 
-    /// Sets the sidebar or panel width while dragging (clamped); `save`
-    /// remembers both once the drag ends.
+    /// Sets the sidebar width, panel width or stacked panel height while
+    /// dragging (clamped); `save` remembers them once the drag ends.
     pub fn set_widths(
         &mut self,
         sidebar: Option<f32>,
         panel: Option<f32>,
+        height: Option<f32>,
         save: bool,
         cx: &mut Context<Self>,
     ) {
@@ -459,10 +470,14 @@ impl AppState {
         if let Some(w) = panel {
             self.panel_width = w.clamp(PANEL_WIDTH.0, PANEL_WIDTH.2);
         }
+        if let Some(h) = height {
+            self.panel_height = h.clamp(PANEL_HEIGHT.0, PANEL_HEIGHT.2);
+        }
         if save {
             let mut prefs = Preferences::load();
             prefs.sidebar_width = Some(self.sidebar_width);
             prefs.panel_width = Some(self.panel_width);
+            prefs.panel_height = Some(self.panel_height);
             prefs.save();
         }
         cx.notify();

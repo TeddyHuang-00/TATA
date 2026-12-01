@@ -422,10 +422,10 @@ impl Render for Shell {
         Self::on_keys(div().size_full(), cx)
             .on_drag_move::<SidebarDrag>(move |event, _, cx| {
                 let width = f32::from(event.event.position.x - event.bounds.left());
-                resize.update(cx, |s, cx| s.set_widths(Some(width), None, false, cx));
+                resize.update(cx, |s, cx| s.set_widths(Some(width), None, None, false, cx));
             })
             .on_drop::<SidebarDrag>(move |_, _, cx| {
-                save.update(cx, |s, cx| s.set_widths(None, None, true, cx));
+                save.update(cx, |s, cx| s.set_widths(None, None, None, true, cx));
             })
             .child(frame)
     }

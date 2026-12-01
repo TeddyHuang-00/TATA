@@ -10,7 +10,7 @@ use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
     feedback::EmptyState,
-    forms::{Input, TextInput},
+    forms::{Choice, Input, Select, Stepper, TextInput},
     layout::resize_handle,
     primitives::{Icon, IconName},
     theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
@@ -20,18 +20,29 @@ use ely_documents::MarkdownRenderer;
 use gpui_kit::{
     App, AppContext as _, Axis, Context, EmptyView, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder,
+    div, prelude::FluentBuilder, px,
 };
 use tata_core::workspace::Assignment;
-use tata_service::{AssignmentKey, GradeView};
+use tata_service::{AssignmentKey, GradeView, SubmissionRow};
 
 use crate::{
-    state::AppState,
+    state::{AppState, run_io},
     views::{
         layout::Width,
-        widgets::{label, level_tone, rating_chip, tag, tone_colors},
+        widgets::{
+            label, level_tone, message_block, points, rating_chip, status_tag, tag, tone_colors,
+        },
     },
 };
+
+/// The statuses Canvas accepts, as the service names them.
+const STATUSES: [(&str, &str); 5] = [
+    ("none", "On time"),
+    ("late", "Late"),
+    ("missing", "Missing"),
+    ("extended", "Extended"),
+    ("excused", "Excused"),
+];
 
 /// Everything shown for one student, loaded when the selection changes.
 struct Loaded {
@@ -59,9 +70,55 @@ enum Piece {
 /// Dragging the edge between the submission and the grading panel.
 struct PanelDrag;
 
+/// A status change being prepared: a plan, then a confirm.
+struct StatusDraft {
+    student: u64,
+    status: String,
+    days: f64,
+    /// The first press only arms the write; the second sends it.
+    armed: bool,
+    sending: bool,
+    /// Canvas's answer: the row as re-read, or why it refused.
+    outcome: Option<Result<SubmissionRow, String>>,
+}
+
+impl StatusDraft {
+    fn new(row: &SubmissionRow) -> Self {
+        let known = STATUSES.iter().any(|(status, _)| *status == row.status);
+        // The stepper moves half a day at a time; start it on that grid.
+        #[allow(clippy::cast_precision_loss)]
+        let days = ((row.seconds_late as f64 / 86_400.0) * 2.0).round() / 2.0;
+        Self {
+            student: row.student_id,
+            status: if known {
+                row.status.clone()
+            } else {
+                "none".to_owned()
+            },
+            days: days.max(0.0),
+            armed: false,
+            sending: false,
+            outcome: None,
+        }
+    }
+}
+
+/// Canvas's row for the student on screen, read when they open.
+#[derive(Default)]
+struct CanvasStatus {
+    row: Option<SubmissionRow>,
+    draft: Option<StatusDraft>,
+    loading: bool,
+    error: Option<String>,
+    /// What `row` was read for, so a render does not ask twice.
+    loaded_for: Option<(u64, u64, u64, u64)>,
+}
+
 pub struct ReviewView {
     state: Entity<AppState>,
     loaded: Option<Loaded>,
+    /// The student's Canvas status, and the change prepared for it.
+    canvas: CanvasStatus,
     feedback: FeedbackFields,
     /// Criteria whose reasoning is flipped from its default (open when the
     /// criterion lost points, closed otherwise).
@@ -74,6 +131,7 @@ impl ReviewView {
         Self {
             state,
             loaded: None,
+            canvas: CanvasStatus::default(),
             feedback: FeedbackFields::default(),
             expanded: BTreeSet::new(),
         }
@@ -112,6 +170,166 @@ impl ReviewView {
             return;
         }
         self.loaded = load(state, assignment, student_id, key);
+    }
+
+    /// Reads the student's Canvas row, unless already read for this student at
+    /// the current Canvas revision.
+    fn ensure_canvas(&mut self, cx: &mut Context<Self>) {
+        let (student, key, service) = {
+            let state = self.state.read(cx);
+            let (Some(student), Some(assignment)) = (state.reviewing, state.selected_assignment())
+            else {
+                self.canvas = CanvasStatus::default();
+                return;
+            };
+            (
+                student,
+                (
+                    assignment.course_id,
+                    assignment.id,
+                    student,
+                    state.canvas_revision,
+                ),
+                state.service.clone(),
+            )
+        };
+        if self
+            .canvas
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.student != student)
+        {
+            self.canvas = CanvasStatus::default();
+        }
+        if self.canvas.loaded_for == Some(key) || self.canvas.loading {
+            return;
+        }
+        let Some(service) = service else {
+            self.canvas.error = Some("No workspace is open, so Canvas cannot be read.".to_owned());
+            self.canvas.loaded_for = Some(key);
+            return;
+        };
+        self.canvas.loading = true;
+        self.canvas.error = None;
+        self.canvas.loaded_for = Some(key);
+        cx.notify();
+        let (course_id, assignment_id, ..) = key;
+        // There is no single-row call, so this reads every row of the
+        // assignment.
+        run_io(
+            cx,
+            async move {
+                service
+                    .submissions(AssignmentKey {
+                        course_id,
+                        assignment_id,
+                    })
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |view: &mut Self, result, cx| {
+                view.canvas.loading = false;
+                match result {
+                    Ok(rows) => {
+                        let row = rows.into_iter().find(|r| r.student_id == student);
+                        if view
+                            .canvas
+                            .draft
+                            .as_ref()
+                            .is_none_or(|d| d.student != student)
+                        {
+                            view.canvas.draft = row.as_ref().map(StatusDraft::new);
+                        }
+                        view.canvas.row = row;
+                    }
+                    Err(e) => view.canvas.error = Some(e),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// A changed choice only replaces the plan; the armed flag drops so the
+    /// write always takes two presses.
+    fn replan(&mut self, status: Option<String>, days: Option<f64>, cx: &mut Context<Self>) {
+        let Some(draft) = self.canvas.draft.as_mut() else {
+            return;
+        };
+        if let Some(status) = status {
+            draft.status = status;
+        }
+        if let Some(days) = days {
+            draft.days = days;
+        }
+        draft.armed = false;
+        draft.outcome = None;
+        cx.notify();
+    }
+
+    /// Sends the armed plan, then shows Canvas's re-read row or its refusal.
+    fn confirm_status(&mut self, cx: &mut Context<Self>) {
+        let (Some(draft), Some(key), Some(service)) = (
+            self.canvas.draft.as_ref().filter(|d| d.armed && !d.sending),
+            self.state.read(cx).selected,
+            self.state.read(cx).service.clone(),
+        ) else {
+            return;
+        };
+        let (student, (status, days)) = (draft.student, params_for(&draft.status, draft.days));
+        let status = status.to_owned();
+        if let Some(draft) = self.canvas.draft.as_mut() {
+            draft.sending = true;
+            draft.armed = false;
+        }
+        cx.notify();
+        let (course_id, assignment_id) = key;
+        run_io(
+            cx,
+            async move {
+                service
+                    .set_submission_status(
+                        AssignmentKey {
+                            course_id,
+                            assignment_id,
+                        },
+                        student,
+                        &status,
+                        days,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |view: &mut Self, result, cx| {
+                let change = match result {
+                    Ok(change) => change,
+                    Err(e) => {
+                        if let Some(draft) = view.canvas.draft.as_mut() {
+                            draft.sending = false;
+                            draft.outcome = Some(Err(e));
+                        }
+                        cx.notify();
+                        return;
+                    }
+                };
+                view.canvas.row = Some(change.after.clone());
+                if let Some(draft) = view.canvas.draft.as_mut() {
+                    draft.sending = false;
+                    draft.outcome = Some(Ok(change.after));
+                }
+                // The assignment page reads Canvas again on its next render.
+                view.state.update(cx, |s, cx| {
+                    s.canvas_revision += 1;
+                    cx.notify();
+                });
+                view.canvas.loaded_for = Some((
+                    course_id,
+                    assignment_id,
+                    student,
+                    view.state.read(cx).canvas_revision,
+                ));
+                cx.notify();
+            },
+        );
     }
 }
 
@@ -207,7 +425,9 @@ fn load(
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = Width::of(window);
+        let stacked = width == Width::Compact;
         self.ensure_loaded(cx);
+        self.ensure_canvas(cx);
         self.sync_fields(window, cx);
         let Some(loaded) = &self.loaded else {
             return div().into_any_element();
@@ -244,66 +464,102 @@ impl Render for ReviewView {
             || "not graded".to_owned(),
             |g| format!("{:.1} / {:.1}", g.total, g.max),
         );
+        let name = div()
+            .flex_1()
+            .min_w_0()
+            .whitespace_normal()
+            .text_size(theme.text_size(TextSize::Lg))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(loaded.name.clone());
+        let score = Badge::new(total).tone(Tone::Accent);
+        let count = |p: usize| Caption::new(format!("{} of {}", p + 1, loaded.order.len()));
 
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_4()
-            .px_6()
-            .py_3()
-            .border_b_1()
-            .border_color(theme.colors.border)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_3()
-                    .child(back)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_size(theme.text_size(TextSize::Lg))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(loaded.name.clone()),
-                    )
-                    .child(Badge::new(total).tone(Tone::Accent)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .child(nav(
-                        "review-prev",
-                        "Previous",
-                        IconName::ChevronLeft,
-                        neighbor(-1),
-                    ))
-                    .when_some(position, |row, p| {
-                        row.child(Caption::new(format!("{} of {}", p + 1, loaded.order.len())))
-                    })
-                    .child(nav(
-                        "review-next",
-                        "Next",
-                        IconName::ChevronRight,
-                        neighbor(1),
-                    )),
-            );
+        // Narrow windows: the nav takes its own row, so the name keeps room.
+        let header = if stacked {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_6()
+                .py_3()
+                .border_b_1()
+                .border_color(theme.colors.border)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(back)
+                        .when_some(position, |row, p| row.child(count(p)))
+                        .child(nav(
+                            "review-prev",
+                            "Previous",
+                            IconName::ChevronLeft,
+                            neighbor(-1),
+                        ))
+                        .child(nav(
+                            "review-next",
+                            "Next",
+                            IconName::ChevronRight,
+                            neighbor(1),
+                        )),
+                )
+                .child(div().flex().items_center().gap_3().child(name).child(score))
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .px_6()
+                .py_3()
+                .border_b_1()
+                .border_color(theme.colors.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_3()
+                        .child(back)
+                        .child(name)
+                        .child(score),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .child(nav(
+                            "review-prev",
+                            "Previous",
+                            IconName::ChevronLeft,
+                            neighbor(-1),
+                        ))
+                        .when_some(position, |row, p| row.child(count(p)))
+                        .child(nav(
+                            "review-next",
+                            "Next",
+                            IconName::ChevronRight,
+                            neighbor(1),
+                        )),
+                )
+        };
 
-        let stacked = width == Width::Compact;
         let panel_width = self.state.read(cx).panel_width;
+        let panel_height = self.state.read(cx).panel_height;
+        // The resize handle takes room from the body too; the panel gets the
+        // rest.
+        let handle = f32::from(cx.theme().handle_hit().to_pixels(window.rem_size()));
         let (resize, save) = (self.state.clone(), self.state.clone());
         let submission = div()
             .id("review-submission")
             .flex_1()
             .when(!stacked, |d| d.min_w(gpui_kit::px(320.)))
-            .min_h_0()
+            .when(stacked, |d| d.min_h(gpui_kit::px(200.)))
+            .when(!stacked, gpui_kit::Styled::min_h_0)
             .when(!stacked, gpui_kit::Styled::h_full)
             .overflow_y_scroll()
             .px_8()
@@ -316,14 +572,20 @@ impl Render for ReviewView {
         let criteria = div()
             .id("review-criteria")
             .map(|d| match width {
-                // One column: the criteria share the height with the text.
-                Width::Compact => d.w_full().flex_1().min_h_0().border_t_1(),
+                // One column: the panel keeps the height dragged on its edge,
+                // and gives way before the submission drops below 200 px.
+                Width::Compact => d
+                    .w_full()
+                    .h(px(panel_height))
+                    .flex_shrink(1.0)
+                    .min_h_0()
+                    .border_t_1(),
                 // The panel gives way before the submission gets narrower
                 // than 320 px (a wide saved panel in a smaller window).
                 Width::Medium | Width::Wide => d
-                    .w(gpui_kit::px(panel_width))
+                    .w(px(panel_width))
                     .flex_shrink(1.0)
-                    .min_w(gpui_kit::px(crate::state::PANEL_WIDTH.0))
+                    .min_w(px(crate::state::PANEL_WIDTH.0))
                     .h_full(),
             })
             .overflow_y_scroll()
@@ -335,37 +597,50 @@ impl Render for ReviewView {
             .gap_3()
             .child(criteria_panel(self, loaded, cx));
 
+        let body = div().id("review-body").flex_1().min_h_0().flex();
+        let body = if stacked {
+            body.flex_col()
+                .child(submission)
+                .child(
+                    resize_handle("panel-edge", Axis::Vertical, cx)
+                        .on_drag(PanelDrag, |_, _, _, cx| cx.new(|_| EmptyView)),
+                )
+                .child(criteria)
+                .on_drag_move::<PanelDrag>(move |event, _, cx| {
+                    let bounds = event.bounds;
+                    // The submission keeps at least 200 px below the handle.
+                    let height = f32::from(bounds.bottom() - event.event.position.y)
+                        .min(f32::from(bounds.size.height) - 200.0 - handle);
+                    resize.update(cx, |s, cx| {
+                        s.set_widths(None, None, Some(height), false, cx);
+                    });
+                })
+        } else {
+            body.child(submission)
+                .child(
+                    resize_handle("panel-edge", Axis::Horizontal, cx)
+                        .on_drag(PanelDrag, |_, _, _, cx| cx.new(|_| EmptyView)),
+                )
+                .child(criteria)
+                .on_drag_move::<PanelDrag>(move |event, _, cx| {
+                    let bounds = event.bounds;
+                    // The submission keeps at least 320 px beside the handle.
+                    let width = f32::from(bounds.right() - event.event.position.x)
+                        .min(f32::from(bounds.size.width) - 320.0 - handle);
+                    resize.update(cx, |s, cx| s.set_widths(None, Some(width), None, false, cx));
+                })
+        };
+
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(header)
-            .child(
-                div()
-                    .id("review-body")
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .when(stacked, gpui_kit::Styled::flex_col)
-                    .child(submission)
-                    .when(!stacked, |row| {
-                        row.child(
-                            resize_handle("panel-edge", Axis::Horizontal, cx)
-                                .on_drag(PanelDrag, |_, _, _, cx| cx.new(|_| EmptyView)),
-                        )
-                    })
-                    .child(criteria)
-                    .on_drag_move::<PanelDrag>(move |event, _, cx| {
-                        let bounds = event.bounds;
-                        // The submission keeps at least 320 px.
-                        let width = f32::from(bounds.right() - event.event.position.x)
-                            .min(f32::from(bounds.size.width) - 320.0);
-                        resize.update(cx, |s, cx| s.set_widths(None, Some(width), false, cx));
-                    })
-                    .on_drop::<PanelDrag>(move |_, _, cx| {
-                        save.update(cx, |s, cx| s.set_widths(None, None, true, cx));
-                    }),
-            )
+            .child(body)
+            // Released anywhere in the view, not just over the body.
+            .on_drop::<PanelDrag>(move |_, _, cx| {
+                save.update(cx, |s, cx| s.set_widths(None, None, None, true, cx));
+            })
             .into_any_element()
     }
 }
@@ -521,14 +796,22 @@ fn criteria_panel(
     loaded: &Loaded,
     cx: &Context<ReviewView>,
 ) -> gpui_kit::AnyElement {
+    let status = status_card(view, loaded, cx);
     let Some(grade) = &loaded.grade else {
-        return EmptyState::new("not-graded", IconName::Hourglass, "Not graded yet")
-            .body("Run Grade for this assignment, then come back to review.")
+        return div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(status)
+            .child(
+                EmptyState::new("not-graded", IconName::Hourglass, "Not graded yet")
+                    .body("Run Grade for this assignment, then come back to review."),
+            )
             .into_any_element();
     };
     let state = &view.state;
     let student_id = loaded.key.1;
-    let mut column = div().flex().flex_col().gap_3();
+    let mut column = div().flex().flex_col().gap_3().child(status);
     for c in &grade.criteria {
         // Ratings, highest first; the model's own choice carries a robot.
         let mut levels = div().flex().flex_wrap().gap_1();
@@ -850,4 +1133,307 @@ fn field_clone_for_reset(
         .fields
         .get(&c.criterion)
         .map(|(f, _)| (f.clone(), c.feedback.clone().unwrap_or_default()))
+}
+
+/// The student's Canvas status, and the change being prepared for it.
+fn status_card(
+    view: &ReviewView,
+    loaded: &Loaded,
+    cx: &Context<ReviewView>,
+) -> gpui_kit::AnyElement {
+    let theme = cx.theme();
+    let canvas = &view.canvas;
+    let card = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border)
+        .child(label(IconName::Clock, "Canvas status", cx));
+    let Some(draft) = canvas.draft.as_ref() else {
+        let note = if canvas.loading {
+            "Reading Canvas…".to_owned()
+        } else if let Some(e) = &canvas.error {
+            e.clone()
+        } else {
+            "This student has no row on Canvas.".to_owned()
+        };
+        return card
+            .child(Caption::new(note))
+            .child(
+                Button::new("late-arm", "Set on Canvas…")
+                    .icon(IconName::Upload)
+                    .variant(ButtonVariant::Secondary)
+                    .disabled(true),
+            )
+            .into_any_element();
+    };
+    let before = canvas.row.as_ref();
+    let this = cx.entity().downgrade();
+    let select = Select::new(
+        "late-status",
+        STATUSES
+            .iter()
+            .map(|(value, label)| Choice::new(*value, *label)),
+    )
+    .selected(draft.status.clone())
+    .on_change({
+        let this = this.clone();
+        move |value: &SharedString, _, cx: &mut App| {
+            let status = value.to_string();
+            let _ = this.update(cx, |view: &mut ReviewView, cx| {
+                view.replan(Some(status), None, cx);
+            });
+        }
+    });
+    let stepper = Stepper::new("late-days", draft.days)
+        .range(0.0, 30.0)
+        .step(0.5)
+        .precision(1)
+        .on_change({
+            let this = this.clone();
+            move |days, _, cx: &mut App| {
+                let _ = this.update(cx, |view: &mut ReviewView, cx| {
+                    view.replan(None, Some(days), cx);
+                });
+            }
+        });
+
+    let (arm, cancel, confirm) = (this.clone(), this.clone(), this);
+    let buttons = if draft.sending {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("late-send", "Setting…")
+                    .loading(true)
+                    .disabled(true),
+            )
+            .into_any_element()
+    } else if draft.armed {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new(
+                    "late-confirm",
+                    format!("Confirm: set status {} for {}", draft.status, loaded.name),
+                )
+                .icon(IconName::Send)
+                .variant(ButtonVariant::Primary)
+                .on_click(move |_, _, cx| {
+                    let _ = confirm.update(cx, |view: &mut ReviewView, cx| {
+                        view.confirm_status(cx);
+                    });
+                }),
+            )
+            .child(
+                Button::new("late-cancel", "Cancel")
+                    .icon(IconName::X)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(move |_, _, cx| {
+                        let _ = cancel.update(cx, |view: &mut ReviewView, cx| {
+                            view.replan(None, None, cx);
+                        });
+                    }),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("late-arm", "Set on Canvas…")
+                    .icon(IconName::Upload)
+                    .variant(ButtonVariant::Secondary)
+                    .disabled(before.is_none())
+                    .on_click(move |_, _, cx| {
+                        let _ = arm.update(cx, |view: &mut ReviewView, cx| {
+                            if let Some(draft) = view.canvas.draft.as_mut() {
+                                draft.armed = true;
+                                draft.outcome = None;
+                            }
+                            cx.notify();
+                        });
+                    }),
+            )
+            .into_any_element()
+    };
+
+    let plan = before.map_or_else(
+        || "This student has no row on Canvas.".to_owned(),
+        |before| preview(before, &draft.status, draft.days),
+    );
+    let outcome = match &draft.outcome {
+        None => None,
+        Some(Ok(after)) => Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(Badge::new("Canvas verified").tone(Tone::Success))
+                .child(Caption::new(format!(
+                    "{} · {} s late · {:.1} pts deducted · final {}",
+                    after.status,
+                    after.seconds_late,
+                    after.points_deducted,
+                    points(after.final_score)
+                )))
+                .into_any_element(),
+        ),
+        Some(Err(e)) => Some(
+            div()
+                .p_3()
+                .rounded(theme.radius(Radius::Lg))
+                .bg(theme.colors.danger_subtle)
+                .text_size(theme.text_size(TextSize::Sm))
+                .child(message_block(
+                    e,
+                    IconName::OctagonAlert,
+                    theme.colors.danger,
+                    cx,
+                ))
+                .into_any_element(),
+        ),
+    };
+    let current = before.map_or_else(
+        || div().child("No Canvas row"),
+        |before| status_tag(&before.status, before.seconds_late, cx),
+    );
+
+    card.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_end()
+            .gap_4()
+            .child(current)
+            .child(div().min_w(px(180.)).flex_1().max_w(px(280.)).child(select))
+            .when(draft.status == "late", |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(stepper)
+                        .child(Caption::new("days late")),
+                )
+            }),
+    )
+    .child(
+        div()
+            .text_size(theme.text_size(TextSize::Sm))
+            .text_color(theme.colors.fg_muted)
+            .child(plan),
+    )
+    .child(buttons)
+    .children(outcome)
+    .into_any_element()
+}
+
+/// What `set_submission_status` is called with: days ride only with late.
+fn params_for(status: &str, days: f64) -> (&str, Option<f64>) {
+    (status, (status == "late").then_some(days))
+}
+
+/// Whole seconds in `days`, as the service converts it; `None` when the
+/// value is not finite, negative, or too large for a `Duration`.
+fn days_to_seconds(days: f64) -> Option<u64> {
+    std::time::Duration::try_from_secs_f64(days * 86_400.0)
+        .ok()
+        .map(|d| d.as_secs())
+}
+
+/// The armed plan in words: "status none → late · `seconds_late_override` …".
+fn preview(before: &SubmissionRow, status: &str, days: f64) -> String {
+    match days_to_seconds(days) {
+        Some(seconds) if status == "late" => format!(
+            "status {} → late · seconds_late_override {} → {seconds}",
+            before.status, before.seconds_late
+        ),
+        _ => format!("status {} → {status}", before.status),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::widgets::status_look;
+
+    fn row(status: &str, seconds: i64, deducted: f64) -> SubmissionRow {
+        SubmissionRow {
+            student_id: 1,
+            name: "Ada Lovelace".to_owned(),
+            submitted_at: Some("2026-11-01T12:30:00Z".to_owned()),
+            status: status.to_owned(),
+            seconds_late: seconds,
+            points_deducted: deducted,
+            content_score: Some(80.0),
+            final_score: Some(80.0 - deducted),
+        }
+    }
+
+    #[test]
+    fn only_late_carries_the_days() {
+        assert_eq!(params_for("late", 1.5), ("late", Some(1.5)));
+        assert_eq!(params_for("none", 1.5), ("none", None));
+        assert_eq!(params_for("excused", 1.5), ("excused", None));
+        assert_eq!(
+            STATUSES.map(|(status, _)| status),
+            ["none", "late", "missing", "extended", "excused"]
+        );
+    }
+
+    #[test]
+    fn days_become_whole_seconds() {
+        assert_eq!(days_to_seconds(1.5), Some(129_600));
+        assert_eq!(days_to_seconds(0.0), Some(0));
+        assert_eq!(days_to_seconds(-1.0), None);
+        assert_eq!(days_to_seconds(f64::NAN), None);
+        assert_eq!(days_to_seconds(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn the_preview_names_the_override_only_for_late() {
+        let before = row("none", 0, 0.0);
+        assert_eq!(
+            preview(&before, "late", 0.5),
+            "status none → late · seconds_late_override 0 → 43200"
+        );
+        assert_eq!(preview(&before, "excused", 0.5), "status none → excused");
+    }
+
+    #[test]
+    fn the_draft_starts_on_the_stepper_grid() {
+        let late = StatusDraft::new(&row("late", 90_000, 1.0));
+        assert_eq!(late.status, "late");
+        assert_eq!(late.days, 1.0);
+        let unknown = StatusDraft::new(&row("weird", 0, 0.0));
+        assert_eq!(unknown.status, "none");
+        assert_eq!(unknown.days, 0.0);
+    }
+
+    #[test]
+    fn statuses_are_icons_whose_tooltip_is_the_name() {
+        for (status, name) in STATUSES {
+            let (icon, _, tooltip) = status_look(status);
+            assert_eq!(tooltip, name);
+            // Every state keeps its own icon, so colour and shape both tell.
+            assert_eq!(
+                STATUSES
+                    .iter()
+                    .filter(|(other, _)| status_look(other).0 == icon)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(status_look("weird").2, "weird");
+    }
 }
