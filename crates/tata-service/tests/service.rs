@@ -701,7 +701,10 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
         ("Ada Lovelace", 5.0),
         "TA edit applied"
     );
-    assert!(!plan.grades[0].changes);
+    assert!(
+        plan.grades[0].changes,
+        "same score, but the rubric and its comments are new on Canvas"
+    );
     assert_eq!(plan.mark_missing, ["Alan Turing"]);
     assert_eq!(plan.existing_rubric, None);
     assert!(!dir.path().join("courses/1/2/canvas/publish.json").exists());

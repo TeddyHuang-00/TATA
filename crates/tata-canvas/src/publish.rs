@@ -264,6 +264,9 @@ pub struct PlannedGrade {
     pub criteria: Vec<(f64, String)>,
     /// What Canvas currently has for this student.
     pub current: CanvasRow,
+    /// Whether sending changes anything on Canvas: the score, a criterion's
+    /// points or comment, or a rubric to attach.
+    pub differs: bool,
 }
 
 /// Exactly what publishing would do.
@@ -386,6 +389,7 @@ fn place(
         score,
         criteria: per,
         current: CanvasRow::from(sub),
+        differs: true,
     }))
 }
 
@@ -455,15 +459,27 @@ pub async fn plan(
     } else {
         assignment.rubric_settings.map(|r| r.id)
     };
+    let mut ids = None;
     let (existing_rubric, rubric_problem, replaces_rubric) = match attached {
         None => (None, None, None),
         Some(id) => match criterion_ids(&client.rubric(course_id, id).await?, &criteria) {
-            Ok(_) => (Some(id), None, None),
+            Ok(found) => {
+                ids = Some(found);
+                (Some(id), None, None)
+            }
             Err(PublishError::Mismatch(_)) if options.replace_rubric => (None, None, Some(id)),
             Err(PublishError::Mismatch(problem)) => (Some(id), Some(problem), None),
             Err(e) => return Err(e),
         },
     };
+    // Without a rubric to compare against (one is created on send), every
+    // grade carries new rubric assessments.
+    let ids = if no_rubric { Some(Vec::new()) } else { ids };
+    for grade in &mut planned {
+        grade.differs = ids
+            .as_ref()
+            .is_none_or(|ids| !row_mismatches(&grade.current, grade, &criteria, ids).is_empty());
+    }
     let mut late_deductions: Vec<u64> = submissions
         .values()
         .filter(|s| s.points_deducted.unwrap_or(0.0) > 0.0)
@@ -1358,6 +1374,7 @@ mod tests {
         )
         .await
         .unwrap();
+        assert!(!planned.grades[0].differs, "Canvas already matches");
         let outcome = execute(&client, &planned).await.unwrap();
         assert_eq!(outcome.unchanged, vec![10]);
         assert_eq!(outcome.posted, Vec::<u64>::new());
@@ -1406,6 +1423,7 @@ mod tests {
                     entered_score: Some(9.0),
                     ..CanvasRow::default()
                 },
+                differs: true,
             }],
             skipped: Vec::new(),
             hand_graded: Vec::new(),
@@ -1453,6 +1471,7 @@ mod tests {
         )
         .await
         .unwrap();
+        assert!(planned.grades[0].differs);
         let outcome = verify(&client, &planned).await.unwrap();
         assert_eq!(outcome.failed, vec![10]);
         let all = outcome.mismatches.join("; ");

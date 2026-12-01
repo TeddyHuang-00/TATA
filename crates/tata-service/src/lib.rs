@@ -1701,10 +1701,7 @@ impl Service {
                     name: name(g.student_id),
                     score: g.score,
                     current: g.current.entered_score,
-                    changes: g
-                        .current
-                        .entered_score
-                        .is_none_or(|c| (c - g.score).abs() > 1e-6),
+                    changes: g.differs,
                 })
                 .collect(),
             skipped: plan

@@ -531,6 +531,8 @@ pub struct PublishRow {
     pub score: f64,
     /// Score Canvas has now, if any.
     pub current: Option<f64>,
+    /// Whether sending changes this row on Canvas (score, a criterion's
+    /// points or comment, or the rubric attached to it).
     pub changes: bool,
 }
 
