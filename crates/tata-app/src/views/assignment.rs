@@ -34,7 +34,7 @@ use crate::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
         similarity::SimilarityView,
-        widgets::{Page, label, message_block, tag},
+        widgets::{Page, label, message_block, tag, tone_colors},
     },
 };
 
@@ -94,15 +94,29 @@ impl Column {
         Self::ALL.into_iter().find(|column| column.key() == key)
     }
 
+    /// What the column means, in one line, for the header's tooltip.
+    const fn hint(self) -> &'static str {
+        match self {
+            Self::Student => "The student's name",
+            Self::Submitted => "When Canvas recorded the submission",
+            Self::Status => "The late policy state on Canvas",
+            Self::Deducted => "Points Canvas removes for lateness",
+            Self::Converted => "Converted here into a gradeable submission",
+            Self::Graded => "The rubric grading ran here",
+            Self::Content => "Rubric score before Canvas's late deduction",
+            Self::Final => "Score the student sees after Canvas's late deduction",
+        }
+    }
+
     /// Enough for the header and the widest value it shows.
     const fn width(self) -> f32 {
         match self {
             Self::Student => 180.0,
-            Self::Submitted | Self::Converted => 84.0,
-            Self::Status => 104.0,
+            Self::Submitted => 72.0,
+            Self::Status => 76.0,
             Self::Deducted => 64.0,
-            Self::Graded => 76.0,
-            Self::Content => 60.0,
+            Self::Converted => 84.0,
+            Self::Graded | Self::Content => 60.0,
             Self::Final => 48.0,
         }
     }
@@ -137,15 +151,14 @@ struct StudentRow {
     score: Option<f64>,
     /// Score as a share of the maximum, 0–1.
     share: Option<f64>,
-    /// What conversion noticed (unreadable files, skipped figures).
-    warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Cell {
     Empty,
     Working,
-    Ok(Option<String>),
+    /// Done, with what conversion noticed (unreadable files, skipped figures).
+    Ok(Vec<String>),
     Failed(String),
 }
 
@@ -468,17 +481,12 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
             let sub = submission_meta
                 .iter()
                 .find(|s| s.student_id == student.id)?;
-            let mut warnings = Vec::new();
             let submitted = sub.submitted_at.is_some();
             let converted = match convert_results.iter().find(|r| r.student_id == student.id) {
                 Some(r) => match &r.outcome {
                     Ok(v) => {
                         let rec: Option<ConvertRecord> = serde_json::from_value(v.clone()).ok();
-                        warnings = rec.map_or_else(Vec::new, |r| r.warnings);
-                        Cell::Ok(
-                            (!warnings.is_empty())
-                                .then(|| format!("{} warning(s)", warnings.len())),
-                        )
+                        Cell::Ok(rec.map_or_else(Vec::new, |r| r.warnings))
                     }
                     Err(e) => Cell::Failed(e.clone()),
                 },
@@ -503,7 +511,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                             share = (scored.report.max > 0.0)
                                 .then(|| scored.report.total / scored.report.max);
                         }
-                        Cell::Ok(None)
+                        Cell::Ok(Vec::new())
                     }
                     Err(e) => Cell::Failed(e.clone()),
                 },
@@ -517,7 +525,6 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                 graded,
                 score: content,
                 share,
-                warnings,
             })
         })
         .collect();
@@ -1033,15 +1040,35 @@ pub const fn stage_icon(stage: Stage) -> IconName {
     }
 }
 
-fn cell(cell: &Cell, cx: &App) -> impl IntoElement {
-    // Wrapped so the badge keeps its natural width inside the grid column.
-    div().flex().child(match cell {
-        Cell::Empty => tag(IconName::Minus, "not yet", Tone::Neutral, cx),
-        Cell::Working => tag(IconName::LoaderCircle, "working…", Tone::Info, cx),
-        Cell::Ok(None) => tag(IconName::Check, "done", Tone::Success, cx),
-        Cell::Ok(Some(note)) => tag(IconName::TriangleAlert, note.clone(), Tone::Warning, cx),
-        Cell::Failed(_) => tag(IconName::CircleX, "failed", Tone::Danger, cx),
-    })
+/// A completion cell: an icon whose tooltip carries the word. A warning count
+/// stays as text because the number is worth reading.
+fn cell(cell: &Cell, done: &str, id: SharedString, cx: &App) -> impl IntoElement {
+    if let Cell::Ok(warnings) = cell
+        && !warnings.is_empty()
+    {
+        return tag(
+            IconName::TriangleAlert,
+            warnings_text(warnings.len()),
+            Tone::Warning,
+            cx,
+        )
+        .id(id)
+        .tooltip(Tooltip::text(format!("{done}\n{}", warnings.join("\n"))));
+    }
+    let (icon, tone, tip) = match cell {
+        Cell::Empty => (IconName::Minus, Tone::Neutral, "not yet".to_owned()),
+        Cell::Working => (IconName::LoaderCircle, Tone::Info, "working…".to_owned()),
+        Cell::Ok(_) => (IconName::Check, Tone::Success, done.to_owned()),
+        Cell::Failed(e) => (IconName::CircleX, Tone::Danger, format!("failed: {e}")),
+    };
+    let color = tone_colors(tone, cx).1;
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .tooltip(Tooltip::text(tip))
+        .child(Icon::new(icon).size(IconSize::Sm).color(color))
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -1069,6 +1096,8 @@ fn table(
             .bg(theme.colors.sunken)
             .children(visible.iter().map(|column| {
                 column_box(*column)
+                    .id(SharedString::from(format!("head-{}", column.key())))
+                    .tooltip(Tooltip::text(column.hint()))
                     .text_size(theme.text_size(TextSize::Xs))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.colors.fg_subtle)
@@ -1121,10 +1150,7 @@ fn table(
                                 .flex()
                                 .min_w_0()
                                 .cursor_pointer()
-                                .tooltip(Tooltip::text(format!(
-                                    "{} s late on Canvas; click to change the status",
-                                    fact.seconds_late
-                                )))
+                                .tooltip(Tooltip::text(status_look(&fact.status).2.to_owned()))
                                 .on_click(move |_, _, cx| {
                                     let _ = view
                                         .update(cx, |view, cx| view.edit_status(student_id, cx));
@@ -1135,7 +1161,12 @@ fn table(
                             .id(SharedString::from(format!("status-{student_id}")))
                             .flex()
                             .min_w_0()
-                            .child(tag(IconName::Minus, "no row", Tone::Neutral, cx)),
+                            .tooltip(Tooltip::text("no row"))
+                            .child(
+                                Icon::new(IconName::Minus)
+                                    .size(IconSize::Sm)
+                                    .color(theme.colors.fg_subtle),
+                            ),
                     };
                     column_box(Column::Status).child(status).into_any_element()
                 }
@@ -1147,18 +1178,20 @@ fn table(
                     ))
                     .into_any_element(),
                 Column::Converted => column_box(Column::Converted)
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("conv-{student_id}")))
-                            .flex()
-                            .when(!row.warnings.is_empty(), |d| {
-                                d.tooltip(Tooltip::text(row.warnings.join("\n")))
-                            })
-                            .child(cell(&row.converted, cx)),
-                    )
+                    .child(cell(
+                        &row.converted,
+                        "converted",
+                        format!("conv-{student_id}").into(),
+                        cx,
+                    ))
                     .into_any_element(),
                 Column::Graded => column_box(Column::Graded)
-                    .child(cell(&row.graded, cx))
+                    .child(cell(
+                        &row.graded,
+                        "graded",
+                        format!("grade-{student_id}").into(),
+                        cx,
+                    ))
                     .into_any_element(),
                 Column::Content => column_box(Column::Content)
                     .text_size(theme.text_size(TextSize::Sm))
@@ -1624,32 +1657,59 @@ fn points(value: Option<f64>) -> String {
     value.map_or_else(|| "—".to_owned(), |v| format!("{v:.1}"))
 }
 
-/// The chip for one Canvas status, with the lateness it counts.
-fn status_tag(status: &str, seconds: i64, cx: &App) -> Div {
-    let late = if seconds > 0 {
-        format!("late {}", short_duration(seconds))
-    } else {
-        "late".to_owned()
-    };
+/// The icon and colour of one Canvas status, and the name its tooltip shows.
+/// An unknown status keeps Canvas's word so nothing is hidden.
+fn status_look(status: &str) -> (IconName, Tone, &str) {
     match status {
-        "none" => tag(IconName::CircleCheck, "on time", Tone::Success, cx),
-        "late" => tag(IconName::Clock, late, Tone::Warning, cx),
-        "missing" => tag(IconName::Ban, "missing", Tone::Neutral, cx),
-        "extended" => tag(IconName::CalendarDays, "extended", Tone::Info, cx),
-        "excused" => tag(IconName::Shield, "excused", Tone::Accent, cx),
-        other => tag(IconName::Clock, other.to_owned(), Tone::Neutral, cx),
+        "none" => (IconName::CircleCheck, Tone::Success, "On time"),
+        "late" => (IconName::Clock, Tone::Warning, "Late"),
+        "missing" => (IconName::Ban, Tone::Neutral, "Missing"),
+        "extended" => (IconName::CalendarDays, Tone::Info, "Extended"),
+        "excused" => (IconName::Shield, Tone::Accent, "Excused"),
+        other => (IconName::Clock, Tone::Neutral, other),
     }
 }
 
-/// Seconds as the shortest duration a TA reads at a glance.
+/// One status cell: the icon carries the state, and only lateness keeps text
+/// because that number is worth reading at a glance.
+fn status_tag(status: &str, seconds: i64, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (icon, tone, _) = status_look(status);
+    let color = tone_colors(tone, cx).1;
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1()
+        .text_size(theme.text_size(TextSize::Xs))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .child(Icon::new(icon).size(IconSize::Sm).color(color))
+        .when(status == "late" && seconds > 0, |d| {
+            d.child(short_duration(seconds))
+        })
+}
+
+/// Seconds as one unit: the largest whose tenth still reads, with no `2.0`.
 #[allow(clippy::cast_precision_loss)]
 fn short_duration(seconds: i64) -> String {
-    match seconds {
-        ..=90 => format!("{seconds} s"),
-        91..3_600 => format!("{} min", seconds / 60),
-        3_600..172_800 => format!("{:.1} h", seconds as f64 / 3_600.0),
-        _ => format!("{:.1} d", seconds as f64 / 86_400.0),
+    let (value, unit) = match seconds {
+        ..=90 => return format!("{seconds} s"),
+        91..3_600 => (seconds as f64 / 60.0, "min"),
+        3_600..172_800 => (seconds as f64 / 3_600.0, "h"),
+        _ => (seconds as f64 / 86_400.0, "d"),
+    };
+    let value = (value * 10.0).round() / 10.0;
+    if value.fract() == 0.0 {
+        format!("{value:.0} {unit}")
+    } else {
+        format!("{value:.1} {unit}")
     }
+}
+
+/// A warning count in words, because the number is worth reading.
+fn warnings_text(count: usize) -> String {
+    format!("{count} warning{}", if count == 1 { "" } else { "s" })
 }
 
 /// Why TATA's local score and Canvas disagree, when they do.
@@ -1815,8 +1875,35 @@ mod tests {
         assert_eq!(submitted_text(None), "—");
         assert_eq!(submitted_text(Some("not a date")), "—");
         assert_eq!(short_duration(45), "45 s");
-        assert_eq!(short_duration(3_600), "1.0 h");
-        assert_eq!(short_duration(172_800), "2.0 d");
+        assert_eq!(short_duration(900), "15 min");
+        assert_eq!(short_duration(91), "1.5 min");
+        assert_eq!(short_duration(3_600), "1 h");
+        assert_eq!(short_duration(124_200), "34.5 h");
+        assert_eq!(short_duration(172_800), "2 d");
+        assert_eq!(short_duration(90), "90 s");
         assert_eq!(ago(1_000, 1_000), "0 s ago");
+    }
+
+    #[test]
+    fn statuses_are_icons_whose_tooltip_is_the_name() {
+        for (status, name) in STATUSES {
+            let (icon, _, tooltip) = status_look(status);
+            assert_eq!(tooltip, name);
+            // Every state keeps its own icon, so colour and shape both tell.
+            assert_eq!(
+                STATUSES
+                    .iter()
+                    .filter(|(other, _)| status_look(other).0 == icon)
+                    .count(),
+                1
+            );
+        }
+        assert_eq!(status_look("weird").2, "weird");
+    }
+
+    #[test]
+    fn warning_counts_read_as_words() {
+        assert_eq!(warnings_text(1), "1 warning");
+        assert_eq!(warnings_text(2), "2 warnings");
     }
 }
