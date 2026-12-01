@@ -2,7 +2,8 @@
 
 This guide covers everything you do in the desktop app, in the order you meet it. For installing,
 see the [README](../README.md#-install); for the command line and MCP, see
-[agents.md](agents.md).
+[agents.md](agents.md); for exactly what TATA reads from and writes to Canvas, see
+[canvas.md](canvas.md).
 
 - [Concepts](#concepts)
 - [Setting up](#setting-up)
@@ -154,7 +155,8 @@ grade that differs from Canvas, and students to mark missing. **Send to Canvasâ€
 sends; Cancel backs out. Canvas is read back afterwards to verify.
 
 Grades include your edits and feedback. If the assignment already has a rubric on Canvas that does
-not match yours (names or points), nothing is sent and the differences are listed.
+not match yours (names or points), nothing is sent and the differences are listed. How the rubric
+is converted, who is marked missing, and every refusal are in [canvas.md](canvas.md#publishing-grades).
 
 ## Settings
 

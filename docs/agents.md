@@ -91,7 +91,8 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 
 A typical agent loop: `workspace_status` → `set_grading_setup` → `run_stages` and poll
 `job_status` → `assignment_status` → `get_grade` / `get_submission` → `set_override` where the
-model was wrong → `publish_grades` (dry run, then `confirm: true`).
+model was wrong → `publish_grades` (dry run, then `confirm: true`). What publishing does on Canvas,
+case by case, is in [canvas.md](canvas.md).
 
 ## Secrets
 
