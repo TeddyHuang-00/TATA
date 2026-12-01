@@ -553,7 +553,7 @@ impl PublishOutcome {
     clippy::struct_excessive_bools,
     reason = "independent publishing switches, not a state machine"
 )]
-#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 pub struct PublishOptions {
     /// Send the grades (false = dry run that writes nothing).
     pub confirm: bool,
@@ -575,6 +575,10 @@ pub struct PublishOptions {
     /// those past their due date missing.
     #[serde(default)]
     pub no_mark_missing: bool,
+    /// With `confirm`: the `plan_id` of the dry run that was reviewed. The
+    /// send is refused if the plan has changed since.
+    #[serde(default)]
+    pub plan_id: Option<String>,
 }
 
 /// A student whose Canvas grade was entered by hand, not by TATA.
@@ -594,6 +598,9 @@ pub struct PublishReport {
     pub key: AssignmentKey,
     /// True when nothing was sent to Canvas.
     pub dry_run: bool,
+    /// Identifies exactly what this plan sends; pass it back to send it.
+    #[serde(default)]
+    pub plan_id: String,
     pub points_possible: f64,
     /// Rubric already on Canvas (reused), or `None` if one will be created.
     pub existing_rubric: Option<u64>,

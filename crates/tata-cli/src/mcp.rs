@@ -160,6 +160,10 @@ struct PublishParams {
     /// to Canvas.
     #[serde(default)]
     confirm: bool,
+    /// Required with `confirm = true`: the `plan_id` from the dry run you
+    /// reviewed. If anything changed since, nothing is sent and the error says
+    /// what.
+    plan_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -450,7 +454,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters marked missing). With confirm=false (default) nothing is sent: review the returned plan first, then call again with confirm=true. A confirmed call verifies by re-reading Canvas.",
+        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters past their due date marked missing). With confirm=false (default) nothing is sent: review the returned plan (blockers stop a send; hand_graded students are kept), then call again with confirm=true and its plan_id. A confirmed call verifies by re-reading Canvas.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,
@@ -471,6 +475,7 @@ impl TataMcp {
                 key,
                 PublishOptions {
                     confirm: p.confirm,
+                    plan_id: p.plan_id,
                     ..PublishOptions::default()
                 },
             )

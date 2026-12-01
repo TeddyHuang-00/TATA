@@ -87,6 +87,10 @@ impl PublishView {
         let (Some(key), Some(service)) = (self.key(cx), self.state.read(cx).service.clone()) else {
             return;
         };
+        let Phase::Armed(reviewed) = &self.phase else {
+            return;
+        };
+        let plan_id = Some(reviewed.plan_id.clone());
         self.phase = Phase::Sending;
         cx.notify();
         run_io(
@@ -97,6 +101,7 @@ impl PublishView {
                         key,
                         PublishOptions {
                             confirm: true,
+                            plan_id,
                             ..PublishOptions::default()
                         },
                     )

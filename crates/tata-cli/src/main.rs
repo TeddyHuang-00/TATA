@@ -1290,6 +1290,18 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             for issue in service.settings_issues(target)? {
                 eprintln!("warning: {issue}");
             }
+            // A send goes out only as the dry run last reviewed (from any
+            // front end) showed it.
+            let plan_id = if yes {
+                let (_, last) = service.last_publish_plan(target)?.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "no dry run to send yet; run `tata publish {target}` and review it first"
+                    )
+                })?;
+                Some(last.plan_id)
+            } else {
+                None
+            };
             let report = service
                 .publish_grades(
                     target,
@@ -1301,6 +1313,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         no_rubric,
                         overwrite,
                         no_mark_missing,
+                        plan_id,
                     },
                 )
                 .await?;
@@ -1376,7 +1389,10 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
                 match &r.outcome {
                     None | Some(_) if nothing_to_post => println!("\nnothing to post"),
-                    None => println!("\nRun again with --yes to send these grades."),
+                    None => println!(
+                        "\nplan {}: run again with the same options and --yes to send it.",
+                        r.plan_id
+                    ),
                     Some(o) if verify_only => {
                         if o.mismatches.is_empty() {
                             println!(

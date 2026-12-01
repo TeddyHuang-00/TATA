@@ -15,8 +15,8 @@ use tata_core::{
 };
 use tata_pipeline::{Secrets, Sink};
 use tata_service::{
-    AssignmentKey, JobState, OverrideRequest, PublishOptions, RunOptions, Service, SettingsPatch,
-    StageName, StageState,
+    AssignmentKey, JobState, OverrideRequest, PublishOptions, PublishReport, RunOptions, Service,
+    ServiceError, SettingsPatch, StageName, StageState,
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -110,6 +110,42 @@ async fn fixture() -> (tempfile::TempDir, MockServer, Service) {
         )
         .unwrap();
     (dir, server, service)
+}
+
+/// Sends the way every front end must: after a dry run with the same
+/// options, passing its plan id.
+trait SendReviewed {
+    async fn send_reviewed(
+        &self,
+        key: AssignmentKey,
+        options: PublishOptions,
+    ) -> Result<PublishReport, ServiceError>;
+}
+
+impl SendReviewed for Service {
+    async fn send_reviewed(
+        &self,
+        key: AssignmentKey,
+        options: PublishOptions,
+    ) -> Result<PublishReport, ServiceError> {
+        let dry = self
+            .publish_grades(
+                key,
+                PublishOptions {
+                    confirm: false,
+                    ..options.clone()
+                },
+            )
+            .await?;
+        self.publish_grades(
+            key,
+            PublishOptions {
+                plan_id: Some(dry.plan_id),
+                ..options
+            },
+        )
+        .await
+    }
 }
 
 async fn wait(service: &Service, job_id: u64) -> tata_service::JobStatus {
@@ -691,6 +727,7 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
             KEY,
             PublishOptions {
                 confirm: true,
+                plan_id: Some(plan.plan_id.clone()),
                 ..PublishOptions::default()
             },
         )
@@ -777,6 +814,82 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
 
 /// Canvas whose attached 4-point rubric has nothing in common with the local
 /// 10-point one (the v1-era shape).
+#[tokio::test]
+async fn a_send_must_match_the_reviewed_dry_run() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"}
+        ])))
+        .mount(&canvas)
+        .await;
+    let writes = Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    let send = |plan_id: Option<String>| PublishOptions {
+        confirm: true,
+        plan_id,
+        ..PublishOptions::default()
+    };
+    let err = publisher.publish_grades(KEY, send(None)).await.unwrap_err();
+    assert!(err.to_string().contains("review a dry run first"), "{err}");
+
+    let reviewed = publisher
+        .publish_grades(KEY, PublishOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(reviewed.grades[0].score, 5.0);
+    let (options, saved) = publisher.last_publish_plan(KEY).unwrap().unwrap();
+    assert_eq!(
+        (options, saved.plan_id.as_str()),
+        (PublishOptions::default(), reviewed.plan_id.as_str()),
+        "the dry run is kept for the CLI's --yes"
+    );
+    // The model's verdict comes back after review: the score drops.
+    service
+        .set_override(
+            KEY,
+            10,
+            &OverrideRequest {
+                criterion: "style".into(),
+                clear: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let err = publisher
+        .publish_grades(KEY, send(Some(reviewed.plan_id)))
+        .await
+        .unwrap_err()
+        .to_string();
+    drop(writes);
+    assert!(
+        err.contains("plan changed") && err.contains("Ada Lovelace 5 → 4"),
+        "{err}"
+    );
+}
+
 #[tokio::test]
 async fn publishing_lists_students_it_has_no_current_grade_for() {
     use wiremock::matchers::method;
@@ -874,7 +987,7 @@ async fn mismatched_rubric_canvas() -> MockServer {
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
             {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null}
         ])))
-        .up_to_n_times(2)
+        .up_to_n_times(3)
         .mount(&canvas)
         .await;
     Mock::given(wiremock::matchers::method("GET"))
@@ -913,7 +1026,7 @@ async fn no_rubric_posts_scores_only_despite_a_mismatched_canvas_rubric() {
 
     let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli)
         .unwrap()
-        .publish_grades(
+        .send_reviewed(
             KEY,
             PublishOptions {
                 confirm: true,
@@ -983,7 +1096,7 @@ async fn a_mismatched_canvas_rubric_is_still_refused_without_no_rubric() {
 
     let err = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli)
         .unwrap()
-        .publish_grades(
+        .send_reviewed(
             KEY,
             PublishOptions {
                 confirm: true,
@@ -1037,7 +1150,7 @@ async fn missing_only_skips_rows_canvas_already_graded() {
              "rubric_assessment": {"_q": {"points": 3.0}, "_s": {"points": 2.0}}},
             {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null}
         ])))
-        .up_to_n_times(1)
+        .up_to_n_times(2)
         .mount(&canvas)
         .await;
     Mock::given(method("GET"))
@@ -1057,7 +1170,7 @@ async fn missing_only_skips_rows_canvas_already_graded() {
         .await;
     let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp).unwrap();
     let report = publisher
-        .publish_grades(
+        .send_reviewed(
             KEY,
             PublishOptions {
                 confirm: true,
@@ -1147,7 +1260,7 @@ async fn missing_only_never_regrades_an_excused_row() {
 
     let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp)
         .unwrap()
-        .publish_grades(
+        .send_reviewed(
             KEY,
             PublishOptions {
                 confirm: true,
@@ -1421,7 +1534,7 @@ async fn publishing_one_student_leaves_everyone_else_alone() {
             {"user_id": 12, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null,
              "points_deducted": 1.0}
         ])))
-        .up_to_n_times(2)
+        .up_to_n_times(3)
         .mount(&canvas)
         .await;
     Mock::given(method("GET"))
@@ -1446,7 +1559,7 @@ async fn publishing_one_student_leaves_everyone_else_alone() {
 
     let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp)
         .unwrap()
-        .publish_grades(
+        .send_reviewed(
             KEY,
             PublishOptions {
                 confirm: true,
@@ -1561,7 +1674,7 @@ async fn publishing_a_missing_student_posts_no_grade() {
             {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
             {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": null}
         ])))
-        .up_to_n_times(1)
+        .up_to_n_times(2)
         .mount(&canvas)
         .await;
     Mock::given(method("POST"))
@@ -1593,7 +1706,7 @@ async fn publishing_a_missing_student_posts_no_grade() {
 
     let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp)
         .unwrap()
-        .publish_grades(
+        .send_reviewed(
             KEY,
             PublishOptions {
                 confirm: true,
@@ -1659,7 +1772,7 @@ async fn publishing_a_student_with_nothing_to_post_sends_nothing() {
 
     let report = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp)
         .unwrap()
-        .publish_grades(
+        .send_reviewed(
             KEY,
             PublishOptions {
                 confirm: true,

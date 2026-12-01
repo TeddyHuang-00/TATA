@@ -1552,12 +1552,18 @@ impl Service {
         {
             return Err(ServiceError::Invalid(e.clone()));
         }
+        let id = plan_id(plan, &options);
         let report = |dry_run, outcome| {
             let mut report = self.publish_report(key, plan, *already_graded, dry_run, outcome);
+            report.plan_id.clone_from(&id);
             report.blockers.clone_from(&prepared.blockers);
             report.notes.clone_from(&prepared.notes);
             report
         };
+        let saved = assignment.dir.join("canvas").join(PLAN_FILE);
+        if options.confirm {
+            check_plan_id(&saved, &options, &id, &report(true, None))?;
+        }
         // Nothing to send: no rubric is created and no manifest is written.
         if options.confirm && plan.grades.is_empty() && plan.mark_missing.is_empty() {
             return Ok(report(
@@ -1582,9 +1588,21 @@ impl Service {
             write_publish_manifest(assignment, &plan.criteria, all_grades, &done, manifest)?;
             Some(publish_outcome(done))
         } else {
-            None
+            let dry = report(true, None);
+            save_plan(&saved, &options, &dry)?;
+            return Ok(dry);
         };
         Ok(report(!options.confirm, outcome))
+    }
+
+    /// The last dry run of an assignment (any front end), with the options
+    /// it was made with.
+    pub fn last_publish_plan(
+        &self,
+        key: AssignmentKey,
+    ) -> Result<Option<(PublishOptions, PublishReport)>> {
+        let path = self.assignment(key)?.dir.join("canvas").join(PLAN_FILE);
+        Ok(read_plan(&path).map(|saved| (saved.options, saved.report)))
     }
 
     /// The report shared by a plan, a send, and a verify.
@@ -1600,6 +1618,7 @@ impl Service {
         PublishReport {
             key,
             dry_run,
+            plan_id: String::new(),
             points_possible: plan.points_possible,
             existing_rubric: plan.existing_rubric,
             no_rubric: plan.no_rubric,
@@ -2278,6 +2297,148 @@ fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) 
     } else {
         0
     })
+}
+
+/// The last dry run, next to `publish.json`.
+const PLAN_FILE: &str = "plan.json";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SavedPlan {
+    options: PublishOptions,
+    report: PublishReport,
+}
+
+/// A digest of everything a confirmed run would send, and of the choices
+/// that shaped it.
+fn plan_id(plan: &tata_canvas::publish::Plan, options: &PublishOptions) -> String {
+    let choices = format!(
+        "{:?}",
+        (
+            options.student,
+            options.missing_only,
+            options.no_rubric,
+            options.overwrite,
+            options.no_mark_missing,
+        )
+    );
+    let mut hash = tata_core::hash::InputHash::new()
+        .text(&choices)
+        .text(&format!("{:?}", plan.criteria))
+        .text(&format!("{:?}", plan.existing_rubric));
+    for g in &plan.grades {
+        hash = hash.text(&format!(
+            "{} {:?} {:?} {}",
+            g.student_id, g.criteria, g.current.entered_score, g.current.workflow_state
+        ));
+    }
+    hash.text(&format!("{:?}", plan.mark_missing))
+        .finish()
+        .chars()
+        .take(16)
+        .collect()
+}
+
+fn read_plan(path: &Path) -> Option<SavedPlan> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn save_plan(path: &Path, options: &PublishOptions, report: &PublishReport) -> Result<()> {
+    let saved = SavedPlan {
+        options: PublishOptions {
+            confirm: false,
+            plan_id: None,
+            ..options.clone()
+        },
+        report: report.clone(),
+    };
+    let text = serde_json::to_string_pretty(&saved)
+        .map_err(|e| ServiceError::Invalid(format!("cannot encode the plan: {e}")))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("part~");
+    std::fs::write(&tmp, text + "\n")?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Refuses a send whose plan is not the one reviewed, saying what changed
+/// when that dry run is still on disk.
+fn check_plan_id(
+    saved: &Path,
+    options: &PublishOptions,
+    id: &str,
+    now: &PublishReport,
+) -> Result<()> {
+    let Some(reviewed) = options.plan_id.as_deref() else {
+        return Err(ServiceError::Invalid(
+            "review a dry run first, then send with the plan id it returned".into(),
+        ));
+    };
+    if reviewed == id {
+        return Ok(());
+    }
+    let changes = read_plan(saved)
+        .filter(|old| old.report.plan_id == reviewed)
+        .map(|old| plan_changes(&old.options, &old.report, options, now))
+        .filter(|changes| !changes.is_empty())
+        .map_or_else(
+            || "feedback or Canvas changed".to_owned(),
+            |changes| changes.join("; "),
+        );
+    Err(ServiceError::Invalid(format!(
+        "the plan changed since the dry run you reviewed ({changes}); review the new dry run \
+         and send again"
+    )))
+}
+
+/// What differs between two plans, in words a TA reads.
+fn plan_changes(
+    old_options: &PublishOptions,
+    old: &PublishReport,
+    options: &PublishOptions,
+    new: &PublishReport,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let strip = |o: &PublishOptions| PublishOptions {
+        confirm: false,
+        verify_only: false,
+        plan_id: None,
+        ..o.clone()
+    };
+    if strip(old_options) != strip(options) {
+        out.push("this send uses other options than the dry run".to_owned());
+    }
+    if old.criteria.len() != new.criteria.len()
+        || old
+            .criteria
+            .iter()
+            .zip(&new.criteria)
+            .any(|(a, b)| a.name != b.name || (a.points - b.points).abs() > 1e-9)
+    {
+        out.push("the rubric changed".to_owned());
+    }
+    for g in &new.grades {
+        match old.grades.iter().find(|o| o.student_id == g.student_id) {
+            None => out.push(format!("{} added", g.name)),
+            Some(o) if (o.score - g.score).abs() > 1e-9 => {
+                out.push(format!("{} {} → {}", g.name, o.score, g.score));
+            }
+            Some(o) if o.current != g.current => {
+                out.push(format!("{} changed on Canvas", g.name));
+            }
+            Some(_) => {}
+        }
+    }
+    for o in &old.grades {
+        if !new.grades.iter().any(|g| g.student_id == o.student_id) {
+            out.push(format!("{} no longer sent", o.name));
+        }
+    }
+    if old.mark_missing != new.mark_missing {
+        out.push("who is marked missing changed".to_owned());
+    }
+    out
 }
 
 /// A publish plan with what is needed to act on it.
