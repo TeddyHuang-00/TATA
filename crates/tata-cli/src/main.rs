@@ -354,8 +354,14 @@ enum RubricAction {
         no_fill: bool,
     },
     /// Send the library rubric's changes to Canvas (descriptions only with
-    /// `publish.sync_descriptions`).
-    Push { target: AssignmentKey },
+    /// `publish.sync_descriptions`). Without --yes this shows them and sends
+    /// nothing.
+    Push {
+        target: AssignmentKey,
+        /// Send the changes to Canvas.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Have the assignment's model write notes for criteria that have none.
     Fill { target: AssignmentKey },
     /// Draft a rubric from an assignment's instructions with its model.
@@ -858,7 +864,13 @@ fn print_sync(target: AssignmentKey, s: &tata_service::RubricSync) {
     };
     match s.state {
         SyncState::NotLinked => {
-            println!("Not linked to a Canvas rubric: tata rubric canvas {target}");
+            if let Some(name) = &s.library_rubric {
+                println!(
+                    "Canvas no longer has this assignment's rubric. 'tata rubric push {target}' shows what it would send; add --yes to send '{name}' again."
+                );
+            } else {
+                println!("Not linked to a Canvas rubric: import or publish first.");
+            }
             return;
         }
         SyncState::InSync => println!(
@@ -1857,14 +1869,30 @@ async fn canvas_rubric(
                 .await?;
             emit(json, &done, print_import)?;
         }
-        RubricAction::Push { target } => {
-            let done = open(root, Source::Cli)?.push_rubric(target).await?;
+        RubricAction::Push { target, yes } => {
+            let done = open(root, Source::Cli)?.push_rubric(target, yes).await?;
             emit(json, &done, |p| {
-                println!(
-                    "{} Canvas rubric {}.",
-                    if p.created { "Created" } else { "Updated" },
-                    p.canvas_rubric
-                );
+                if yes {
+                    println!(
+                        "{} Canvas rubric {}.",
+                        if p.created { "Created" } else { "Updated" },
+                        p.canvas_rubric
+                    );
+                } else if p.changes.is_empty() {
+                    println!(
+                        "Canvas rubric {} already matches (dry run: nothing sent).",
+                        p.canvas_rubric
+                    );
+                } else if p.created {
+                    println!(
+                        "Would create a Canvas rubric for this assignment (dry run: nothing sent)."
+                    );
+                } else {
+                    println!(
+                        "Would update Canvas rubric {} (dry run: nothing sent).",
+                        p.canvas_rubric
+                    );
+                }
                 for c in &p.changes {
                     println!("  {}: {}", c.criterion, c.what);
                 }

@@ -1048,9 +1048,6 @@ impl AppState {
         .detach();
     }
 
-    /// Has the assignment's model draft a rubric from its instructions
-    /// (minutes on a local model), saves it to the library under a new
-    /// name, and chooses it for the assignment.
     /// Grades the assignment with its Canvas rubric (the model writes the
     /// notes Canvas leaves out).
     pub fn import_canvas_rubric(&mut self, assignment: &Assignment, cx: &mut Context<Self>) {
@@ -1156,6 +1153,9 @@ impl AppState {
         );
     }
 
+    /// Has the assignment's model draft a rubric from its instructions
+    /// (minutes on a local model), saves it to the library under a new
+    /// name, and chooses it for the assignment.
     pub fn draft_rubric(&mut self, assignment: &Assignment, cx: &mut Context<Self>) {
         let (Some(service), Some(pipeline)) = (self.service.clone(), &self.pipeline) else {
             return;

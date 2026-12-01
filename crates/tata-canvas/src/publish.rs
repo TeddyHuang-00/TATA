@@ -205,23 +205,101 @@ pub fn build_criteria(
         .collect())
 }
 
+/// The Canvas id a renamed criterion keeps, when this position is the one
+/// criterion unmatched on each side, Canvas's ratings are unchanged, and the
+/// names share a word.
+///
+/// Without these guards a swapped criterion (same count, same rating grid)
+/// would take its neighbour's id and Canvas would hand that neighbour's
+/// assessments to it. The description is compared only when `share` is set:
+/// descriptions then reach Canvas, so a rewrite is evidence of a new
+/// criterion; with `share` off the local notes never reach Canvas and prove
+/// nothing.
+fn positional_id<'a>(
+    link: &'a crate::rubric::RubricLink,
+    criteria: &[PublicCriterion],
+    c: &PublicCriterion,
+    i: usize,
+    current: &models::Rubric,
+    share: bool,
+) -> Option<&'a str> {
+    if link.criteria.len() != criteria.len()
+        || link.canvas_id(&c.slug).is_some()
+        || criteria.iter().any(|x| x.slug == link.criteria[i].slug)
+    {
+        return None;
+    }
+    let old_unmatched = link
+        .criteria
+        .iter()
+        .filter(|lc| !criteria.iter().any(|x| x.slug == lc.slug))
+        .count();
+    let new_unmatched = criteria
+        .iter()
+        .filter(|x| link.canvas_id(&x.slug).is_none())
+        .count();
+    if old_unmatched != 1 || new_unmatched != 1 {
+        return None;
+    }
+    let id = link.criteria[i].canvas_id.as_str();
+    let old = current.data.iter().find(|x| x.id == id)?;
+    let same = c.ratings.len() == old.ratings.len()
+        && c.ratings.iter().all(|r| {
+            old.ratings.iter().any(|o| {
+                o.description.trim().eq_ignore_ascii_case(r.label.trim())
+                    && (o.points - r.points).abs() < EPS
+            })
+        });
+    // Same rating grid is not enough: a replacement can keep it. A rename
+    // keeps a word (≥3 chars) of the name, allowing for a plural ending.
+    let words = |s: &str| -> Vec<String> {
+        s.split(|ch: char| !ch.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 3)
+            .map(|w| w.to_lowercase().trim_end_matches('s').to_owned())
+            .collect()
+    };
+    let (before, after) = (words(&old.description), words(&c.name));
+    let text_same = old
+        .long_description
+        .trim()
+        .eq_ignore_ascii_case(c.description.trim());
+    let renamed = (!share || text_same) && before.iter().any(|w| after.contains(w));
+    (same && renamed).then_some(id)
+}
+
 /// Our criteria as Canvas should hold them.
 ///
 /// Criteria and ratings already on `current` keep their ids (so assessments
 /// keep pointing at them) and, unless `share` is set, their long
 /// descriptions: Canvas erases any field a rubric update leaves out, and our
-/// private notes are never sent without `share`.
+/// private notes are never sent without `share`. Adopted positional pairings
+/// are described in `notes`.
 pub fn canvas_criteria(
     criteria: &[PublicCriterion],
     current: Option<&models::Rubric>,
     link: Option<&crate::rubric::RubricLink>,
     share: bool,
+    notes: &mut Vec<String>,
 ) -> Vec<models::RubricCriterion> {
     criteria
         .iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
+            let positional = link.and_then(|l| {
+                current.and_then(|r| positional_id(l, criteria, c, i, r, share).map(|id| (id, r)))
+            });
+            if let Some((id, r)) = positional
+                && let Some(old) = r.data.iter().find(|x| x.id == id)
+            {
+                notes.push(format!(
+                    "'{}' takes the place of Canvas's '{}'",
+                    c.name, old.description
+                ));
+            }
             let existing = current.and_then(|r| {
-                link.and_then(|l| l.canvas_id(&c.slug))
+                positional
+                    .map(|(id, _)| id)
+                    .or_else(|| link.and_then(|l| l.canvas_id(&c.slug)))
                     .and_then(|id| r.data.iter().find(|x| x.id == id))
                     .or_else(|| r.data.iter().find(|x| x.description == c.name))
             });
@@ -1019,7 +1097,13 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             .await?;
         (Some(client.rubric(plan.course_id, id).await?), false)
     } else {
-        let criteria = canvas_criteria(&plan.criteria, None, None, plan.share_descriptions);
+        let criteria = canvas_criteria(
+            &plan.criteria,
+            None,
+            None,
+            plan.share_descriptions,
+            &mut Vec::new(),
+        );
         let form = rubric_form(&criteria, plan.assignment_id, &plan.title);
         (
             Some(client.create_rubric(plan.course_id, &form).await?),
@@ -1224,7 +1308,11 @@ mod tests {
             ratings,
             [("Clear plot", 8.0), ("Some plot", 4.0), ("No plot", 0.0)]
         );
-        let form = rubric_form(&canvas_criteria(&c, None, None, false), 42, "Lab 1");
+        let form = rubric_form(
+            &canvas_criteria(&c, None, None, false, &mut Vec::new()),
+            42,
+            "Lab 1",
+        );
         assert!(form.iter().all(|(_, v)| !v.contains("secret")));
     }
 
@@ -1246,7 +1334,11 @@ mod tests {
     #[test]
     fn rubric_form_carries_names_and_labels_only() {
         let c = build_criteria(&rubric(), 10.0, true).unwrap();
-        let form = rubric_form(&canvas_criteria(&c, None, None, false), 42, "Lab 1");
+        let form = rubric_form(
+            &canvas_criteria(&c, None, None, false, &mut Vec::new()),
+            42,
+            "Lab 1",
+        );
         assert!(
             form.iter().all(|(_, v)| !v.contains("secret")),
             "descriptions never leave"

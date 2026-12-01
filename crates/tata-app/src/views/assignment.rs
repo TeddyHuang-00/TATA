@@ -334,7 +334,7 @@ impl AssignmentView {
             cx,
             async move {
                 if push {
-                    service.push_rubric(key).await.map(|p| {
+                    service.push_rubric(key, true).await.map(|p| {
                         let mut lines = vec![format!(
                             "{} Canvas rubric {}.",
                             if p.created { "Created" } else { "Updated" },
@@ -1215,12 +1215,15 @@ fn canvas_rubric_strip(
             RubricSuggestion::Import => {
                 let notes = match (info.without_notes.len(), has_model) {
                     (0, _) => String::new(),
-                    (n, true) => {
-                        format!(" The model will write notes for the {n} without a description.")
-                    }
-                    (n, false) => {
-                        format!(" {n} have no description; choose a model to have it write notes.")
-                    }
+                    (n, true) => format!(
+                        " The model will write notes for the {n} {} without a description.",
+                        if n == 1 { "criterion" } else { "criteria" }
+                    ),
+                    (n, false) => format!(
+                        " {n} {} {} no description; choose a model to have it write notes.",
+                        if n == 1 { "criterion" } else { "criteria" },
+                        if n == 1 { "has" } else { "have" }
+                    ),
                 };
                 return Some(
                     strip(IconName::ListChecks, format!("{summary}.{notes}")).child(action(
@@ -1646,9 +1649,14 @@ fn sync_strip(sync: &RubricSyncPanel, cx: &Context<AssignmentView>) -> Option<im
             );
         }
     };
-    if matches!(status.state, SyncState::InSync | SyncState::NotLinked) {
+    if status.state == SyncState::InSync
+        || (status.state == SyncState::NotLinked && status.library_rubric.is_none())
+    {
         return None;
     }
+    // The Canvas rubric is gone; the local one is still here, so push makes it
+    // again (and only push makes sense).
+    let gone = status.state == SyncState::NotLinked;
     let lines = |title: &str, changes: &[tata_service::RubricChange]| {
         let mut list = div().flex().flex_col().gap_0p5();
         if !changes.is_empty() {
@@ -1726,7 +1734,9 @@ fn sync_strip(sync: &RubricSyncPanel, cx: &Context<AssignmentView>) -> Option<im
             .text_size(theme.text_size(TextSize::Sm))
             .child(label(
                 IconName::ListChecks,
-                if both {
+                if gone {
+                    "Canvas no longer has this rubric: send yours to put it back"
+                } else if both {
                     "The rubric changed both here and on Canvas: choose one"
                 } else {
                     "The rubric is out of step with Canvas"
@@ -1741,7 +1751,7 @@ fn sync_strip(sync: &RubricSyncPanel, cx: &Context<AssignmentView>) -> Option<im
                     .flex_wrap()
                     .gap_2()
                     .when(!status.canvas_changes.is_empty(), |d| d.child(pull))
-                    .when(!status.local_changes.is_empty(), |d| d.child(push)),
+                    .when(!status.local_changes.is_empty() || gone, |d| d.child(push)),
             )
             .when(!note.is_empty(), |d| d.child(Caption::new(note))),
     )

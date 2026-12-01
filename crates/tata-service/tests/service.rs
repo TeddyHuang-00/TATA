@@ -2125,6 +2125,23 @@ async fn a_canvas_rubric_is_offered_imported_with_notes_and_linked() {
             .toml
             .contains("Trend visible")
     );
+    // Canvas still has the rubric as imported, so both syncs and the push's
+    // first read see it (the push then reads back what Canvas saved).
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 77, "title": "Lab: rubric!", "data": [
+            {"id": "_a", "description": "Loads data", "points": 6, "long_description": "Reads data.csv with pandas.",
+             "ratings": [{"id": "r1", "description": "Full marks", "points": 6},
+                         {"id": "r2", "description": "Partly", "points": 3},
+                         {"id": "r3", "description": "No marks", "points": 0}]},
+            {"id": "_b", "description": "Plots", "points": 4, "long_description": "",
+             "ratings": [{"id": "r4", "description": "Clear plot", "points": 4},
+                         {"id": "r5", "description": "No plot", "points": 0}]}
+        ]})))
+        .up_to_n_times(3)
+        .expect(3)
+        .mount(&canvas)
+        .await;
     assert_eq!(ta.rubric_sync(KEY).await.unwrap().state, SyncState::InSync);
 
     // A level renamed here is wording: pushed in place, without the notes.
@@ -2138,6 +2155,7 @@ async fn a_canvas_rubric_is_offered_imported_with_notes_and_linked() {
     let status = ta.rubric_sync(KEY).await.unwrap();
     assert_eq!(status.state, SyncState::LocalChanged, "{status:?}");
     assert!(!status.local_changes[0].structural);
+    // The readback after the push sees what Canvas saved.
     Mock::given(wiremock::matchers::method("GET"))
         .and(path("/api/v1/courses/1/rubrics/77"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 77, "title": "Lab: rubric!", "data": [
@@ -2146,9 +2164,10 @@ async fn a_canvas_rubric_is_offered_imported_with_notes_and_linked() {
                          {"id": "r2", "description": "Partly", "points": 3},
                          {"id": "r3", "description": "No marks", "points": 0}]},
             {"id": "_b", "description": "Plots", "points": 4, "long_description": "",
-             "ratings": [{"id": "r4", "description": "Clear plot", "points": 4},
+             "ratings": [{"id": "r4", "description": "Clear chart", "points": 4},
                          {"id": "r5", "description": "No plot", "points": 0}]}
         ]})))
+        .expect(1)
         .mount(&canvas)
         .await;
     Mock::given(wiremock::matchers::method("PUT"))
@@ -2165,7 +2184,7 @@ async fn a_canvas_rubric_is_offered_imported_with_notes_and_linked() {
         .expect(1)
         .mount(&canvas)
         .await;
-    let pushed = ta.push_rubric(KEY).await.unwrap();
+    let pushed = ta.push_rubric(KEY, true).await.unwrap();
     assert!(!pushed.created, "edited in place");
     let put = canvas
         .received_requests()
@@ -2186,6 +2205,612 @@ async fn a_canvas_rubric_is_offered_imported_with_notes_and_linked() {
         "{form}"
     );
     assert!(form.contains("%5Bid%5D=r4"), "ids kept: {form}");
+}
+
+#[tokio::test]
+async fn a_renamed_criterion_is_pushed_in_place() {
+    let (dir, _llm, _service) = fixture().await;
+    let canvas = canvas_with_rubric(dir.path()).await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.import_canvas_rubric(
+        KEY,
+        &ImportRubricOptions {
+            no_fill: true,
+            ..ImportRubricOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // A criterion renamed here keeps its Canvas id: wording, not structure.
+    let old = json!({"id": 77, "title": "Lab: rubric!", "data": [
+        {"id": "_a", "description": "Loads data", "points": 6, "long_description": "Reads data.csv with pandas.",
+         "ratings": [{"id": "r1", "description": "Full marks", "points": 6},
+                     {"id": "r2", "description": "Partly", "points": 3},
+                     {"id": "r3", "description": "No marks", "points": 0}]},
+        {"id": "_b", "description": "Plots", "points": 4, "long_description": "",
+         "ratings": [{"id": "r4", "description": "Clear plot", "points": 4},
+                     {"id": "r5", "description": "No plot", "points": 0}]}
+    ]});
+    // Canvas still holds the old wording: the sync reads it, and so does push.
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(old))
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&canvas)
+        .await;
+    let path_ = dir.path().join("library/rubrics/Lab rubric.toml");
+    let text = std::fs::read_to_string(&path_).unwrap();
+    std::fs::write(
+        &path_,
+        text.replace("name = \"Plots\"", "name = \"Plots and stats\""),
+    )
+    .unwrap();
+    let status = ta.rubric_sync(KEY).await.unwrap();
+    assert_eq!(status.state, SyncState::LocalChanged, "{status:?}");
+    assert!(
+        status.local_changes.iter().all(|c| !c.structural),
+        "a rename is wording: {status:?}"
+    );
+    assert!(
+        status
+            .local_changes
+            .iter()
+            .any(|c| c.what.contains("renamed")),
+        "{status:?}"
+    );
+
+    let new = json!({"id": 77, "title": "Lab: rubric!", "data": [
+        {"id": "_a", "description": "Loads data", "points": 6, "long_description": "Reads data.csv with pandas.",
+         "ratings": [{"id": "r1", "description": "Full marks", "points": 6},
+                     {"id": "r2", "description": "Partly", "points": 3},
+                     {"id": "r3", "description": "No marks", "points": 0}]},
+        {"id": "_b", "description": "Plots and stats", "points": 4, "long_description": "",
+         "ratings": [{"id": "r4", "description": "Clear plot", "points": 4},
+                     {"id": "r5", "description": "No plot", "points": 0}]}
+    ]});
+    // Read back what Canvas saved after the push.
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(new.clone()))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(wiremock::matchers::method("PUT"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rubric": new})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+
+    let pushed = ta.push_rubric(KEY, true).await.unwrap();
+    assert!(!pushed.created, "a rename edits the rubric in place");
+    let put = canvas
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.method.as_str() == "PUT")
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&put.body).contains("Plots+and+stats"),
+        "the rename was sent"
+    );
+}
+
+#[tokio::test]
+async fn a_plural_rename_keeps_the_canvas_id() {
+    let (dir, _llm, _service) = fixture().await;
+    let canvas = canvas_with_rubric(dir.path()).await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.import_canvas_rubric(
+        KEY,
+        &ImportRubricOptions {
+            no_fill: true,
+            ..ImportRubricOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // 'Plots' → 'Plot' shares a word once the plural ending is ignored, and
+    // nothing else moved.
+    let path_ = dir.path().join("library/rubrics/Lab rubric.toml");
+    let text = std::fs::read_to_string(&path_).unwrap();
+    std::fs::write(&path_, text.replace("name = \"Plots\"", "name = \"Plot\"")).unwrap();
+    let mut after = attached_rubric(77);
+    after["data"][1]["description"] = json!("Plot");
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(attached_rubric(77)))
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&canvas)
+        .await;
+    let status = ta.rubric_sync(KEY).await.unwrap();
+    assert_eq!(status.state, SyncState::LocalChanged, "{status:?}");
+    assert!(
+        status.local_changes.iter().all(|c| !c.structural),
+        "a plural is wording: {status:?}"
+    );
+
+    // Read back what Canvas saved after the push.
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(after.clone()))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(wiremock::matchers::method("PUT"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rubric": after})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+
+    let pushed = ta.push_rubric(KEY, true).await.unwrap();
+    assert!(!pushed.created, "a rename edits the rubric in place");
+    let requests = canvas.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r.method.as_str() == "PUT")
+            .count(),
+        1,
+        "edited in place"
+    );
+    assert!(
+        requests.iter().all(|r| r.method.as_str() != "POST"),
+        "nothing new is created"
+    );
+}
+
+#[tokio::test]
+async fn a_rewritten_description_invalidates_a_positional_rename() {
+    let (dir, _llm, _service) = fixture().await;
+    let canvas = canvas_with_rubric(dir.path()).await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.import_canvas_rubric(
+        KEY,
+        &ImportRubricOptions {
+            no_fill: true,
+            ..ImportRubricOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    ta.set_setting(
+        SettingsLevel::Workspace,
+        "publish.sync_descriptions",
+        Some(&json!(true)),
+    )
+    .unwrap();
+
+    // The name still shares a word and the rating grid is unchanged, but the
+    // description is rewritten and, with descriptions shared, it reaches
+    // Canvas: that is a new criterion, not a rename.
+    let path_ = dir.path().join("library/rubrics/Lab rubric.toml");
+    let text = std::fs::read_to_string(&path_).unwrap();
+    std::fs::write(
+        &path_,
+        text.replace("name = \"Plots\"", "name = \"Plots and stats\"")
+            .replace("desc = \"\"", "desc = \"A line plot of the yearly mean.\""),
+    )
+    .unwrap();
+    let mut after = attached_rubric(88);
+    after["data"][1]["description"] = json!("Plots and stats");
+    after["data"][1]["long_description"] = json!("A line plot of the yearly mean.");
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(attached_rubric(77)))
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&canvas)
+        .await;
+    let status = ta.rubric_sync(KEY).await.unwrap();
+    assert!(status.shares_descriptions, "{status:?}");
+    assert!(
+        status.local_changes.iter().any(|c| c.structural),
+        "a rewritten description is a new criterion: {status:?}"
+    );
+
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(path("/api/v1/courses/1/rubrics"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rubric": after})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/88"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(after.clone()))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+
+    let pushed = ta.push_rubric(KEY, true).await.unwrap();
+    assert!(
+        pushed.created,
+        "a new criterion creates a rubric: {pushed:?}"
+    );
+    assert_eq!(pushed.canvas_rubric, 88);
+    let requests = canvas.received_requests().await.unwrap();
+    assert!(
+        requests.iter().all(|r| r.method.as_str() != "PUT"),
+        "the old criterion keeps its assessments"
+    );
+}
+
+#[tokio::test]
+async fn a_rename_after_a_default_import_keeps_the_canvas_id() {
+    use wiremock::matchers::method;
+
+    let (dir, llm, _service) = fixture().await;
+    let canvas = canvas_with_rubric(dir.path()).await;
+    // The default import lets the model write notes into Canvas's empty
+    // description; with share off those notes never go to Canvas.
+    let notes = json!({"criteria": [{
+        "name": "Plots", "desc": "A line plot of the yearly mean.",
+        "levels": [{"label": "Clear plot", "guidance": "Trend visible, axes labelled."},
+                   {"label": "No plot", "guidance": "Nothing plotted."}]
+    }]});
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "x", "object": "chat.completion", "created": 0, "model": "m",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": notes.to_string()}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        })))
+        .with_priority(1)
+        .mount(&llm)
+        .await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.set_grading_setup(
+        KEY,
+        &SettingsPatch {
+            provider: Some("mock".into()),
+            ..SettingsPatch::default()
+        },
+    )
+    .unwrap();
+    let done = ta
+        .import_canvas_rubric(KEY, &ImportRubricOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(done.filled, ["Plots"], "the model wrote the note: {done:?}");
+
+    // Canvas still holds the imported rubric: the sync reads it, and so does
+    // the push before renaming in place.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(attached_rubric(77)))
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&canvas)
+        .await;
+    let path_ = dir.path().join("library/rubrics/Lab rubric.toml");
+    let text = std::fs::read_to_string(&path_).unwrap();
+    std::fs::write(
+        &path_,
+        text.replace("name = \"Plots\"", "name = \"Plots and stats\""),
+    )
+    .unwrap();
+    let status = ta.rubric_sync(KEY).await.unwrap();
+    assert_eq!(status.state, SyncState::LocalChanged, "{status:?}");
+    assert!(
+        status.local_changes.iter().all(|c| !c.structural),
+        "the local note differs from Canvas's empty description, yet a rename is wording: {status:?}"
+    );
+
+    let mut renamed = attached_rubric(77);
+    renamed["data"][1]["description"] = json!("Plots and stats");
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(renamed.clone()))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rubric": renamed})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+
+    let pushed = ta.push_rubric(KEY, true).await.unwrap();
+    assert!(!pushed.created, "edited in place: {pushed:?}");
+    assert_eq!(pushed.canvas_rubric, 77);
+}
+
+#[tokio::test]
+async fn sync_reports_a_deleted_canvas_rubric_as_not_linked() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _service) = fixture().await;
+    let canvas = canvas_with_rubric(dir.path()).await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.import_canvas_rubric(
+        KEY,
+        &ImportRubricOptions {
+            no_fill: true,
+            ..ImportRubricOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Canvas deleted rubric 77 while the assignment still names it in
+    // rubric_settings: only the rubric GET can tell, and it 404s.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    let status = ta.rubric_sync(KEY).await.unwrap();
+    assert_eq!(status.state, SyncState::NotLinked, "{status:?}");
+    assert_eq!(status.canvas_rubric, None);
+}
+
+/// The rubric `canvas_with_rubric` attaches, at another id.
+fn attached_rubric(id: u64) -> serde_json::Value {
+    json!({"id": id, "title": "Lab: rubric!", "data": [
+        {"id": "_a", "description": "Loads data", "points": 6,
+         "long_description": "Reads data.csv with pandas.",
+         "ratings": [
+            {"id": "r1", "description": "Full marks", "points": 6},
+            {"id": "r2", "description": "Partly", "points": 3},
+            {"id": "r3", "description": "No marks", "points": 0}]},
+        {"id": "_b", "description": "Plots", "points": 4, "long_description": "",
+         "ratings": [
+            {"id": "r4", "description": "Clear plot", "points": 4},
+            {"id": "r5", "description": "No plot", "points": 0}]}
+    ]})
+}
+
+#[tokio::test]
+async fn a_replaced_criterion_makes_a_new_rubric_instead_of_renaming() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _service) = fixture().await;
+    let canvas = canvas_with_rubric(dir.path()).await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.import_canvas_rubric(
+        KEY,
+        &ImportRubricOptions {
+            no_fill: true,
+            ..ImportRubricOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // The second criterion is replaced by a different one with the same count
+    // and exactly the same rating labels and points: it still must not inherit
+    // the old criterion's Canvas id (and its assessments).
+    std::fs::write(
+        dir.path().join("library/rubrics/Lab rubric.toml"),
+        "[[criterion]]\nname='Loads data'\ndesc='Reads data.csv with pandas.'\n\
+         rating='levels'\npts=6.0\n\
+         [[criterion.level]]\nlabel='No marks'\npoints=0.0\n\
+         [[criterion.level]]\nlabel='Partly'\npoints=3.0\n\
+         [[criterion.level]]\nlabel='Full marks'\npoints=6.0\n\
+         [[criterion]]\nname='Error handling'\ndesc='Handles bad input.'\n\
+         rating='levels'\npts=4.0\n\
+         [[criterion.level]]\nlabel='No plot'\npoints=0.0\n\
+         [[criterion.level]]\nlabel='Clear plot'\npoints=4.0\n",
+    )
+    .unwrap();
+
+    // The old rubric is still on Canvas: the sync reads it, and so does push.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(attached_rubric(77)))
+        .expect(2)
+        .mount(&canvas)
+        .await;
+    let status = ta.rubric_sync(KEY).await.unwrap();
+    assert_eq!(status.state, SyncState::LocalChanged, "{status:?}");
+    assert!(
+        status.local_changes.iter().any(|c| c.structural),
+        "a swap changes scores: {status:?}"
+    );
+    assert!(
+        status.local_changes.iter().any(|c| c.what == "removed"),
+        "the old criterion is removed: {status:?}"
+    );
+
+    let new = json!({"id": 88, "title": "Lab: rubric!", "data": [
+        {"id": "_x", "description": "Loads data", "points": 6,
+         "ratings": [
+            {"id": "x1", "description": "Full marks", "points": 6},
+            {"id": "x2", "description": "Partly", "points": 3},
+            {"id": "x3", "description": "No marks", "points": 0}]},
+        {"id": "_y", "description": "Error handling", "points": 4,
+         "ratings": [
+            {"id": "y1", "description": "Clear plot", "points": 4},
+            {"id": "y2", "description": "No plot", "points": 0}]}
+    ]});
+    Mock::given(method("POST"))
+        .and(path("/api/v1/courses/1/rubrics"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rubric": new})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/88"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(new.clone()))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+
+    let pushed = ta.push_rubric(KEY, true).await.unwrap();
+    assert!(pushed.created, "a swap creates a rubric: {pushed:?}");
+    assert_eq!(pushed.canvas_rubric, 88);
+    assert!(
+        !pushed.changes.iter().any(|c| c.what.contains("renamed")),
+        "the old rubric is not edited in place: {pushed:?}"
+    );
+    let requests = canvas.received_requests().await.unwrap();
+    assert!(requests.iter().any(|r| r.method.as_str() == "POST"));
+    assert!(
+        requests.iter().all(|r| r.method.as_str() != "PUT"),
+        "nothing is edited in place"
+    );
+}
+
+#[tokio::test]
+async fn a_rubric_deleted_on_canvas_is_pushed_again() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _service) = fixture().await;
+    let canvas = canvas_with_rubric(dir.path()).await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.import_canvas_rubric(
+        KEY,
+        &ImportRubricOptions {
+            no_fill: true,
+            ..ImportRubricOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Canvas no longer has rubric 77: a push must make a new one, not fail.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    let restored = attached_rubric(88);
+    Mock::given(method("POST"))
+        .and(path("/api/v1/courses/1/rubrics"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rubric": restored})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/88"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(restored))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+
+    let pushed = ta.push_rubric(KEY, true).await.unwrap();
+    assert!(pushed.created, "the local rubric is made again: {pushed:?}");
+    assert_eq!(pushed.canvas_rubric, 88);
+    assert_eq!(
+        ta.rubric_link(KEY).unwrap().unwrap().rubric_id,
+        88,
+        "the link follows the new rubric"
+    );
+}
+
+#[tokio::test]
+async fn a_dry_run_push_sends_nothing_and_reports_changes() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _service) = fixture().await;
+    let canvas = canvas_with_rubric(dir.path()).await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.import_canvas_rubric(
+        KEY,
+        &ImportRubricOptions {
+            no_fill: true,
+            ..ImportRubricOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let path_ = dir.path().join("library/rubrics/Lab rubric.toml");
+    let text = std::fs::read_to_string(&path_).unwrap();
+    std::fs::write(
+        &path_,
+        text.replace("name = \"Plots\"", "name = \"Plots and stats\""),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(attached_rubric(77)))
+        .mount(&canvas)
+        .await;
+    let writes = Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let creates = Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+
+    let link_file = dir.path().join("courses/1/2/canvas/rubric-link.json");
+    let before = std::fs::read(&link_file).unwrap();
+    let dry = ta.push_rubric(KEY, false).await.unwrap();
+    drop((writes, creates));
+    assert!(!dry.created);
+    assert!(!dry.changes.is_empty(), "the rename is reported: {dry:?}");
+    assert!(
+        dry.notes.iter().any(|n| n.contains("takes the place of")),
+        "the pairing is visible before confirming: {dry:?}"
+    );
+    assert_eq!(
+        std::fs::read(&link_file).unwrap(),
+        before,
+        "a dry run must not touch the stored link"
+    );
+}
+
+#[tokio::test]
+async fn a_canvas_failure_while_reading_the_rubric_creates_nothing() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _service) = fixture().await;
+    let canvas = canvas_with_rubric(dir.path()).await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.import_canvas_rubric(
+        KEY,
+        &ImportRubricOptions {
+            no_fill: true,
+            ..ImportRubricOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    let path_ = dir.path().join("library/rubrics/Lab rubric.toml");
+    let text = std::fs::read_to_string(&path_).unwrap();
+    std::fs::write(
+        &path_,
+        text.replace("name = \"Plots\"", "name = \"Plots and stats\""),
+    )
+    .unwrap();
+    // Canvas cannot say what the rubric holds: a push must stop, not create.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&canvas)
+        .await;
+    let creates = Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+    let writes = Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount_as_scoped(&canvas)
+        .await;
+
+    let err = ta.push_rubric(KEY, true).await.unwrap_err().to_string();
+    drop((creates, writes));
+    assert!(err.contains("500"), "{err}");
 }
 
 #[tokio::test]

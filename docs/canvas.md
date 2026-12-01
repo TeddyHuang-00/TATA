@@ -232,8 +232,19 @@ flowchart TD
 | Where | Compare | Canvas's version | Mine |
 |---|---|---|---|
 | App | strip on the Students tab when out of step | **Use Canvas's version** | **Send mine to Canvas…** → **Confirm** |
-| CLI | `tata rubric sync` | `tata rubric pull` | `tata rubric push` |
-| MCP | `rubric_sync_status` | `pull_canvas_rubric` | `push_rubric_to_canvas` |
+| CLI | `tata rubric sync` | `tata rubric pull` | `tata rubric push` (dry run; `--yes` writes) |
+| MCP | `rubric_sync_status` | `pull_canvas_rubric` | `push_rubric_to_canvas` (dry run; `confirm: true` writes) |
+
+A push sends nothing until it is confirmed (`--yes` or `confirm: true`). When something was sent,
+the rubric is read back from Canvas to verify what was saved; when Canvas already matches, there is
+nothing to read back and the link is simply refreshed.
+
+**If the rubric was deleted on Canvas**, `tata rubric sync` and `tata rubric push` both find out the
+same way: they read the linked rubric itself, and a 404 means it is gone — the assignment's
+`rubric_settings` may still name it. Sync then reports it as not linked (`canvas_rubric` is `None`).
+`tata rubric push --yes` makes a new rubric for the assignment; the old one and the grades
+recorded against it are gone with it. The app's strip says *Canvas no longer has this rubric: send
+yours to put it back*.
 
 **Descriptions stay private by default.** What earns credit and each level's guidance often give
 the answer away, so they are not sent unless `publish.sync_descriptions` is on (Settings → *Show
@@ -284,6 +295,14 @@ Things to know:
 - Criteria are matched to Canvas by the linked id first (renames on either side do not break
   it), then by name. Canvas cuts long names: a Canvas name of 20 or more characters that is a
   prefix of exactly one local name still matches.
+- A criterion you renamed or rewrote keeps its Canvas id only when all of this holds: the count is
+  unchanged, exactly one criterion is unmatched on each side, the rating labels and their points at
+  that position are unchanged, and the old and new names share a word of three or more characters
+  (a plural ending is ignored: *Plots* and *Plot* share one). The push then says *'new' takes the
+  place of Canvas's 'old'*. Your local notes do not matter here: they often differ from Canvas's
+  description (an import fills the empty ones in), and with descriptions private they are never
+  sent. Anything else counts as a structural change and makes a new rubric; grades already recorded
+  stay on the old one.
 - The rating id sent is the one whose points equal the points posted, so Canvas highlights the
   right rating. When none has those points, no rating id is sent (F2).
 - An attached rubric that totals differently from the assignment's points is used at its own total,
@@ -481,5 +500,5 @@ are deliberately not offered over MCP.
 | Rating labels and other settings, at any level | Settings forms | `config show/set/reset` | `get_settings`, `set_setting` |
 | The rubric on Canvas, and what to do with it | grading card | `rubric canvas`, `status`, `setup` | `get_canvas_rubric`, `get_grading_setup` |
 | Import it / link it / write missing notes | grading card | `rubric import`, `rubric link`, `rubric fill` | `import_canvas_rubric`, `link_canvas_rubric`, `fill_rubric_notes` |
-| Compare / pull / push | Students tab strip | `rubric sync`, `rubric pull`, `rubric push` | `rubric_sync_status`, `pull_canvas_rubric`, `push_rubric_to_canvas` |
+| Compare / pull / push | Students tab strip | `rubric sync`, `rubric pull`, `rubric push` (dry run; `--yes` writes) | `rubric_sync_status`, `pull_canvas_rubric`, `push_rubric_to_canvas` (`confirm: true` writes) |
 | Canvas token | Setup / Settings | `secret set canvas` | — (never) |

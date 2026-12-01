@@ -284,6 +284,16 @@ struct PullParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct PushParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// false (default): return the changes and send nothing. true: update
+    /// Canvas.
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct AnalyzeParams {
     course_id: u64,
     assignment_id: u64,
@@ -803,7 +813,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Send the library rubric's changes to its linked Canvas rubric. Wording is changed in place; changes to points, levels, or criteria create a new Canvas rubric for this assignment (grades already on Canvas stay with the old one; publish again). Criterion descriptions and level guidance are sent only when the publish.sync_descriptions setting is on. Check rubric_sync_status first.",
+        description = "Send the library rubric's changes to its linked Canvas rubric. Wording is changed in place; changes to points, levels, or criteria create a new Canvas rubric for this assignment (grades already on Canvas stay with the old one; publish again). Criterion descriptions and level guidance are sent only when the publish.sync_descriptions setting is on. Check rubric_sync_status first. Without confirm this returns the changes and sends nothing.",
         annotations(
             destructive_hint = true,
             idempotent_hint = false,
@@ -812,9 +822,13 @@ impl TataMcp {
     )]
     async fn push_rubric_to_canvas(
         &self,
-        Parameters(t): Parameters<Target>,
+        Parameters(p): Parameters<PushParams>,
     ) -> ToolResult<RubricPush> {
-        ok(self.service.push_rubric(t.key()).await)
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.push_rubric(key, p.confirm).await)
     }
 
     #[tool(

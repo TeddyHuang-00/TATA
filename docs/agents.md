@@ -50,7 +50,7 @@ tata rubric link 12345/67890             # when the local rubric already matches
 tata rubric fill 12345/67890             # notes for criteria that have none
 tata rubric sync 12345/67890             # what changed on each side since the last sync
 tata rubric pull 12345/67890             # take Canvas's version (notes kept)
-tata rubric push 12345/67890             # send yours (descriptions only with publish.sync_descriptions)
+tata rubric push 12345/67890             # dry run; add --yes to send yours (notes only with publish.sync_descriptions)
 tata prompt show lab
 tata prompt save tone tone.md
 tata library list
@@ -122,7 +122,7 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `rename_library_item`, `delete_library_item` | write | Rubrics, prompts, and models; delete is refused while in use |
 | `list_model_presets`, `list_catalog_models`, `list_available_models`, `test_model`, `save_model` | read / write | Models; keys are never accepted (name an environment variable, or `tata secret set`) |
 | `get_canvas_rubric`, `import_canvas_rubric`, `link_canvas_rubric`, `fill_rubric_notes` | read / write | Grade with the instructor's Canvas rubric |
-| `rubric_sync_status`, `pull_canvas_rubric`, `push_rubric_to_canvas` | read / write (Canvas) | Keep a linked rubric in step; see [canvas.md](canvas.md#rubrics-on-canvas-import-link-sync) |
+| `rubric_sync_status`, `pull_canvas_rubric`, `push_rubric_to_canvas` | read / write (Canvas) | Keep a linked rubric in step; `push_rubric_to_canvas` is a dry run unless `confirm: true`, and reads the rubric back. See [canvas.md](canvas.md#rubrics-on-canvas-import-link-sync) |
 | `export_grades` | write | Every effective grade as JSON under `export/` |
 | `publish_grades` | write (Canvas) | A dry run unless `confirm: true` with the dry run's `plan_id`; takes every CLI option |
 

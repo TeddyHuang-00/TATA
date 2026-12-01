@@ -1264,7 +1264,7 @@ impl Service {
         assignment: &Assignment,
         link: &tata_canvas::rubric::RubricLink,
         current: &tata_canvas::models::Rubric,
-    ) -> Result<(Vec<tata_canvas::models::RubricCriterion>, bool)> {
+    ) -> Result<(Vec<tata_canvas::models::RubricCriterion>, bool, Vec<String>)> {
         let settings = self.workspace().settings(assignment)?;
         let share = settings.publish.sync_descriptions;
         let coding = settings.publish.labels.coding(&settings.grading.prompts);
@@ -1278,10 +1278,15 @@ impl Service {
         };
         let public =
             tata_canvas::publish::build_criteria(&rubric, total, coding).map_err(publish_error)?;
-        Ok((
-            tata_canvas::publish::canvas_criteria(&public, Some(current), Some(link), share),
+        let mut notes = Vec::new();
+        let criteria = tata_canvas::publish::canvas_criteria(
+            &public,
+            Some(current),
+            Some(link),
             share,
-        ))
+            &mut notes,
+        );
+        Ok((criteria, share, notes))
     }
 
     /// Compares the linked rubric with Canvas and with the last sync.
@@ -1305,57 +1310,55 @@ impl Service {
                 also_used_by: Vec::new(),
             });
         };
-        let (canvas, _) = self.attached_on_canvas(&assignment).await?;
+        // Same evidence as a push: the rubric itself, not the assignment's
+        // rubric_settings, which can outlive a deleted rubric.
+        let (current, gone) = self.current_or_last(key, &assignment, &link).await?;
         let base = &link.synced.criteria;
-        let mut canvas_changes: Vec<RubricChange> = canvas.as_ref().map_or_else(
-            || {
-                vec![RubricChange {
-                    criterion: String::new(),
-                    what: "no rubric is attached on Canvas any more".to_owned(),
-                    structural: true,
-                }]
-            },
-            |now| {
-                tata_canvas::rubric::changes(base, &now.criteria, true)
-                    .into_iter()
-                    .map(change_view)
-                    .collect()
-            },
-        );
+        let mut canvas_changes: Vec<RubricChange> = if gone {
+            Vec::new()
+        } else {
+            tata_canvas::rubric::changes(base, &current.data, true)
+                .into_iter()
+                .map(change_view)
+                .collect()
+        };
         let base_rubric = tata_canvas::models::Rubric {
             id: link.rubric_id,
             title: link.synced.title.clone(),
             data: base.clone(),
         };
-        let (desired, _) = self.desired_on_canvas(&assignment, &link, &base_rubric)?;
+        let (desired, _, _) = self.desired_on_canvas(&assignment, &link, &base_rubric)?;
         let local_changes: Vec<RubricChange> = tata_canvas::rubric::changes(base, &desired, share)
             .into_iter()
             .map(change_view)
             .collect();
-        if let Some(now) = &canvas
-            && now.id != link.rubric_id
-            && canvas_changes.is_empty()
-        {
+        if !gone && current.id != link.rubric_id && canvas_changes.is_empty() {
             canvas_changes.push(RubricChange {
                 criterion: String::new(),
                 what: format!(
                     "Canvas now attaches rubric {} (a copy of {}, same criteria)",
-                    now.id, link.rubric_id
+                    current.id, link.rubric_id
                 ),
                 structural: false,
             });
         }
-        let state = match (canvas_changes.is_empty(), local_changes.is_empty()) {
-            (true, true) => SyncState::InSync,
-            (false, true) => SyncState::CanvasChanged,
-            (true, false) => SyncState::LocalChanged,
-            (false, false) => SyncState::BothChanged,
+        let state = if gone {
+            // The rubric is gone from Canvas: nothing to pull, but the local
+            // rubric remains and a push makes a new one.
+            SyncState::NotLinked
+        } else {
+            match (canvas_changes.is_empty(), local_changes.is_empty()) {
+                (true, true) => SyncState::InSync,
+                (false, true) => SyncState::CanvasChanged,
+                (true, false) => SyncState::LocalChanged,
+                (false, false) => SyncState::BothChanged,
+            }
         };
         Ok(RubricSync {
             state,
             also_used_by: self.rubric_users_besides(&assignment, &link.library_rubric)?,
             library_rubric: Some(link.library_rubric.clone()),
-            canvas_rubric: canvas.map(|c| c.id),
+            canvas_rubric: (!gone).then_some(current.id),
             owner: Some(
                 match link.owner {
                     tata_canvas::rubric::Owner::Canvas => "canvas",
@@ -1566,12 +1569,41 @@ impl Service {
         )
     }
 
+    /// The rubric attached on Canvas now, and whether it is gone (deleted
+    /// there); the last sync stands in for it so a push can make it again.
+    async fn current_or_last(
+        &self,
+        key: AssignmentKey,
+        assignment: &Assignment,
+        link: &tata_canvas::rubric::RubricLink,
+    ) -> Result<(tata_canvas::models::Rubric, bool)> {
+        let attached = self.attached_on_canvas(assignment).await?.0;
+        let current = match attached.map(|a| a.id) {
+            Some(id) => match self.canvas()?.rubric(key.course_id, id).await {
+                Ok(rubric) => Some(rubric),
+                Err(tata_canvas::CanvasError::NotFound(_)) => None,
+                Err(e) => return Err(e.into()),
+            },
+            None => None,
+        };
+        let gone = current.is_none();
+        Ok((
+            current.unwrap_or_else(|| tata_canvas::models::Rubric {
+                id: link.rubric_id,
+                title: link.synced.title.clone(),
+                data: link.synced.criteria.clone(),
+            }),
+            gone,
+        ))
+    }
+
     /// Sends the local rubric's changes to the linked Canvas rubric. Wording
     /// is changed in place (Canvas copies a rubric other assignments share);
     /// changes to points, levels, or criteria make a new rubric for this
     /// assignment, so grades already given on the old one stay as they are.
-    /// Descriptions are sent only with `publish.sync_descriptions`.
-    pub async fn push_rubric(&self, key: AssignmentKey) -> Result<RubricPush> {
+    /// Descriptions are sent only with `publish.sync_descriptions`. Without
+    /// `confirm`, returns what would change and sends nothing.
+    pub async fn push_rubric(&self, key: AssignmentKey, confirm: bool) -> Result<RubricPush> {
         let assignment = self.assignment(key)?;
         let link: tata_canvas::rubric::RubricLink =
             read_json(&link_path(&assignment)).ok_or_else(|| {
@@ -1581,21 +1613,29 @@ impl Service {
                 )
             })?;
         let client = self.canvas()?;
-        let attached = self
-            .attached_on_canvas(&assignment)
-            .await?
-            .0
-            .ok_or_else(|| {
-                ServiceError::NotFound("this assignment has no rubric on Canvas".into())
-            })?;
-        let current = client.rubric(key.course_id, attached.id).await?;
-        let (desired, share) = self.desired_on_canvas(&assignment, &link, &current)?;
-        let changes: Vec<RubricChange> =
+        let (current, gone) = self.current_or_last(key, &assignment, &link).await?;
+        let (desired, share, mut notes) = self.desired_on_canvas(&assignment, &link, &current)?;
+        let mut changes: Vec<RubricChange> =
             tata_canvas::rubric::changes(&current.data, &desired, share)
                 .into_iter()
                 .map(change_view)
                 .collect();
-        let mut notes = Vec::new();
+        if gone {
+            changes.push(RubricChange {
+                criterion: String::new(),
+                what: "the rubric is gone from Canvas; sending mine makes a new one".to_owned(),
+                structural: true,
+            });
+        }
+        let structural = changes.iter().any(|c| c.structural);
+        if !confirm {
+            return Ok(RubricPush {
+                canvas_rubric: current.id,
+                created: structural,
+                changes,
+                notes,
+            });
+        }
         if changes.is_empty() {
             // Nothing to send, but the two agree: that is the new sync point.
             self.relink_after_push(&assignment, &link, &current).await?;
@@ -1606,7 +1646,6 @@ impl Service {
                 notes: vec!["Canvas already has this rubric".to_owned()],
             });
         }
-        let structural = changes.iter().any(|c| c.structural);
         let points_before = client
             .assignment(key.course_id, key.assignment_id)
             .await?
@@ -1619,11 +1658,13 @@ impl Service {
         let used = if structural {
             let form =
                 tata_canvas::publish::rubric_form(&without_ids(&desired), assignment.id, &title);
-            notes.push(
-                "grades already on Canvas stay with the old rubric; publish again to post them on \
-                 this one"
-                    .to_owned(),
-            );
+            if !gone {
+                notes.push(
+                    "grades already on Canvas stay with the old rubric; publish again to post \
+                     them on this one"
+                        .to_owned(),
+                );
+            }
             client.create_rubric(key.course_id, &form).await?
         } else {
             let form = tata_canvas::publish::rubric_form(&desired, assignment.id, &title);
@@ -1654,7 +1695,12 @@ impl Service {
                 current.id
             ));
         }
+        // Record what Canvas holds first: if its normalisation makes the
+        // readback differ, the next sync compares against Canvas and can pull,
+        // instead of failing against the same stale sync point forever.
         self.relink_after_push(&assignment, &link, &used).await?;
+        // Canvas may silently drop or rewrite fields; read back what it saved.
+        verify_push(&client, key.course_id, &used, &desired, share).await?;
         Ok(RubricPush {
             canvas_rubric: used.id,
             created: structural,
@@ -3480,6 +3526,33 @@ fn keep_local_notes(
             }
         }
     }
+}
+
+/// Reads back what Canvas saved and fails if it differs from what was sent.
+async fn verify_push(
+    client: &CanvasClient,
+    course_id: u64,
+    used: &tata_canvas::models::Rubric,
+    desired: &[tata_canvas::models::RubricCriterion],
+    share: bool,
+) -> Result<()> {
+    let saved = client.rubric(course_id, used.id).await?;
+    let mut expected = desired.to_vec();
+    for (want, got) in expected.iter_mut().zip(&saved.data) {
+        want.id.clone_from(&got.id);
+    }
+    let drift = tata_canvas::rubric::changes(&saved.data, &expected, share);
+    if drift.is_empty() {
+        return Ok(());
+    }
+    Err(ServiceError::Invalid(format!(
+        "Canvas did not save the rubric as sent: {}",
+        drift
+            .iter()
+            .map(|c| format!("{}: {}", c.criterion, c.what))
+            .collect::<Vec<_>>()
+            .join("; ")
+    )))
 }
 
 /// The criteria for a new rubric: Canvas gives it new ids.
