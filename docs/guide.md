@@ -75,6 +75,14 @@ The model is told that **cosmetic** differences (variable names, formatting, equ
 statement order) never lower a rating; **functional** differences (wrong operations or arguments)
 and **missing** work do.
 
+A criterion can also have **its own levels** (rating scale *levels*): a label and points per
+level, and optional guidance for the model. When the assignment already has a rubric on Canvas,
+the grading card offers **Grade with it**: TATA imports it exactly (criteria, level names,
+points), and the model writes private notes for criteria Canvas leaves without a description.
+When the rubric on Canvas and yours drift apart, a strip on the Students tab shows what changed
+and offers **Use Canvas's version** or **Send mine to Canvas…**. Your notes stay private unless
+*Show descriptions to students on Canvas* is on. Details: [canvas.md](canvas.md#rubrics-on-canvas-import-link-sync).
+
 **Draft with AI** (next to the rubric picker on an assignment) has the assignment's model write a
 rubric from the instructions. It is saved under a new name and chosen for the assignment; review
 it in the Library before grading. Values the instructions leave open (a dataset, a threshold) are

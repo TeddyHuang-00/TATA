@@ -33,7 +33,8 @@ flowchart LR
     end
     subgraph Writes["Writes to Canvas"]
         W1[Set one student's status<br/>late / missing / extended / excused / none]
-        W2[Publish, confirmed:<br/>create rubric, post grades,<br/>mark non-submitters<br/>past due missing]
+        W2[Publish, confirmed:<br/>create or attach a rubric, post grades,<br/>mark non-submitters<br/>past due missing]
+        W3[Push a rubric:<br/>edit wording in place, or<br/>a new rubric for its structure]
     end
     Reads --> Canvas[(Canvas)]
     Writes --> Canvas
@@ -161,10 +162,96 @@ and read back as above. A failed write stops the rest.
 *content* is what TATA would publish, *final* subtracts Canvas's late deduction. With no network the
 saved rows are shown without scores rather than on the local rubric's scale.
 
+## Rubrics on Canvas: import, link, sync
+
+An assignment's rubric can come from either side:
+
+- **From Canvas** (the instructor built it there): TATA imports it and grades with exactly its
+  criteria, rating labels, and points.
+- **From TATA** (a library rubric): publishing puts it on Canvas.
+
+Either way, TATA keeps a **link** for the assignment (`canvas/rubric-link.json`). It records which
+Canvas criterion each local criterion is, by id. It also keeps a snapshot of the Canvas rubric
+from when the two last agreed, which is how TATA tells which side changed since then.
+
+### What Canvas does (checked on a sandbox course)
+
+| | Behaviour |
+|---|---|
+| F1 | One rubric can be attached to several assignments. |
+| F2 | An assessment stores whatever `rating_id` it is sent, even when its points disagree. Points with no rating id get the rating with exactly those points, or none (nothing highlighted). A criterion left out of an assessment loses its assessment. |
+| F3 | Editing a rubric attached to more than one assignment **copies** it for the assignment named in the request. Criterion and rating ids survive when they are sent. The other assignments keep the original, and so do earlier assessments. |
+| F4 | Editing a rubric attached to one assignment changes it **in place**, even after grading. A points change leaves earlier assessments inconsistent. |
+| F5 | An edit replaces every criterion field: a description not sent again is erased. |
+| F7 | Canvas changed an assignment's points along with a copied rubric, even when told not to. |
+
+So TATA never edits a rubric's structure in place. It always sends every field, and it checks
+the assignment's points after each write.
+
+### Getting a rubric
+
+```mermaid
+flowchart TD
+    A[Assignment imported or fetched] --> B{Rubric attached<br/>on Canvas?}
+    B -- no --> N[Choose or draft a library rubric;<br/>publishing puts it on Canvas]
+    B -- yes --> C{Linked to the<br/>assignment's rubric?}
+    C -- yes --> OK[Nothing to do]
+    C -- no --> D{Assignment's rubric has the<br/>same criteria and points?}
+    D -- yes --> L[Offer: Link them]
+    D -- "no, or none chosen" --> I[Offer: Grade with it]
+    I --> I1[Criteria, labels, points as on Canvas:<br/>each criterion gets its own levels]
+    I1 --> I2{Criterion has a description<br/>or level descriptions?}
+    I2 -- yes --> I3[They become the model's instructions]
+    I2 -- no --> I4[The assignment's model writes notes;<br/>if it fails, the rubric is still imported<br/>and the gaps are listed]
+    I3 & I4 --> I5[Saved to the library, chosen for the<br/>assignment, linked]
+```
+
+- The offer shows in the app's grading card, in `tata status` and `tata setup`, and in
+  `get_grading_setup` (`canvas_rubric.suggestion`). It is known from the moment an assignment is
+  imported; no fetch is needed.
+- Notes the model writes are TATA's private instructions; they never reach Canvas unless you turn
+  on description sharing (below).
+- Importing a rubric that is already linked updates it (a pull) instead of saving a second copy.
+
+### Keeping the two in step
+
+```mermaid
+flowchart TD
+    S[Compare: Canvas now, local now,<br/>Canvas at the last sync] --> Q{Which side changed?}
+    Q -- neither --> IN[In sync]
+    Q -- Canvas --> P[Use Canvas's version]
+    Q -- local --> U[Send mine to Canvas]
+    Q -- both --> B[Choose one side]
+    P --> P1[Criteria, labels, points follow Canvas;<br/>notes written here are kept;<br/>the model writes notes for new criteria;<br/>every assignment using the library rubric follows]
+    U --> U1{Only wording changed?}
+    U1 -- yes --> U2[Edit the Canvas rubric in place,<br/>every field resent with its id;<br/>shared rubric: Canvas copies it for this assignment]
+    U1 -- "no: points, levels, criteria" --> U3[New Canvas rubric for this assignment;<br/>grades already given stay on the old one]
+    U2 & U3 --> U4[Assignment points checked and<br/>set back if Canvas changed them]
+```
+
+| Where | Compare | Canvas's version | Mine |
+|---|---|---|---|
+| App | strip on the Students tab when out of step | **Use Canvas's version** | **Send mine to Canvas…** → **Confirm** |
+| CLI | `tata rubric sync` | `tata rubric pull` | `tata rubric push` |
+| MCP | `rubric_sync_status` | `pull_canvas_rubric` | `push_rubric_to_canvas` |
+
+**Descriptions stay private by default.** What earns credit and each level's guidance often give
+the answer away, so they are not sent unless `publish.sync_descriptions` is on (Settings → *Show
+descriptions to students on Canvas*, or `tata config set publish.sync_descriptions true`). When it
+is off, Canvas keeps its own descriptions untouched, and changes to your notes do not count as
+differences.
+
+### Reuse across assignments
+
+When an assignment has no rubric on Canvas yet, publishing first looks for another assignment in
+the course that grades with the same library rubric and is linked. If that Canvas rubric still
+matches, it is attached (F1) rather than copied. The dry run says *attaches #id, which another
+assignment uses*.
+
 ## How a rubric looks on Canvas
 
-The local rubric is **not** copied verbatim. Publishing converts it so students see only names
-and generic labels, on Canvas's points.
+Publishing converts the local rubric so students see names and level labels on Canvas's points,
+never the notes.
 
 ```mermaid
 flowchart TD
@@ -174,32 +261,38 @@ flowchart TD
     C -- no --> E2[Refused: criteria add up to zero]
     C -- yes --> D[Scale each criterion:<br/>pts × points_possible ÷ local total]
     D --> F[Snap to half points;<br/>the largest criterion absorbs<br/>the rounding so the total stays exact]
-    F --> G[Each level's points by the criterion's<br/>own grading rule, on the new scale]
-    G --> J{publish.labels}
-    J -- coding --> K[Correct / Partial / Incorrect]
-    J -- general --> L[Perfect / Flawed / Invalid]
-    J -- "auto (default)" --> M{Grading prompts<br/>include 'lab'?}
-    M -- yes --> K
-    M -- no --> L
+    F --> G[Each level's points by the criterion's<br/>grading rule, or its own levels scaled<br/>with it, on the new scale]
+    G --> J{Criterion's scale}
+    J -- own levels --> O[Its own labels, as on Canvas]
+    J -- built-in --> K{publish.labels}
+    K -- coding --> K1[Correct / Partial / Incorrect]
+    K -- general --> K2[Perfect / Flawed / Invalid]
+    K -- "auto (default)" --> M{Grading prompts<br/>include 'lab'?}
+    M -- yes --> K1
+    M -- no --> K2
 ```
 
 What is sent and what is not:
 
-| On Canvas | Never sent |
+| On Canvas | Never sent (unless descriptions are shared) |
 |---|---|
-| Rubric title (the Canvas assignment name), criterion **names**, points, rating labels and their points | Criterion descriptions, prompts, model reasoning |
-| Per student: total score, each criterion's points and **feedback** (your edit when there is one; empty feedback clears an old comment) | Model's original feedback when you replaced it |
+| Rubric title, criterion **names**, points, rating labels and their points | Criterion descriptions and level guidance written in TATA; prompts and model reasoning are never sent |
+| Per student: total score, each criterion's points, the matching **rating** (`rating_id`), and **feedback** (your edit when there is one; empty feedback clears an old comment) | Model's original feedback when you replaced it |
 
 Things to know:
 
+- Criteria are matched to Canvas by the linked id first (renames on either side do not break
+  it), then by name. Canvas cuts long names: a Canvas name of 20 or more characters that is a
+  prefix of exactly one local name still matches.
+- The rating id sent is the one whose points equal the points posted, so Canvas highlights the
+  right rating. When none has those points, no rating id is sent (F2).
+- An attached rubric that totals differently from the assignment's points is used at its own total,
+  with a note in the dry run.
 - Every grading rule (standard, strict, round up, half up, custom) is kept, applied to the scaled
   points, so a student's Canvas score is exactly what TATA reports on Canvas's scale.
-- Labels: five-level (Likert) scales get Correct / Mostly correct / Partial / Mostly incorrect /
-  Incorrect, or Perfect / Good / Fair / Poor / Invalid. Choose the set with `publish.labels`
-  (Settings → *Rating labels on Canvas*, `tata config set publish.labels coding`, or MCP
-  `set_setting`) at the workspace, a course, or an assignment.
-- Canvas cuts long criterion names; a Canvas name of 20 or more characters that is a prefix of
-  exactly one local name still matches.
+- Built-in five-level (Likert) scales get Correct / Mostly correct / Partial / Mostly incorrect /
+  Incorrect, or Perfect / Good / Fair / Poor / Invalid. Choose the set with `publish.labels` at
+  the workspace, a course, or an assignment.
 
 ## Publishing grades
 
@@ -386,4 +479,7 @@ are deliberately not offered over MCP.
 | Status change log | Students tab | `log` | `submission_status_log` |
 | Publish (every option above) | Publish tab | `publish` | `publish_grades` |
 | Rating labels and other settings, at any level | Settings forms | `config show/set/reset` | `get_settings`, `set_setting` |
+| The rubric on Canvas, and what to do with it | grading card | `rubric canvas`, `status`, `setup` | `get_canvas_rubric`, `get_grading_setup` |
+| Import it / link it / write missing notes | grading card | `rubric import`, `rubric link`, `rubric fill` | `import_canvas_rubric`, `link_canvas_rubric`, `fill_rubric_notes` |
+| Compare / pull / push | Students tab strip | `rubric sync`, `rubric pull`, `rubric push` | `rubric_sync_status`, `pull_canvas_rubric`, `push_rubric_to_canvas` |
 | Canvas token | Setup / Settings | `secret set canvas` | — (never) |
