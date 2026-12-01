@@ -601,6 +601,13 @@ fn header(
             state.update(cx, |s, cx| s.run(&target, vec![stage], cx));
         }
     };
+    let export = {
+        let state = state.clone();
+        let target = assignment.clone();
+        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+            state.update(cx, |s, cx| s.export(&target, cx));
+        }
+    };
     let again = {
         let state = state.clone();
         let target = assignment.clone();
@@ -611,6 +618,12 @@ fn header(
     };
     if compact {
         let mut row = div().flex().flex_wrap().gap_1();
+        row = row.child(
+            Button::new("export-grades", "Export")
+                .icon(IconName::FileJson)
+                .variant(ButtonVariant::Ghost)
+                .on_click(export),
+        );
         row = row.child(
             Button::new("grade-all-again", "Grade all again")
                 .icon(IconName::RotateCcw)
@@ -632,6 +645,12 @@ fn header(
         }
         page.child(row)
     } else {
+        let page = page.action(
+            IconButton::new("export-grades", IconName::FileJson)
+                .tooltip("Export grades and the class report")
+                .variant(ButtonVariant::Ghost)
+                .on_click(export),
+        );
         let page = page.action(
             IconButton::new("grade-all-again", IconName::RotateCcw)
                 .tooltip("Grade everyone again, even unchanged (edits are kept)")

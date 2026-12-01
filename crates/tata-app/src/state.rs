@@ -882,6 +882,41 @@ impl AppState {
         cx.notify();
     }
 
+    /// Writes every effective grade to `export/` and the class report to
+    /// `logs/`, then opens the export folder.
+    pub fn export(&self, assignment: &Assignment, cx: &mut Context<Self>) {
+        let Some(service) = &self.service else {
+            return;
+        };
+        let key = tata_service::AssignmentKey {
+            course_id: assignment.course_id,
+            assignment_id: assignment.id,
+        };
+        let done = service
+            .export_grades(key)
+            .and_then(|manifest| service.write_analysis(key).map(|_| manifest));
+        match done {
+            Ok(manifest) => {
+                let skipped = if manifest.skipped > 0 {
+                    format!(" {} not current, left out.", manifest.skipped)
+                } else {
+                    String::new()
+                };
+                self.toast(
+                    Toast::new(format!("Exported {} grade(s)", manifest.students))
+                        .body(format!(
+                            "One JSON file per student in export/, and the class report in \
+                             logs/meta_analysis.md.{skipped}"
+                        ))
+                        .severity(Severity::Success),
+                    cx,
+                );
+                cx.open_with_system(&assignment.dir.join("export"));
+            }
+            Err(e) => self.fail(&e.to_string(), cx),
+        }
+    }
+
     /// Leaves the review for the Publish tab, narrowed to one student.
     pub fn publish_one(&mut self, student_id: u64, cx: &mut Context<Self>) {
         let Some((_, assignment)) = self.selected else {

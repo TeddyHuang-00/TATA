@@ -259,6 +259,15 @@ struct LibraryItem {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct AnalyzeParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// Also write `logs/meta_analysis.json` and `.md` (as `tata analyze` does).
+    #[serde(default)]
+    write: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct PresetSearch {
     /// Only presets whose name or id contains this.
     #[serde(default)]
@@ -586,8 +595,19 @@ impl TataMcp {
         description = "Class statistics for an assignment (mean, median, spread, grade bands) and, per criterion, average credit, full/zero-credit rates, and how often each rating was given. TA edits included.",
         annotations(read_only_hint = true)
     )]
-    async fn analyze_assignment(&self, Parameters(t): Parameters<Target>) -> ToolResult<Analysis> {
-        ok(self.service.analysis(t.key()))
+    async fn analyze_assignment(
+        &self,
+        Parameters(p): Parameters<AnalyzeParams>,
+    ) -> ToolResult<Analysis> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        if p.write {
+            ok(self.service.write_analysis(key))
+        } else {
+            ok(self.service.analysis(key))
+        }
     }
 
     #[tool(
