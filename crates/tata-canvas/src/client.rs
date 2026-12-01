@@ -285,12 +285,7 @@ impl CanvasClient {
             .request(Write::PostForm(form), url.as_str(), &[])
             .await?;
         let value: serde_json::Value = decode(&path, response).await?;
-        // Canvas wraps it as {"rubric": …, "rubric_association": …}.
-        let rubric = value.get("rubric").cloned().unwrap_or(value);
-        serde_json::from_value(rubric).map_err(|e| CanvasError::Decode {
-            path,
-            message: e.to_string(),
-        })
+        rubric_from(&path, value)
     }
 
     pub async fn rubric(&self, course_id: u64, rubric_id: u64) -> Result<Rubric, CanvasError> {
@@ -298,11 +293,7 @@ impl CanvasClient {
         let url = self.endpoint(&path)?;
         let response = self.send(url.as_str(), &[]).await?;
         let value: serde_json::Value = decode(&path, response).await?;
-        let rubric = value.get("rubric").cloned().unwrap_or(value);
-        serde_json::from_value(rubric).map_err(|e| CanvasError::Decode {
-            path,
-            message: e.to_string(),
-        })
+        rubric_from(&path, value)
     }
 
     /// Submissions with their current rubric assessments (for verification).
@@ -333,11 +324,22 @@ impl CanvasClient {
             .request(Write::PutForm(form), url.as_str(), &[])
             .await?;
         let value: serde_json::Value = decode(&path, response).await?;
-        let rubric = value.get("rubric").cloned().unwrap_or(value);
-        serde_json::from_value(rubric).map_err(|e| CanvasError::Decode {
-            path,
-            message: e.to_string(),
-        })
+        rubric_from(&path, value)
+    }
+
+    /// Sets an assignment's points possible (to undo a change Canvas made on
+    /// its own).
+    pub async fn set_points_possible(
+        &self,
+        course_id: u64,
+        assignment_id: u64,
+        points: f64,
+    ) -> Result<(), CanvasError> {
+        let url = self.endpoint(&format!("courses/{course_id}/assignments/{assignment_id}"))?;
+        let body = serde_json::json!({"assignment": {"points_possible": points}});
+        self.request(Write::PutJson(&body), url.as_str(), &[])
+            .await?;
+        Ok(())
     }
 
     /// Attaches an existing rubric to another assignment, for grading. Never
@@ -403,6 +405,22 @@ impl CanvasClient {
         self.update_submission_json(course_id, assignment_id, user_id, &params.body())
             .await
     }
+}
+
+/// A rubric from a create or update reply. Canvas wraps it as
+/// `{"rubric": …, "rubric_association": …}`, and an update's rubric carries
+/// its criteria twice (`data` and `criteria`); `data` is the one read.
+fn rubric_from(path: &str, value: serde_json::Value) -> Result<Rubric, CanvasError> {
+    let mut rubric = value.get("rubric").cloned().unwrap_or(value);
+    if let Some(fields) = rubric.as_object_mut()
+        && fields.contains_key("data")
+    {
+        fields.remove("criteria");
+    }
+    serde_json::from_value(rubric).map_err(|e| CanvasError::Decode {
+        path: path.to_owned(),
+        message: e.to_string(),
+    })
 }
 
 /// The body of a request.

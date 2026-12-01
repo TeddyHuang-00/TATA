@@ -1252,17 +1252,15 @@ impl Service {
         let share = settings.publish.sync_descriptions;
         let coding = settings.publish.labels.coding(&settings.grading.prompts);
         let rubric = self.workspace().rubric(&link.library_rubric)?;
-        let total = link.synced.total();
-        let public = tata_canvas::publish::build_criteria(
-            &rubric,
-            if total > 0.0 {
-                total
-            } else {
-                rubric.max_points()
-            },
-            coding,
-        )
-        .map_err(publish_error)?;
+        // An imported rubric's points are Canvas's points; one TATA made was
+        // published at the scale it was synced at (the assignment's points).
+        let synced_total = link.synced.total();
+        let total = match link.owner {
+            tata_canvas::rubric::Owner::Tata if synced_total > 0.0 => synced_total,
+            _ => rubric.max_points(),
+        };
+        let public =
+            tata_canvas::publish::build_criteria(&rubric, total, coding).map_err(publish_error)?;
         Ok((
             tata_canvas::publish::canvas_criteria(&public, Some(current), Some(link), share),
             share,
@@ -1437,6 +1435,39 @@ impl Service {
         })
     }
 
+    /// Records the rubric a push left attached, as the new sync point.
+    async fn relink_after_push(
+        &self,
+        assignment: &Assignment,
+        link: &tata_canvas::rubric::RubricLink,
+        used: &tata_canvas::models::Rubric,
+    ) -> Result<()> {
+        let criteria = used
+            .data
+            .iter()
+            .zip(&link_slugs(&self.workspace().rubric(&link.library_rubric)?))
+            .map(|(canvas, slug)| tata_canvas::rubric::LinkedCriterion {
+                slug: slug.clone(),
+                canvas_id: canvas.id.clone(),
+            })
+            .collect();
+        let synced = tata_canvas::rubric::CanvasRubric::from_rubric(used);
+        tata_canvas::fetch::save_attached_rubric(&assignment.dir, Some(&synced))
+            .await
+            .map_err(|e| ServiceError::Invalid(e.to_string()))?;
+        write_link(
+            assignment,
+            &tata_canvas::rubric::RubricLink {
+                rubric_id: used.id,
+                library_rubric: link.library_rubric.clone(),
+                owner: link.owner,
+                criteria,
+                synced,
+                synced_at: now_secs(),
+            },
+        )
+    }
+
     /// Has the assignment's model write notes for `gaps`; a model failure is
     /// returned as text, keeping the rubric as it was.
     async fn fill_with_model(
@@ -1502,6 +1533,8 @@ impl Service {
                 .collect();
         let mut notes = Vec::new();
         if changes.is_empty() {
+            // Nothing to send, but the two agree: that is the new sync point.
+            self.relink_after_push(&assignment, &link, &current).await?;
             return Ok(RubricPush {
                 canvas_rubric: current.id,
                 created: false,
@@ -1510,6 +1543,10 @@ impl Service {
             });
         }
         let structural = changes.iter().any(|c| c.structural);
+        let points_before = client
+            .assignment(key.course_id, key.assignment_id)
+            .await?
+            .points_possible;
         let title = if current.title.is_empty() {
             assignment.name.clone()
         } else {
@@ -1530,38 +1567,30 @@ impl Service {
                 .update_rubric(key.course_id, current.id, &form)
                 .await?
         };
+        // Canvas can change the assignment's points along with its rubric,
+        // even when asked not to; the grading scale is not ours to change.
+        let points_after = client
+            .assignment(key.course_id, key.assignment_id)
+            .await?
+            .points_possible;
+        if let Some(before) = points_before
+            && points_after.is_none_or(|after| (after - before).abs() > 1e-9)
+        {
+            client
+                .set_points_possible(key.course_id, key.assignment_id, before)
+                .await?;
+            notes.push(format!(
+                "Canvas changed the assignment's points with the rubric; they were set back to {}",
+                tata_core::rubric::fmt_pts(before)
+            ));
+        }
         if used.id != current.id && !structural {
             notes.push(format!(
                 "other assignments share rubric {}, so Canvas made a copy for this one",
                 current.id
             ));
         }
-        let criteria = desired
-            .iter()
-            .zip(&used.data)
-            .zip(&link_slugs(&self.workspace().rubric(&link.library_rubric)?))
-            .map(|((_, canvas), slug)| tata_canvas::rubric::LinkedCriterion {
-                slug: slug.clone(),
-                canvas_id: canvas.id.clone(),
-            })
-            .collect();
-        write_link(
-            &assignment,
-            &tata_canvas::rubric::RubricLink {
-                rubric_id: used.id,
-                library_rubric: link.library_rubric.clone(),
-                owner: link.owner,
-                criteria,
-                synced: tata_canvas::rubric::CanvasRubric::from_rubric(&used),
-                synced_at: now_secs(),
-            },
-        )?;
-        tata_canvas::fetch::save_attached_rubric(
-            &assignment.dir,
-            Some(&tata_canvas::rubric::CanvasRubric::from_rubric(&used)),
-        )
-        .await
-        .map_err(|e| ServiceError::Invalid(e.to_string()))?;
+        self.relink_after_push(&assignment, &link, &used).await?;
         Ok(RubricPush {
             canvas_rubric: used.id,
             created: structural,
@@ -2336,7 +2365,12 @@ impl Service {
             .extend(self.ungradeable(&assignment, &grades, &stale)?);
         // A scores-only run makes no rubric claim, so the recorded rubric is
         // not compared.
-        let manifest_check = if options.no_rubric {
+        // A rubric TATA itself linked or pushed is a known change.
+        let linked_here = plan
+            .link
+            .as_ref()
+            .is_some_and(|l| Some(l.rubric_id) == plan.existing_rubric);
+        let manifest_check = if options.no_rubric || linked_here {
             Ok(())
         } else {
             check_publish_manifest(&manifest, plan.existing_rubric).map_err(|e| e.to_string())

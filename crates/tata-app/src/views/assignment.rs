@@ -170,6 +170,19 @@ pub struct AssignmentView {
     hidden: BTreeSet<Column>,
     /// Statuses read from a CSV, waiting to be sent (or why they cannot).
     import: Option<StatusImport>,
+    /// How the linked rubric compares with Canvas.
+    sync: RubricSyncPanel,
+}
+
+/// The linked rubric against Canvas, read in the background.
+#[derive(Default)]
+struct RubricSyncPanel {
+    /// (course, assignment, revision) it was read for.
+    loaded_for: Option<(u64, u64, u64)>,
+    status: Option<Result<tata_service::RubricSync, String>>,
+    busy: bool,
+    /// Push was clicked once; the next click sends.
+    armed: bool,
 }
 
 /// A CSV of statuses on its way to Canvas.
@@ -211,6 +224,7 @@ impl AssignmentView {
             analysis: None,
             canvas: Canvas::default(),
             import: None,
+            sync: RubricSyncPanel::default(),
             hidden: Preferences::load()
                 .hidden_student_columns
                 .iter()
@@ -269,6 +283,96 @@ impl AssignmentView {
                     Err(e) => view.canvas.error = Some(e),
                 }
                 cx.notify();
+            },
+        );
+    }
+
+    /// Reads how the linked rubric compares with Canvas, once per assignment
+    /// and revision (only when a link exists: no network otherwise).
+    fn ensure_sync(&mut self, cx: &mut Context<Self>) {
+        let (Some(key), Some(service)) = (self.key(cx), self.state.read(cx).service.clone()) else {
+            return;
+        };
+        let revision = self.state.read(cx).revision;
+        let target = Some((key.course_id, key.assignment_id, revision));
+        if self.sync.loaded_for == target || self.sync.busy {
+            return;
+        }
+        self.sync.loaded_for = target;
+        self.sync.armed = false;
+        if !matches!(service.rubric_link(key), Ok(Some(_))) {
+            self.sync.status = None;
+            return;
+        }
+        self.sync.busy = true;
+        cx.notify();
+        run_io(
+            cx,
+            async move { service.rubric_sync(key).await.map_err(|e| e.to_string()) },
+            |view: &mut Self, status, cx| {
+                view.sync.busy = false;
+                view.sync.status = Some(status);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Pulls (Canvas's version) or pushes (ours) the linked rubric.
+    fn sync_rubric(&mut self, push: bool, cx: &mut Context<Self>) {
+        let (Some(key), Some(service)) = (self.key(cx), self.state.read(cx).service.clone()) else {
+            return;
+        };
+        if push && !self.sync.armed {
+            self.sync.armed = true;
+            cx.notify();
+            return;
+        }
+        self.sync.busy = true;
+        self.sync.armed = false;
+        cx.notify();
+        run_io(
+            cx,
+            async move {
+                if push {
+                    service.push_rubric(key).await.map(|p| {
+                        let mut lines = vec![format!(
+                            "{} Canvas rubric {}.",
+                            if p.created { "Created" } else { "Updated" },
+                            p.canvas_rubric
+                        )];
+                        lines.extend(p.notes);
+                        lines.join(" ")
+                    })
+                } else {
+                    service.pull_canvas_rubric(key, false).await.map(|d| {
+                        let mut lines = vec![format!("“{}” now follows Canvas.", d.saved_as)];
+                        if !d.filled.is_empty() {
+                            lines.push(format!(
+                                "The model wrote notes for {}.",
+                                d.filled.join(", ")
+                            ));
+                        }
+                        lines.extend(d.notes);
+                        lines.join(" ")
+                    })
+                }
+                .map_err(|e| e.to_string())
+            },
+            |view: &mut Self, result, cx| {
+                view.sync.busy = false;
+                view.state.update(cx, |s, cx| {
+                    match result {
+                        Ok(text) => s.toast(
+                            ely_core::feedback::Toast::new("Rubric synced")
+                                .body(text)
+                                .severity(ely_core::primitives::Severity::Success),
+                            cx,
+                        ),
+                        Err(e) => s.fail(&e, cx),
+                    }
+                    s.revision += 1;
+                    cx.notify();
+                });
             },
         );
     }
@@ -556,6 +660,7 @@ impl Render for AssignmentView {
         let students_tab = self.state.read(cx).tab == AssignmentTab::Students;
         if students_tab {
             self.ensure_canvas(cx);
+            self.ensure_sync(cx);
         }
         let state = self.state.read(cx);
         let Some(assignment) = state.selected_assignment().cloned() else {
@@ -639,6 +744,7 @@ impl Render for AssignmentView {
                 AssignmentTab::Students => page
                     .child(tabs(&self.state, tab))
                     .child(grading_setup(&self.state, &assignment, cx))
+                    .children(sync_strip(&self.sync, cx))
                     .child(status)
                     .when_some(self.analysis.as_ref(), |page, a| {
                         page.child(insights(a, cx))
@@ -1511,6 +1617,125 @@ fn canvas_bar(
                     .child(div().flex_1().min_w_0().line_clamp(3).child(e)),
             )
         })
+}
+
+/// The linked rubric against Canvas: nothing when in step, else what changed
+/// on which side and the way to settle it.
+fn sync_strip(sync: &RubricSyncPanel, cx: &Context<AssignmentView>) -> Option<impl IntoElement> {
+    use tata_service::SyncState;
+    let theme = cx.theme();
+    let status = match sync.status.as_ref()? {
+        Ok(status) => status,
+        Err(e) => {
+            return Some(
+                div()
+                    .p_3()
+                    .rounded(theme.radius(Radius::Md))
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .text_color(theme.colors.danger)
+                    .child(format!("Could not compare the rubric with Canvas: {e}")),
+            );
+        }
+    };
+    if matches!(status.state, SyncState::InSync | SyncState::NotLinked) {
+        return None;
+    }
+    let lines = |title: &str, changes: &[tata_service::RubricChange]| {
+        let mut list = div().flex().flex_col().gap_0p5();
+        if !changes.is_empty() {
+            list = list.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title.to_owned()),
+            );
+            for c in changes {
+                list = list.child(format!(
+                    "{}: {}{}",
+                    c.criterion,
+                    c.what,
+                    if c.structural {
+                        " (changes scores)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+        list
+    };
+    let pull = Button::new("rubric-pull", "Use Canvas's version")
+        .icon(IconName::Download)
+        .variant(ButtonVariant::Secondary)
+        .size(ControlSize::Sm)
+        .loading(sync.busy)
+        .disabled(sync.busy)
+        .on_click(cx.listener(|view, _, _, cx| view.sync_rubric(false, cx)));
+    let push = Button::new(
+        "rubric-push",
+        if sync.armed {
+            "Confirm: update Canvas"
+        } else {
+            "Send mine to Canvas…"
+        },
+    )
+    .icon(IconName::Upload)
+    .variant(if sync.armed {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Secondary
+    })
+    .size(ControlSize::Sm)
+    .loading(sync.busy)
+    .disabled(sync.busy)
+    .on_click(cx.listener(|view, _, _, cx| view.sync_rubric(true, cx)));
+    let both = status.state == SyncState::BothChanged;
+    let mut note = Vec::new();
+    if !status.also_used_by.is_empty() {
+        note.push(format!(
+            "Canvas's version also changes the rubric for {}.",
+            status.also_used_by.join(", ")
+        ));
+    }
+    if !status.shares_descriptions {
+        note.push(
+            "Your notes stay private; only names, levels, and points go to Canvas.".to_owned(),
+        );
+    }
+    let note = note.join(" ");
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius(Radius::Md))
+            .bg(if both {
+                theme.colors.warning_subtle
+            } else {
+                theme.colors.info_subtle
+            })
+            .text_size(theme.text_size(TextSize::Sm))
+            .child(label(
+                IconName::ListChecks,
+                if both {
+                    "The rubric changed both here and on Canvas: choose one"
+                } else {
+                    "The rubric is out of step with Canvas"
+                },
+                cx,
+            ))
+            .child(lines("Changed on Canvas", &status.canvas_changes))
+            .child(lines("Changed here", &status.local_changes))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when(!status.canvas_changes.is_empty(), |d| d.child(pull))
+                    .when(!status.local_changes.is_empty(), |d| d.child(push)),
+            )
+            .when(!note.is_empty(), |d| d.child(Caption::new(note))),
+    )
 }
 
 /// A CSV's statuses next to what Canvas has now, with one button to send.

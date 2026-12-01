@@ -157,6 +157,9 @@ fn mcp_server_lists_and_calls_tools() {
         "import_canvas_rubric",
         "link_canvas_rubric",
         "fill_rubric_notes",
+        "rubric_sync_status",
+        "pull_canvas_rubric",
+        "push_rubric_to_canvas",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }

@@ -344,6 +344,18 @@ enum RubricAction {
     },
     /// Link the assignment's rubric to the Canvas one when they already match.
     Link { target: AssignmentKey },
+    /// Compare the linked rubric with Canvas: what changed on each side.
+    Sync { target: AssignmentKey },
+    /// Update the library rubric from Canvas (notes written here are kept).
+    Pull {
+        target: AssignmentKey,
+        /// Leave criteria new on Canvas without notes.
+        #[arg(long)]
+        no_fill: bool,
+    },
+    /// Send the library rubric's changes to Canvas (descriptions only with
+    /// `publish.sync_descriptions`).
+    Push { target: AssignmentKey },
     /// Have the assignment's model write notes for criteria that have none.
     Fill { target: AssignmentKey },
     /// Draft a rubric from an assignment's instructions with its model.
@@ -830,6 +842,47 @@ fn main() -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+fn print_sync(target: AssignmentKey, s: &tata_service::RubricSync) {
+    use tata_service::SyncState;
+    let list = |title: &str, changes: &[tata_service::RubricChange]| {
+        if !changes.is_empty() {
+            println!("{title}:");
+            for c in changes {
+                let kind = if c.structural { "scores" } else { "wording" };
+                println!("  {} — {} ({kind})", c.criterion, c.what);
+            }
+        }
+    };
+    match s.state {
+        SyncState::NotLinked => {
+            println!("Not linked to a Canvas rubric: tata rubric canvas {target}");
+            return;
+        }
+        SyncState::InSync => println!(
+            "'{}' matches Canvas rubric {}.",
+            s.library_rubric.as_deref().unwrap_or_default(),
+            s.canvas_rubric.unwrap_or_default()
+        ),
+        _ => {}
+    }
+    list("Changed on Canvas", &s.canvas_changes);
+    list("Changed here", &s.local_changes);
+    match s.state {
+        SyncState::CanvasChanged => println!("Take Canvas's: tata rubric pull {target}"),
+        SyncState::LocalChanged => println!("Send yours: tata rubric push {target}"),
+        SyncState::BothChanged => println!(
+            "Both changed: tata rubric pull {target} keeps Canvas's, tata rubric push {target} keeps yours"
+        ),
+        _ => {}
+    }
+    if !s.also_used_by.is_empty() {
+        println!("Also graded with it: {}", s.also_used_by.join(", "));
+    }
+    if !s.shares_descriptions {
+        println!("Descriptions stay private (publish.sync_descriptions is off).");
     }
 }
 
@@ -1743,22 +1796,13 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-async fn rubric(root: &std::path::Path, json: bool, action: RubricAction) -> Result<ExitCode> {
+/// The `tata rubric` commands about the rubric on Canvas.
+async fn canvas_rubric(
+    root: &std::path::Path,
+    json: bool,
+    action: RubricAction,
+) -> Result<ExitCode> {
     match action {
-        RubricAction::Draft { target, save_as } => {
-            let draft = open(root, Source::Cli)?
-                .draft_rubric(target, save_as.as_deref())
-                .await?;
-            emit(json, &draft, |d| {
-                for u in &d.unstated {
-                    println!("# left to students: {u}");
-                }
-                print!("{}", d.rubric.toml);
-                if let Some(name) = &d.saved_as {
-                    eprintln!("saved as library rubric '{name}'");
-                }
-            })?;
-        }
         RubricAction::Canvas { target } => {
             let info = open(root, Source::Cli)?
                 .refresh_canvas_rubric(target)
@@ -1803,9 +1847,63 @@ async fn rubric(root: &std::path::Path, json: bool, action: RubricAction) -> Res
                 );
             })?;
         }
+        RubricAction::Sync { target } => {
+            let sync = open(root, Source::Cli)?.rubric_sync(target).await?;
+            emit(json, &sync, |s| print_sync(target, s))?;
+        }
+        RubricAction::Pull { target, no_fill } => {
+            let done = open(root, Source::Cli)?
+                .pull_canvas_rubric(target, no_fill)
+                .await?;
+            emit(json, &done, print_import)?;
+        }
+        RubricAction::Push { target } => {
+            let done = open(root, Source::Cli)?.push_rubric(target).await?;
+            emit(json, &done, |p| {
+                println!(
+                    "{} Canvas rubric {}.",
+                    if p.created { "Created" } else { "Updated" },
+                    p.canvas_rubric
+                );
+                for c in &p.changes {
+                    println!("  {}: {}", c.criterion, c.what);
+                }
+                for note in &p.notes {
+                    println!("note: {note}");
+                }
+            })?;
+        }
         RubricAction::Fill { target } => {
             let done = open(root, Source::Cli)?.fill_rubric_notes(target).await?;
             emit(json, &done, print_import)?;
+        }
+        _ => unreachable!("only Canvas rubric commands come here"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn rubric(root: &std::path::Path, json: bool, action: RubricAction) -> Result<ExitCode> {
+    match action {
+        RubricAction::Canvas { .. }
+        | RubricAction::Import { .. }
+        | RubricAction::Link { .. }
+        | RubricAction::Sync { .. }
+        | RubricAction::Pull { .. }
+        | RubricAction::Push { .. }
+        | RubricAction::Fill { .. } => return canvas_rubric(root, json, action).await,
+        RubricAction::Draft { target, save_as } => {
+            let draft = open(root, Source::Cli)?
+                .draft_rubric(target, save_as.as_deref())
+                .await?;
+            emit(json, &draft, |d| {
+                for u in &d.unstated {
+                    println!("# left to students: {u}");
+                }
+                print!("{}", d.rubric.toml);
+                if let Some(name) = &d.saved_as {
+                    eprintln!("saved as library rubric '{name}'");
+                }
+            })?;
         }
         RubricAction::Show { name } => {
             let view = open(root, Source::Cli)?.rubric(&name)?;

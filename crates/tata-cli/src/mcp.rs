@@ -20,9 +20,10 @@ use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
     CanvasRubricInfo, CourseSimilarity, ExportManifest, GradeView, GradingSetup,
     ImportRubricOptions, JobStatus, ModelView, NewModel, OverrideRequest, PairComparison,
-    PromptView, PublishOptions, PublishReport, RubricDraft, RubricImport, RubricView, RunOptions,
-    Service, SettingsLevel, SettingsPatch, SettingsView, SimilarityReport, StageName, StatusBatch,
-    StatusRequest, SubmissionChangeLine, SubmissionRow, SubmissionView, WorkspaceStatus,
+    PromptView, PublishOptions, PublishReport, RubricDraft, RubricImport, RubricPush, RubricSync,
+    RubricView, RunOptions, Service, SettingsLevel, SettingsPatch, SettingsView, SimilarityReport,
+    StageName, StatusBatch, StatusRequest, SubmissionChangeLine, SubmissionRow, SubmissionView,
+    WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
@@ -271,6 +272,15 @@ struct ImportRubricParams {
 struct CanvasRubricAnswer {
     /// Absent when the assignment has no rubric on Canvas.
     rubric: Option<CanvasRubricInfo>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PullParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// Leave criteria new on Canvas without notes.
+    #[serde(default)]
+    no_fill: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -760,6 +770,51 @@ impl TataMcp {
         Parameters(t): Parameters<Target>,
     ) -> ToolResult<CanvasRubricInfo> {
         ok(self.service.link_canvas_rubric(t.key()).await)
+    }
+
+    #[tool(
+        description = "Compare the assignment's linked rubric with Canvas (read now) and with the last sync: state (in_sync, canvas_changed, local_changed, both_changed, not_linked), the changes on each side (structural ones change scores), and other assignments using the same library rubric.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn rubric_sync_status(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<RubricSync> {
+        ok(self.service.rubric_sync(t.key()).await)
+    }
+
+    #[tool(
+        description = "Update the linked library rubric from Canvas: criteria, labels, and points follow Canvas; notes written in TATA are kept; the model writes notes for criteria new on Canvas unless no_fill. Changes the rubric for every assignment using it, and grades are redone on the next run.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn pull_canvas_rubric(
+        &self,
+        Parameters(p): Parameters<PullParams>,
+    ) -> ToolResult<RubricImport> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.pull_canvas_rubric(key, p.no_fill).await)
+    }
+
+    #[tool(
+        description = "Send the library rubric's changes to its linked Canvas rubric. Wording is changed in place; changes to points, levels, or criteria create a new Canvas rubric for this assignment (grades already on Canvas stay with the old one; publish again). Criterion descriptions and level guidance are sent only when the publish.sync_descriptions setting is on. Check rubric_sync_status first.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn push_rubric_to_canvas(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<RubricPush> {
+        ok(self.service.push_rubric(t.key()).await)
     }
 
     #[tool(

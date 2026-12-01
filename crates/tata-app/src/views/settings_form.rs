@@ -474,6 +474,36 @@ impl Render for SettingsForm {
                 }),
                 cx,
             ));
+            let share = Switch::new("set-share-descriptions", e.publish.sync_descriptions)
+                .label("Show descriptions to students on Canvas")
+                .on_change(by_value(
+                    cx,
+                    move |form: &mut Self, on: bool, cx: &mut Context<Self>| {
+                        form.write("publish", "sync_descriptions", Some(on.into()), cx);
+                    },
+                ));
+            column = column.child(row(
+                "Descriptions on Canvas",
+                "Off: what earns credit and each level's guidance stay in TATA, because they often \
+                 give the answer away. On: they are sent with the rubric, where every student can \
+                 read them.",
+                share.into_any_element(),
+                here("publish", "sync_descriptions").then(|| {
+                    let shown = if p.publish.sync_descriptions {
+                        "on"
+                    } else {
+                        "off"
+                    };
+                    reset(
+                        "reset-share-descriptions",
+                        "publish",
+                        "sync_descriptions",
+                        shown.to_owned(),
+                        cx,
+                    )
+                }),
+                cx,
+            ));
             let style = Select::new(
                 "set-style",
                 [
