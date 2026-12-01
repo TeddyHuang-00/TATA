@@ -14,7 +14,7 @@ anyhow = "1.0.105"
 anytomd = "1.3.2"
 axoupdater = { version = "0.10.3", default-features = false, features = ["github_releases"] }
 base64 = "0.23.1"
-blake3 = { version = "1.8.8", features = ["mmap"] }
+blake3 = { version = "1.8.9", features = ["mmap"] }
 clap = "4.6.10"
 directories = "6"
 dotenvy = "0.15.7"
@@ -26,7 +26,7 @@ ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev
 ely-documents = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "b1c64203be48be77df70c26ee89efeb66fbca043" }
 flate2 = "1.1.11"
 futures = "0.3.34"
-gpui-kit = "0.11"
+gpui-kit = "0.12.0"
 htmd = "0.7.0"
 indicatif = "0.18.6"
 jiff = { version = "1.0.3", default-features = false }
