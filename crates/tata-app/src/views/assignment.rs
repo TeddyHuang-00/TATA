@@ -337,11 +337,10 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
 
     let mut rows: Vec<StudentRow> = roster
         .iter()
-        .filter_map(|student| {
-            let sub = submission_meta
-                .iter()
-                .find(|s| s.student_id == student.id)?;
-            let submitted = sub.submitted_at.is_some();
+        .map(|student| {
+            let sub = submission_meta.iter().find(|s| s.student_id == student.id);
+            // A student with no Canvas row yet still gets a table row.
+            let submitted = sub.is_some_and(|s| s.submitted_at.is_some());
             let converted = match convert_results.iter().find(|r| r.student_id == student.id) {
                 Some(r) => match &r.outcome {
                     Ok(v) => {
@@ -377,7 +376,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                 },
                 None => Cell::Empty,
             };
-            Some(StudentRow {
+            StudentRow {
                 id: student.id,
                 name: student.display_name().to_owned(),
                 submitted,
@@ -385,7 +384,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                 graded,
                 score: content,
                 share,
-            })
+            }
         })
         .collect();
 
@@ -1085,12 +1084,10 @@ fn table(
                 .id(SharedString::from(format!("student-{student_id}")))
                 .flex()
                 .flex_col()
-                .when(row.submitted, |r| {
-                    r.cursor_pointer()
-                        .hover(|style| style.bg(theme.colors.hover))
-                        .on_click(move |_, _, cx| {
-                            open.update(cx, |s, cx| s.review(Some(student_id), cx));
-                        })
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.colors.hover))
+                .on_click(move |_, _, cx| {
+                    open.update(cx, |s, cx| s.review(Some(student_id), cx));
                 })
                 .border_t_1()
                 .border_color(theme.colors.border)

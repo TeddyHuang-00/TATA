@@ -48,6 +48,8 @@ const STATUSES: [(&str, &str); 5] = [
 struct Loaded {
     key: (u64, u64, u64),
     name: String,
+    /// Whether Canvas records a submission from this student.
+    submitted: bool,
     /// The converted submission, cut at its figures.
     pieces: Vec<Piece>,
     /// Pages rendered for visual grading (PDFs and the like).
@@ -342,27 +344,26 @@ fn load(
     let pipeline = state.pipeline.as_ref()?;
     let store = &pipeline.store;
     let roster = store.students(assignment.course_id).ok()?;
-    let submitted: Vec<u64> = store
+    let submitted = store
         .submissions(assignment.id)
         .ok()?
         .into_iter()
-        .filter(|s| s.submitted_at.is_some())
-        .map(|s| s.student_id)
-        .collect();
-    let mut order: Vec<_> = roster
-        .iter()
-        .filter(|s| submitted.contains(&s.id))
-        .collect();
+        .any(|s| s.student_id == student_id && s.submitted_at.is_some());
+    // Every student is walkable, so a non-submitting one sits in the order too.
+    let mut order: Vec<_> = roster.iter().collect();
     order.sort_by(|a, b| a.display_name().cmp(b.display_name()));
     let name = roster
         .iter()
         .find(|s| s.id == student_id)
         .map_or_else(|| student_id.to_string(), |s| s.display_name().to_owned());
-    let markdown =
+    let markdown = if submitted {
         std::fs::read_to_string(assignment.processed_dir().join(format!("{student_id}.md")))
             .unwrap_or_else(|_| {
                 "*This submission has not been converted yet. Run Convert first.*".to_owned()
-            });
+            })
+    } else {
+        String::new()
+    };
     let images_dir = assignment.screenshots_dir().join(student_id.to_string());
     let figures = tata_convert::figure_files(
         &assignment.raw_dir().join(student_id.to_string()),
@@ -414,6 +415,7 @@ fn load(
     Some(Loaded {
         key,
         name,
+        submitted,
         pieces,
         pages,
         visual,
@@ -647,6 +649,17 @@ impl Render for ReviewView {
 
 /// The submission's text with its figures in place, then any page renders.
 fn submission_pieces(loaded: &Loaded, cx: &App) -> Vec<gpui_kit::AnyElement> {
+    if !loaded.submitted {
+        return vec![
+            EmptyState::new(
+                "not-submitted",
+                IconName::Inbox,
+                "This student has not submitted on Canvas",
+            )
+            .body("There is no work to review. Their Canvas status can still be set.")
+            .into_any_element(),
+        ];
+    }
     let theme = cx.theme();
     let seen = if loaded.visual {
         (IconName::Eye, "sent to the model")
@@ -804,8 +817,13 @@ fn criteria_panel(
             .gap_3()
             .child(status)
             .child(
-                EmptyState::new("not-graded", IconName::Hourglass, "Not graded yet")
-                    .body("Run Grade for this assignment, then come back to review."),
+                EmptyState::new("not-graded", IconName::Hourglass, "Not graded yet").body(
+                    if loaded.submitted {
+                        "Run Grade for this assignment, then come back to review."
+                    } else {
+                        "Grading runs on submitted work, so there is nothing to grade here yet."
+                    },
+                ),
             )
             .into_any_element();
     };
