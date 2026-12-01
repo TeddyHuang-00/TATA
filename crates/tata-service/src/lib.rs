@@ -2137,10 +2137,36 @@ impl Service {
     }
 
     /// Removes a model from the library.
+    /// Deletes a model, like any library item: refused while an assignment
+    /// still grades with it.
     pub fn delete_provider(&self, name: &str) -> Result<()> {
-        let path = self.workspace().library_path(LibraryKind::Provider, name);
-        std::fs::remove_file(&path)
-            .map_err(|_| ServiceError::NotFound(format!("no model named '{name}'")))
+        self.delete_library_item(LibraryKind::Provider, name)
+    }
+
+    /// A library prompt's text.
+    pub fn prompt(&self, name: &str) -> Result<PromptView> {
+        let text = self.workspace().prompt(name).map_err(|_| {
+            ServiceError::NotFound(format!("no prompt named '{name}' in the library"))
+        })?;
+        Ok(PromptView {
+            name: name.to_owned(),
+            text,
+        })
+    }
+
+    /// Saves a library prompt (new or replacing one of that name). Grading
+    /// redoes the students whose prompt changed on the next run.
+    pub fn save_prompt(&self, name: &str, text: &str) -> Result<PromptView> {
+        check_library_name(name)?;
+        if text.trim().is_empty() {
+            return Err(ServiceError::Invalid("a prompt cannot be empty".into()));
+        }
+        let path = self.workspace().library_path(LibraryKind::Prompt, name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&path, text)?;
+        self.prompt(name)
     }
 
     // ----- running stages -----

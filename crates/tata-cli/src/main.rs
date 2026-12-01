@@ -25,7 +25,11 @@ use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use serde::Serialize;
-use tata_core::{edit::TomlFile, store::Source, workspace::Workspace};
+use tata_core::{
+    edit::TomlFile,
+    store::Source,
+    workspace::{LibraryKind, Workspace},
+};
 use tata_pipeline::{Event, ItemStatus, Sink};
 use tata_service::{
     AssignmentKey, OverrideRequest, PublishOptions, RunOptions, Service, SettingsLevel,
@@ -117,6 +121,16 @@ enum Command {
         max_parallel: Option<u32>,
         #[arg(long)]
         visual: Option<bool>,
+    },
+    /// Library prompts: show or save.
+    Prompt {
+        #[command(subcommand)]
+        action: PromptAction,
+    },
+    /// Rename or delete a library rubric, prompt, or model.
+    Library {
+        #[command(subcommand)]
+        action: LibraryAction,
     },
     /// Show or change settings for the workspace, a course, or an assignment.
     Config {
@@ -307,6 +321,46 @@ enum StageArg {
     Convert,
     Grade,
     Score,
+}
+
+#[derive(Subcommand)]
+enum PromptAction {
+    /// Print a prompt.
+    Show { name: String },
+    /// Save a Markdown file to the library under NAME (replacing it if it
+    /// exists).
+    Save { name: String, file: PathBuf },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum KindArg {
+    Rubric,
+    Prompt,
+    Model,
+}
+
+impl KindArg {
+    const fn kind(self) -> LibraryKind {
+        match self {
+            Self::Rubric => LibraryKind::Rubric,
+            Self::Prompt => LibraryKind::Prompt,
+            Self::Model => LibraryKind::Provider,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum LibraryAction {
+    /// List the library.
+    List,
+    /// Rename an item; every setting that uses it follows.
+    Rename {
+        kind: KindArg,
+        from: String,
+        to: String,
+    },
+    /// Delete an item (refused while an assignment uses it).
+    Delete { kind: KindArg, name: String },
 }
 
 /// Which settings file: the workspace's unless a course or assignment is
@@ -1156,6 +1210,36 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 })?;
             }
         },
+        Command::Prompt { action } => {
+            let service = open(&root, Source::Cli)?;
+            let prompt = match action {
+                PromptAction::Show { name } => service.prompt(&name)?,
+                PromptAction::Save { name, file } => {
+                    let text = std::fs::read_to_string(&file)
+                        .with_context(|| format!("cannot read {}", file.display()))?;
+                    service.save_prompt(&name, &text)?
+                }
+            };
+            emit(json, &prompt, |p| print!("{}", p.text))?;
+        }
+        Command::Library { action } => {
+            let service = open(&root, Source::Cli)?;
+            match action {
+                LibraryAction::List => {}
+                LibraryAction::Rename { kind, from, to } => {
+                    service.rename_library_item(kind.kind(), &from, &to)?;
+                }
+                LibraryAction::Delete { kind, name } => {
+                    service.delete_library_item(kind.kind(), &name)?;
+                }
+            }
+            let status = service.workspace_status()?;
+            emit(json, &status, |s| {
+                println!("rubrics: {}", s.rubrics.join(", "));
+                println!("prompts: {}", s.prompts.join(", "));
+                println!("models:  {}", s.providers.join(", "));
+            })?;
+        }
         Command::Config { action } => {
             let service = open(&root, Source::Cli)?;
             let view = match action {

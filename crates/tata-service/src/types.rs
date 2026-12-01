@@ -99,6 +99,14 @@ pub struct GradingSetup {
     pub missing: Vec<String>,
 }
 
+/// A library prompt.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct PromptView {
+    pub name: String,
+    /// Markdown sent to the model before every submission.
+    pub text: String,
+}
+
 /// Which settings file to read or change.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "level", rename_all = "snake_case")]

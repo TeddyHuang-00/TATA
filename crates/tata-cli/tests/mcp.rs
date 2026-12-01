@@ -67,15 +67,53 @@ impl Drop for Client {
     }
 }
 
-#[test]
-fn mcp_server_lists_and_calls_tools() {
+/// A fresh workspace with the server started on it.
+fn workspace() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_tata"))
         .args(["--workspace", dir.path().to_str().unwrap(), "init"])
         .status()
         .unwrap();
     assert!(status.success());
+    dir
+}
 
+#[test]
+fn mcp_changes_settings_and_the_library() {
+    let dir = workspace();
+    let mut client = Client::start(dir.path());
+    client.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let set = client.tool(
+        "set_setting",
+        json!({"level": {"level": "workspace"}, "field": "publish.labels", "value": "general"}),
+    );
+    assert_eq!(
+        set["structuredContent"]["effective"]["publish"]["labels"],
+        "general"
+    );
+
+    let saved = client.tool("save_prompt", json!({"name": "tone", "text": "Be kind."}));
+    assert_eq!(saved["structuredContent"]["text"], "Be kind.");
+    let renamed = client.tool(
+        "rename_library_item",
+        json!({"kind": "prompt", "from": "tone", "to": "kind-tone"}),
+    );
+    assert!(
+        renamed["structuredContent"]["prompts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("kind-tone"))
+    );
+}
+
+#[test]
+fn mcp_server_lists_and_calls_tools() {
+    let dir = workspace();
     let mut client = Client::start(dir.path());
     let init = client.request(
         "initialize",
@@ -106,6 +144,10 @@ fn mcp_server_lists_and_calls_tools() {
         "submission_status_log",
         "get_settings",
         "set_setting",
+        "get_prompt",
+        "save_prompt",
+        "rename_library_item",
+        "delete_library_item",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }
@@ -135,15 +177,6 @@ fn mcp_server_lists_and_calls_tools() {
 
     let status = client.tool("workspace_status", json!({}));
     assert_eq!(status["structuredContent"]["rubrics"], json!(["example"]));
-
-    let set = client.tool(
-        "set_setting",
-        json!({"level": {"level": "workspace"}, "field": "publish.labels", "value": "general"}),
-    );
-    assert_eq!(
-        set["structuredContent"]["effective"]["publish"]["labels"],
-        "general"
-    );
 
     let check = client.tool(
         "validate_rubric",

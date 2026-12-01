@@ -15,11 +15,12 @@ use rmcp::{
     transport::stdio,
 };
 use serde::{Deserialize, Serialize};
+use tata_core::workspace::LibraryKind;
 use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
     CourseSimilarity, ExportManifest, GradeView, GradingSetup, JobStatus, OverrideRequest,
-    PairComparison, PublishOptions, PublishReport, RubricDraft, RubricView, RunOptions, Service,
-    SettingsLevel, SettingsPatch, SettingsView, SimilarityReport, StageName, StatusBatch,
+    PairComparison, PromptView, PublishOptions, PublishReport, RubricDraft, RubricView, RunOptions,
+    Service, SettingsLevel, SettingsPatch, SettingsView, SimilarityReport, StageName, StatusBatch,
     StatusRequest, SubmissionChangeLine, SubmissionRow, SubmissionView, WorkspaceStatus,
 };
 
@@ -221,6 +222,51 @@ struct PairParams {
     assignment_id: u64,
     student_a: u64,
     student_b: u64,
+}
+
+/// A kind of library item.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Rubric,
+    Prompt,
+    /// A model connection (a provider file).
+    Model,
+}
+
+impl Kind {
+    const fn library(self) -> LibraryKind {
+        match self {
+            Self::Rubric => LibraryKind::Rubric,
+            Self::Prompt => LibraryKind::Prompt,
+            Self::Model => LibraryKind::Provider,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct LibraryRename {
+    kind: Kind,
+    from: String,
+    to: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct LibraryItem {
+    kind: Kind,
+    name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PromptName {
+    name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PromptSave {
+    name: String,
+    /// Markdown sent to the model before every submission.
+    text: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -516,6 +562,50 @@ impl TataMcp {
     )]
     async fn export_grades(&self, Parameters(t): Parameters<Target>) -> ToolResult<ExportManifest> {
         ok(self.service.export_grades(t.key()))
+    }
+
+    #[tool(
+        description = "A library prompt's Markdown text.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_prompt(&self, Parameters(p): Parameters<PromptName>) -> ToolResult<PromptView> {
+        ok(self.service.prompt(&p.name))
+    }
+
+    #[tool(
+        description = "Save a library prompt (new, or replacing one of that name). Assignments using it regrade the affected students on their next run.",
+        annotations(destructive_hint = true, idempotent_hint = true)
+    )]
+    async fn save_prompt(&self, Parameters(p): Parameters<PromptSave>) -> ToolResult<PromptView> {
+        ok(self.service.save_prompt(&p.name, &p.text))
+    }
+
+    #[tool(
+        description = "Rename a library rubric, prompt, or model; every setting that uses it follows. Returns the workspace overview.",
+        annotations(destructive_hint = false, idempotent_hint = false)
+    )]
+    async fn rename_library_item(
+        &self,
+        Parameters(p): Parameters<LibraryRename>,
+    ) -> ToolResult<WorkspaceStatus> {
+        ok(self
+            .service
+            .rename_library_item(p.kind.library(), &p.from, &p.to)
+            .and_then(|()| self.service.workspace_status()))
+    }
+
+    #[tool(
+        description = "Delete a library rubric, prompt, or model; refused while an assignment still uses it. Returns the workspace overview.",
+        annotations(destructive_hint = true, idempotent_hint = false)
+    )]
+    async fn delete_library_item(
+        &self,
+        Parameters(p): Parameters<LibraryItem>,
+    ) -> ToolResult<WorkspaceStatus> {
+        ok(self
+            .service
+            .delete_library_item(p.kind.library(), &p.name)
+            .and_then(|()| self.service.workspace_status()))
     }
 
     #[tool(

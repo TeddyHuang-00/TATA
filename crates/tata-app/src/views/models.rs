@@ -301,6 +301,13 @@ impl ModelsView {
         };
         let original = self.editor.as_ref().and_then(|e| e.original.clone());
         let result = (|| -> Result<(), String> {
+            // A rename moves the file first so every assignment using the
+            // model follows it; then the new contents are written.
+            if let Some(old) = original.as_ref().filter(|o| **o != provider.name) {
+                service
+                    .rename_library_item(LibraryKind::Provider, old, &provider.name)
+                    .map_err(|e| e.to_string())?;
+            }
             service
                 .save_provider(&provider)
                 .map_err(|e| e.to_string())?;
@@ -320,7 +327,13 @@ impl ModelsView {
                 KeyringSecrets::set_provider_key(&provider, &key).map_err(|e| e.to_string())?;
             }
             if let Some(old) = original.filter(|o| *o != provider.name) {
-                service.delete_provider(&old).map_err(|e| e.to_string())?;
+                let _ = KeyringSecrets::set_provider_key(
+                    &Provider {
+                        name: old,
+                        ..provider.clone()
+                    },
+                    "",
+                );
             }
             Ok(())
         })();
@@ -340,9 +353,15 @@ impl ModelsView {
 
     fn delete(&self, name: &str, cx: &mut Context<Self>) {
         if let Some(service) = self.service(cx) {
-            let _ = service.delete_provider(name);
-            if let Ok(p) = service.pipeline().workspace.provider(name) {
-                let _ = KeyringSecrets::set_provider_key(&p, "");
+            // Read it first: its key is found by its settings.
+            let saved = service.pipeline().workspace.provider(name).ok();
+            match service.delete_provider(name) {
+                Ok(()) => {
+                    if let Some(p) = saved {
+                        let _ = KeyringSecrets::set_provider_key(&p, "");
+                    }
+                }
+                Err(e) => self.state.update(cx, |s, cx| s.fail(&e.to_string(), cx)),
             }
         }
         self.state.update(cx, |s, cx| {
