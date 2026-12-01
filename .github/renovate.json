@@ -12,13 +12,13 @@
   "ignorePaths": [".github/workflows/release.yml"],
   "packageRules": [
     {
-      "description": "One PR for compatible Rust updates",
+      "description": "One PR for Rust patch updates",
       "matchManagers": ["cargo"],
-      "matchUpdateTypes": ["minor", "patch"],
-      "groupName": "Rust dependencies"
+      "matchUpdateTypes": ["patch"],
+      "groupName": "Rust patches"
     },
     {
-      "description": "Bump the manifest range; automerge still waits for CI",
+      "description": "Bump the manifest range in Cargo.toml",
       "matchManagers": ["cargo"],
       "rangeStrategy": "bump"
     },
