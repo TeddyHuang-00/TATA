@@ -207,6 +207,9 @@ enum Command {
         /// Do not mark students who never submitted as missing.
         #[arg(long)]
         no_mark_missing: bool,
+        /// Attach this rubric in place of a mismatched one on Canvas.
+        #[arg(long, conflicts_with = "no_rubric")]
+        replace_rubric: bool,
     },
     /// Pairs of students whose submissions overlap (--check to recompute).
     Similarity {
@@ -1285,6 +1288,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             no_rubric,
             overwrite,
             no_mark_missing,
+            replace_rubric,
         } => {
             let service = open(&root, Source::Cli)?;
             for issue in service.settings_issues(target)? {
@@ -1313,6 +1317,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         no_rubric,
                         overwrite,
                         no_mark_missing,
+                        replace_rubric,
                         plan_id,
                     },
                 )
@@ -1335,9 +1340,16 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 if r.no_rubric {
                     println!("rubric: none (scores only)");
                 } else if !nothing_to_post {
-                    match r.existing_rubric {
-                        Some(id) => println!("rubric: reuse Canvas rubric {id}"),
-                        None => println!("rubric: create on Canvas"),
+                    match (r.existing_rubric, r.replaces_rubric) {
+                        (_, Some(old)) => {
+                            println!("rubric: create on Canvas, replacing rubric {old}");
+                        }
+                        (Some(id), None) if r.rubric_mismatch.is_some() => println!(
+                            "rubric: Canvas rubric {id} does not match (--replace-rubric or \
+                             --no-rubric)"
+                        ),
+                        (Some(id), None) => println!("rubric: reuse Canvas rubric {id}"),
+                        (None, None) => println!("rubric: create on Canvas"),
                     }
                 }
                 if !r.no_rubric {

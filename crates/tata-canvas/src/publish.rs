@@ -276,6 +276,11 @@ pub struct Plan {
     pub criteria: Vec<PublicCriterion>,
     /// Rubric already attached on Canvas (reused, after checking it matches).
     pub existing_rubric: Option<u64>,
+    /// Why the attached rubric cannot be used; nothing with rubric
+    /// assessments can be sent while this is set.
+    pub rubric_problem: Option<String>,
+    /// The mismatched rubric a new one replaces on send.
+    pub replaces_rubric: Option<u64>,
     /// Scores only: no Canvas rubric is read, created, or verified.
     pub no_rubric: bool,
     pub grades: Vec<PlannedGrade>,
@@ -307,6 +312,10 @@ pub struct HandGraded {
 }
 
 /// Choices that shape a plan.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent publishing switches, not a state machine"
+)]
 #[derive(Clone, Debug, Default)]
 pub struct PlanOptions {
     /// Scores only: no Canvas rubric is read, created, or verified.
@@ -318,6 +327,8 @@ pub struct PlanOptions {
     pub last_posted: HashMap<u64, f64>,
     /// Leave non-submitters as they are instead of marking them missing.
     pub no_mark_missing: bool,
+    /// Attach a new rubric when the one on Canvas does not match.
+    pub replace_rubric: bool,
 }
 
 /// Where one locally graded student lands in a plan.
@@ -439,14 +450,19 @@ pub async fn plan(
     // Check an attached rubric now (read-only), so a dry run already shows a
     // mismatch instead of the confirmed run failing halfway. Scores-only
     // publishes never read it.
-    let existing_rubric = if no_rubric {
+    let attached = if no_rubric {
         None
     } else {
-        let attached = assignment.rubric_settings.map(|r| r.id);
-        if let Some(id) = attached {
-            criterion_ids(&client.rubric(course_id, id).await?, &criteria)?;
-        }
-        attached
+        assignment.rubric_settings.map(|r| r.id)
+    };
+    let (existing_rubric, rubric_problem, replaces_rubric) = match attached {
+        None => (None, None, None),
+        Some(id) => match criterion_ids(&client.rubric(course_id, id).await?, &criteria) {
+            Ok(_) => (Some(id), None, None),
+            Err(PublishError::Mismatch(_)) if options.replace_rubric => (None, None, Some(id)),
+            Err(PublishError::Mismatch(problem)) => (Some(id), Some(problem), None),
+            Err(e) => return Err(e),
+        },
     };
     let mut late_deductions: Vec<u64> = submissions
         .values()
@@ -461,6 +477,8 @@ pub async fn plan(
         points_possible,
         criteria,
         existing_rubric,
+        rubric_problem,
+        replaces_rubric,
         no_rubric,
         grades: planned,
         skipped,
@@ -545,9 +563,8 @@ fn criterion_ids(
         Ok(ids)
     } else {
         Err(PublishError::Mismatch(format!(
-            "the rubric attached on Canvas (id {}) does not match this assignment's rubric, so \
-             nothing will be posted: {}. Align the rubric on Canvas (or remove it so TATA can \
-             create one), or change the local rubric",
+            "the rubric attached on Canvas (id {}) does not match this assignment's rubric: {}. \
+             Replace it with this rubric, publish scores only, or align the two",
             rubric.id,
             problems.join("; ")
         )))
@@ -1057,6 +1074,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_mismatched_canvas_rubric_is_reported_or_replaced() {
+        let server = canvas(true).await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/rubrics/77"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"id": 77, "data": [
+                    {"id": "_a", "description": "Load data", "points": 4.0}
+                ]})),
+            )
+            .mount(&server)
+            .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let grades = [grade(10, "correct", "correct")];
+        let kept = plan(&client, 1, 2, &rubric(), true, &grades, &posted(10, 9.0))
+            .await
+            .unwrap();
+        assert_eq!(kept.existing_rubric, Some(77));
+        let problem = kept.rubric_problem.unwrap();
+        assert!(
+            problem.contains("4 pts on Canvas") && problem.contains("no criterion named 'Explain'"),
+            "{problem}"
+        );
+        let replace = PlanOptions {
+            replace_rubric: true,
+            ..posted(10, 9.0)
+        };
+        let replaced = plan(&client, 1, 2, &rubric(), true, &grades, &replace)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                replaced.existing_rubric,
+                replaced.replaces_rubric,
+                replaced.rubric_problem
+            ),
+            (None, Some(77), None),
+            "a new rubric is created on send"
+        );
+    }
+
+    #[tokio::test]
     async fn only_unmarked_non_submitters_are_marked_missing() {
         let server = canvas_with(
             false,
@@ -1332,6 +1390,8 @@ mod tests {
             points_possible: 10.0,
             criteria: Vec::new(),
             existing_rubric: Some(77),
+            rubric_problem: None,
+            replaces_rubric: None,
             no_rubric: false,
             grades: vec![PlannedGrade {
                 student_id: 10,

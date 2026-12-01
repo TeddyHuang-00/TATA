@@ -1472,6 +1472,7 @@ impl Service {
             overwrite: options.overwrite,
             last_posted: last_posted(&manifest),
             no_mark_missing: options.no_mark_missing,
+            replace_rubric: options.replace_rubric,
         };
         let mut plan = tata_canvas::publish::plan(
             &client,
@@ -1495,6 +1496,9 @@ impl Service {
         };
         let lock = self.pipeline.store.run_lock(assignment.id)?;
         let mut blockers = Vec::new();
+        if let Some(problem) = &plan.rubric_problem {
+            blockers.push(problem.clone());
+        }
         if let Err(e) = &manifest_check {
             blockers.push(e.clone());
         }
@@ -1551,6 +1555,11 @@ impl Service {
             && let Err(e) = manifest_check
         {
             return Err(ServiceError::Invalid(e.clone()));
+        }
+        if options.confirm
+            && let Some(problem) = &plan.rubric_problem
+        {
+            return Err(ServiceError::Invalid(problem.clone()));
         }
         let id = plan_id(plan, &options);
         let report = |dry_run, outcome| {
@@ -1622,6 +1631,8 @@ impl Service {
             points_possible: plan.points_possible,
             existing_rubric: plan.existing_rubric,
             no_rubric: plan.no_rubric,
+            rubric_mismatch: plan.rubric_problem.clone(),
+            replaces_rubric: plan.replaces_rubric,
             criteria: plan
                 .criteria
                 .iter()
@@ -2319,6 +2330,7 @@ fn plan_id(plan: &tata_canvas::publish::Plan, options: &PublishOptions) -> Strin
             options.no_rubric,
             options.overwrite,
             options.no_mark_missing,
+            options.replace_rubric,
         )
     );
     let mut hash = tata_core::hash::InputHash::new()

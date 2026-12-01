@@ -1094,8 +1094,16 @@ async fn a_mismatched_canvas_rubric_is_still_refused_without_no_rubric() {
         .mount(&canvas)
         .await;
 
-    let err = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli)
-        .unwrap()
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let dry = publisher
+        .publish_grades(KEY, PublishOptions::default())
+        .await
+        .unwrap();
+    assert!(
+        dry.rubric_mismatch.is_some() && dry.blockers.len() == 1,
+        "the dry run shows the mismatch and still lists the grades: {dry:?}"
+    );
+    let err = publisher
         .send_reviewed(
             KEY,
             PublishOptions {

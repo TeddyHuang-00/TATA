@@ -575,6 +575,10 @@ pub struct PublishOptions {
     /// those past their due date missing.
     #[serde(default)]
     pub no_mark_missing: bool,
+    /// Attach this assignment's rubric in place of a mismatched one on
+    /// Canvas (the old rubric stays in the course).
+    #[serde(default)]
+    pub replace_rubric: bool,
     /// With `confirm`: the `plan_id` of the dry run that was reviewed. The
     /// send is refused if the plan has changed since.
     #[serde(default)]
@@ -606,6 +610,13 @@ pub struct PublishReport {
     pub existing_rubric: Option<u64>,
     /// Scores only: no Canvas rubric is read, created, or verified.
     pub no_rubric: bool,
+    /// How the attached Canvas rubric differs from this one; sending needs
+    /// `replace_rubric` or `no_rubric` while this is set.
+    #[serde(default)]
+    pub rubric_mismatch: Option<String>,
+    /// The mismatched Canvas rubric a new one replaces on send.
+    #[serde(default)]
+    pub replaces_rubric: Option<u64>,
     pub criteria: Vec<PublishedCriterion>,
     pub grades: Vec<PublishRow>,
     /// Graded here but not postable, with the reason.
