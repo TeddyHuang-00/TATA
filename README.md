@@ -75,9 +75,10 @@ rubric from the assignment's instructions for you to edit.
 
 ### Publish only what you meant to
 
-The Publish tab is a dry run first: the rubric that will be attached, every grade that differs
-from Canvas, students to mark missing. Sending takes two clicks and is checked against Canvas
-afterwards.
+The Publish tab is a dry run first: the rubric that will be attached, every grade that will change
+on Canvas, students past their due date to mark missing. Grades someone entered on Canvas by hand
+are kept unless you choose otherwise, and a send goes out only as the plan you reviewed; it is
+checked against Canvas afterwards.
 
 ### Light or dark, any window size
 

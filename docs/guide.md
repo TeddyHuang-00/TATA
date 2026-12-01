@@ -43,7 +43,8 @@ The first time TATA opens, Setup asks for three things:
    its models, or choose a cloud provider and paste its key.
 3. **Assignments.** Your teaching courses are listed; import the assignments you grade.
 
-Open Setup again any time with **Import assignments** in the sidebar (or **C**).
+Open Setup again any time with **Import assignments** in the sidebar (or **C**). Coming from TATA
+v1? Setup's last card moves a v1 data folder in, after showing what would move.
 
 ## Rubrics and prompts
 
@@ -106,7 +107,10 @@ Students that failed are retried.
 
 The **Students** tab shows each student's submission (on time, late, missing), conversion and
 grading state, and score. Hover a warning to see what conversion noticed; hover an error for the
-full message. **Class results** show the mean, median, range, grade bands, and how each criterion
+full message. **Statuses from a CSV…** sets late, missing, extended, or excused for many students
+at once from lines of `uid,status[,days]`: each row is shown next to Canvas first, and nothing is
+sent until you press Set. **Export** (header) writes every grade as JSON to `export/` and the class
+report to `logs/`. **Class results** show the mean, median, range, grade bands, and how each criterion
 went.
 
 ## Reviewing grades
@@ -125,7 +129,9 @@ Each criterion on the right has:
 - **Model's reasoning**: the differences it found (each marked met, cosmetic, functional, or
   missing), and why it chose the rating. Open by default where points were lost.
 
-Saved edits survive later runs. Move between students with **←/→** (or **[ / ]**); drag the edge
+Saved edits survive later runs. **Grade again** asks the model again for this student even if
+nothing changed (your edits are kept); the assignment header's ↺ does the same for everyone. Move
+between students with **←/→** (or **[ / ]**); drag the edge
 between the two panes to resize them.
 
 ## Similarity and academic integrity
@@ -151,17 +157,27 @@ A flag is a reason to look, not a verdict: open the pairs and read them.
 ## Publishing to Canvas
 
 The **Publish** tab always starts with a dry run that sends nothing: the rubric to attach, every
-grade that differs from Canvas, and students to mark missing. **Send to Canvas…** then **Confirm**
-sends; Cancel backs out. Canvas is read back afterwards to verify.
+grade that will change on Canvas, students to mark missing, and anyone left out with the reason.
+**Send to Canvas…** then **Confirm** sends exactly that plan; if anything changed since you looked
+(an edit, someone grading in SpeedGrader), nothing is sent and the page shows the new plan with
+what changed. Canvas is read back afterwards to verify.
 
-Grades include your edits and feedback. If the assignment already has a rubric on Canvas that does
-not match yours (names or points), nothing is sent and the differences are listed. How the rubric
-is converted, who is marked missing, and every refusal are in [canvas.md](canvas.md#publishing-grades).
+- **Options** (each re-checks at once): mark students missing after their due date (on by default;
+  students not due yet are left alone), only students Canvas has not graded, scores only without
+  a rubric.
+- **Grades entered on Canvas by hand** are kept and listed; turn on *Replace grades entered on
+  Canvas by hand* to send TATA's instead.
+- **A rubric on Canvas that does not match** is listed under *Cannot send yet*, with **Replace the
+  Canvas rubric** and **Publish scores only**.
+- **One student:** in the review, **Publish this student…** opens the tab for just them.
+
+Grades include your edits and feedback. Every rule and case is in [canvas.md](canvas.md#publishing-grades).
 
 ## Settings
 
 Settings (press **,**) has Appearance (theme, interface size, density), Canvas, Models, grading and
-similarity defaults, and About (version and updates). Course and assignment pages have the same
+similarity defaults (including the rating labels students see on Canvas), and About (version and
+updates). Course and assignment pages have the same
 grading and similarity fields as forms; **Reset to …** returns a field to the level above.
 
 ## Keyboard shortcuts

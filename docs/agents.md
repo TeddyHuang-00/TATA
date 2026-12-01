@@ -28,14 +28,34 @@ tata similarity 12345/67890 --check       # recompute and list overlapping pairs
 tata similarity 12345/67890 --template starter.ipynb   # or --no-template
 tata compare 12345/67890 4242 4343        # what two students share
 tata integrity 12345 --check              # every assignment of a course, then repeat overlap
-tata publish 12345/67890                  # dry run; add --yes to send
+tata publish 12345/67890                  # dry run (saved as the plan to send)
+tata publish 12345/67890 --yes            # send exactly that dry run (same options)
 tata publish 12345/67890 --student 4242   # one student only
-tata publish 12345/67890 --no-rubric      # scores only, when Canvas's rubric differs
+tata publish 12345/67890 --ungraded-only  # only rows Canvas has not graded
+tata publish 12345/67890 --no-rubric      # scores only
+tata publish 12345/67890 --replace-rubric # attach this rubric over a mismatched one
+tata publish 12345/67890 --overwrite      # also replace grades entered on Canvas by hand
+tata publish 12345/67890 --no-mark-missing
+tata submissions 12345/67890              # Canvas status, lateness, score per student
+tata late set 12345/67890 4242 late --days 2   # preview; add --yes to send
+tata late apply 12345/67890 late.csv      # uid,status[,days] lines; preview, then --yes
+tata log 12345/67890                      # status changes made from TATA
+tata config show --course 12345           # settings in effect (also --assignment 12345/67890)
+tata config set publish.labels coding     # at the workspace, or --course / --assignment
+tata config reset plagiarism.display_threshold --course 12345
+tata export 12345/67890                   # every grade as JSON under export/
+tata prompt show lab
+tata prompt save tone tone.md
+tata library list
+tata library rename rubric lab-3 lab-3-final
+tata library delete prompt tone           # refused while an assignment uses it
 tata rubric draft 12345/67890 --save-as lab-3
 tata rename 12345/67890 "Lab 1"           # a local name (Canvas keeps its own)
 tata model presets deepseek               # provider presets
 tata model available deepseek             # models the server offers
 tata model test deepseek                  # a one-word request
+tata model add deepseek --preset deepseek --model deepseek-chat
+tata model default deepseek
 tata migrate path/to/v1/data              # move a TATA v1 folder in
 tata update [--check]
 tata mcp                                  # the MCP server, over stdio
@@ -81,17 +101,26 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `get_grade` | read | Per criterion: levels, effective and model rating, feedback, reasoning, points, edit |
 | `set_override` | write | Change a rating and/or feedback, or `clear` to restore the model's |
 | `run_stages`, `job_status`, `list_jobs`, `cancel_job` | write / read | Background runs; poll until the job is no longer `running` |
-| `analyze_assignment` | read | Class statistics and per-criterion breakdown |
+| `analyze_assignment` | read | Class statistics and per-criterion breakdown; `write: true` saves the report |
 | `check_similarity`, `list_similar_pairs`, `compare_pair` | write / read | Overlap within one assignment; a pair with its shared spans |
 | `set_similarity_template` | write | A starter file whose text never counts; rechecks |
 | `check_course_similarity`, `course_similarity` | write / read | Repeat overlap across a course; `unchecked` lists what was left out and why |
 | `get_rubric`, `validate_rubric`, `save_rubric` | read / write | Library rubrics |
 | `draft_rubric` | write (model) | Draft a rubric from the instructions; `save_as` stores it |
-| `publish_grades` | write (Canvas) | A dry run unless `confirm: true` |
+| `list_submissions` | read (Canvas) | Each student's status, lateness, deduction, and publishable score |
+| `set_submission_statuses` | write (Canvas) | Late/missing/extended/excused for a list of students; a preview unless `confirm: true` |
+| `submission_status_log` | read | Status changes made from TATA |
+| `get_settings`, `set_setting` | read / write | Any setting at the workspace, a course, or an assignment (`value: null` resets) |
+| `get_prompt`, `save_prompt` | read / write | Library prompts |
+| `rename_library_item`, `delete_library_item` | write | Rubrics, prompts, and models; delete is refused while in use |
+| `list_model_presets`, `list_catalog_models`, `list_available_models`, `test_model`, `save_model` | read / write | Models; keys are never accepted (name an environment variable, or `tata secret set`) |
+| `export_grades` | write | Every effective grade as JSON under `export/` |
+| `publish_grades` | write (Canvas) | A dry run unless `confirm: true` with the dry run's `plan_id`; takes every CLI option |
 
 A typical agent loop: `workspace_status` → `set_grading_setup` → `run_stages` and poll
 `job_status` → `assignment_status` → `get_grade` / `get_submission` → `set_override` where the
-model was wrong → `publish_grades` (dry run, then `confirm: true`). What publishing does on Canvas,
+model was wrong → `publish_grades` (dry run; read `blockers`, `hand_graded`, `skipped`; then the
+same options with `confirm: true` and the returned `plan_id`). What publishing does on Canvas,
 case by case, is in [canvas.md](canvas.md).
 
 ## Secrets

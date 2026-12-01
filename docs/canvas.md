@@ -33,7 +33,7 @@ flowchart LR
     end
     subgraph Writes["Writes to Canvas"]
         W1[Set one student's status<br/>late / missing / extended / excused / none]
-        W2[Publish, confirmed:<br/>create rubric, post grades,<br/>mark non-submitters missing]
+        W2[Publish, confirmed:<br/>create rubric, post grades,<br/>mark non-submitters<br/>past due missing]
     end
     Reads --> Canvas[(Canvas)]
     Writes --> Canvas
@@ -153,6 +153,10 @@ sequenceDiagram
 | `extended` | `late_policy_status = extended` | Not late, no deduction. |
 | `excused` | `excuse = true` | Not counted in the grade. Any other status clears the excuse. |
 
+Several students at once: a CSV of `uid,status[,days]` lines (a header row is fine). Every student
+is checked against Canvas first; nothing is sent until you confirm, and each change is then sent
+and read back as above. A failed write stops the rest.
+
 **Scores in the students table** are on Canvas's scale (the same conversion as publishing, below):
 *content* is what TATA would publish, *final* subtracts Canvas's late deduction. With no network the
 saved rows are shown without scores rather than on the local rubric's scale.
@@ -170,12 +174,13 @@ flowchart TD
     C -- no --> E2[Refused: criteria add up to zero]
     C -- yes --> D[Scale each criterion:<br/>pts × points_possible ÷ local total]
     D --> F[Snap to half points;<br/>the largest criterion absorbs<br/>the rounding so the total stays exact]
-    F --> G{Criterion's grading rule}
-    G -- custom --> H[Custom points, scaled]
-    G -- "standard / strict / round up / half up" --> I[Half up on Canvas]
-    H & I --> J{Grading prompts<br/>include 'lab'?}
-    J -- yes --> K[Labels: Correct / Partial / Incorrect]
-    J -- no --> L[Labels: Perfect / Flawed / Invalid]
+    F --> G[Each level's points by the criterion's<br/>own grading rule, on the new scale]
+    G --> J{publish.labels}
+    J -- coding --> K[Correct / Partial / Incorrect]
+    J -- general --> L[Perfect / Flawed / Invalid]
+    J -- "auto (default)" --> M{Grading prompts<br/>include 'lab'?}
+    M -- yes --> K
+    M -- no --> L
 ```
 
 What is sent and what is not:
@@ -183,15 +188,16 @@ What is sent and what is not:
 | On Canvas | Never sent |
 |---|---|
 | Rubric title (the Canvas assignment name), criterion **names**, points, rating labels and their points | Criterion descriptions, prompts, model reasoning |
-| Per student: total score, each criterion's points and **feedback** (your edit when there is one) | Model's original feedback when you replaced it |
+| Per student: total score, each criterion's points and **feedback** (your edit when there is one; empty feedback clears an old comment) | Model's original feedback when you replaced it |
 
 Things to know:
 
-- A scale with more than three levels repeats the middle label (Likert: Correct, Partial,
-  Partial, Partial, Incorrect).
-- Only **custom** keeps its own points; every other grading rule is published as *half up*. A
-  *strict* criterion therefore earns partial credit on Canvas that it does not earn in TATA's local
-  report. The students table and the publish plan both show Canvas's numbers.
+- Every grading rule (standard, strict, round up, half up, custom) is kept, applied to the scaled
+  points, so a student's Canvas score is exactly what TATA reports on Canvas's scale.
+- Labels: five-level (Likert) scales get Correct / Mostly correct / Partial / Mostly incorrect /
+  Incorrect, or Perfect / Good / Fair / Poor / Invalid. Choose the set with `publish.labels`
+  (Settings → *Rating labels on Canvas*, `tata config set publish.labels coding`, or MCP
+  `set_setting`) at the workspace, a course, or an assignment.
 - Canvas cuts long criterion names; a Canvas name of 20 or more characters that is a prefix of
   exactly one local name still matches.
 
@@ -199,47 +205,53 @@ Things to know:
 
 ### The options
 
-| Option | CLI | MCP | App | What it does |
+| Option | CLI | MCP `publish_grades` | App (Publish tab) | What it does |
 |---|---|---|---|---|
-| Dry run | default | `confirm: false` (default) | Publish tab opens with it | Reads Canvas, sends nothing, shows the plan. |
-| Send | `--yes` | `confirm: true` | **Send to Canvas…** → **Confirm** | Plans again, sends, verifies. |
-| Verify only | `--verify-only` | — | — | Compares Canvas with the plan; sends nothing. Needs a rubric already attached (unless scores only). |
-| Only ungraded rows | `--missing-only` | — | — | Leaves students Canvas already graded or excused alone. |
-| One student | `--student UID` | — | — | Plans and sends one student only. |
-| Scores only | `--no-rubric` | — | — | Posts totals; never reads, creates, or checks a Canvas rubric. |
+| Dry run | default | `confirm: false` (default) | opens with it; **Check again** | Reads Canvas, sends nothing, saves the plan. |
+| Send | `--yes` (sends the last dry run) | `confirm: true` + `plan_id` | **Send to Canvas…** → **Confirm** | Sends exactly the reviewed plan, then verifies. |
+| Verify only | `--verify-only` | `verify_only` | (re-check after a send) | Compares Canvas with the plan; sends nothing. |
+| Only ungraded rows | `--ungraded-only` | `ungraded_only` | *Only students Canvas has not graded* | Leaves rows Canvas already graded or excused alone. |
+| One student | `--student UID` | `student_id` | Review → **Publish this student…** | Plans and sends one student only. |
+| Scores only | `--no-rubric` | `no_rubric` | *Scores only* / **Publish scores only** | Posts totals; never reads, creates, or checks a Canvas rubric. |
+| Replace rubric | `--replace-rubric` | `replace_rubric` | *Replace the Canvas rubric* / **Replace the Canvas rubric** | Attaches this rubric in place of a mismatched one (the old one stays in the course). |
+| Overwrite hand grades | `--overwrite` | `overwrite` | *Replace grades entered on Canvas by hand* | Also replaces grades someone entered on Canvas. |
+| No missing marks | `--no-mark-missing` | `no_mark_missing` | *Mark students missing…* off | Leaves non-submitters as they are. |
 
-`--verify-only` cannot be combined with `--yes` or `--missing-only`.
+`--verify-only` cannot be combined with `--yes`. `--missing-only` still works as another name for
+`--ungraded-only`.
 
 ### Overall flow
 
 ```mermaid
 flowchart TD
-    S[publish] --> V{verify-only<br/>and confirm?}
-    V -- yes --> X0[Refused]
-    V -- no --> R{Rubric chosen<br/>for the assignment?}
+    S[publish] --> R{Rubric chosen<br/>for the assignment?}
     R -- no --> X1[Refused: no rubric is chosen]
-    R -- yes --> G[Collect effective grades:<br/>model verdicts + your edits<br/>grades stale against the rubric are left out]
+    R -- yes --> G[Collect effective grades:<br/>model verdicts + your edits]
     G --> P[Build the plan: reads Canvas only<br/>see 'Building the plan']
-    P --> M{confirm and<br/>not scores only?}
-    M -- yes --> MF{canvas/publish.json records<br/>a different rubric id than<br/>the one attached now?}
-    MF -- yes --> X2[Refused: refusing to guess which rubric]
-    MF -- no --> F
-    M -- no --> F[Apply filters:<br/>--student, then --missing-only]
-    F --> E{confirm and nothing<br/>to grade or mark?}
-    E -- yes --> Z[Report: nothing sent,<br/>no rubric created, no manifest]
-    E -- no --> W{Mode}
-    W -- dry run --> D[Report the plan]
+    P --> BL[Blockers: rubric mismatch,<br/>a different rubric than publish.json records,<br/>another front end running]
+    BL --> F[Apply filters: --student, then --ungraded-only]
+    F --> W{Mode}
+    W -- dry run --> D[Report the plan, its plan id,<br/>blockers and notes;<br/>save canvas/plan.json]
     W -- verify only --> VO[Read Canvas, diff against the plan]
-    W -- send --> L{Another front end is<br/>running this assignment?}
-    L -- yes --> X3[Refused: run lock held]
-    L -- no --> EX[Execute<br/>see 'Sending']
+    W -- send --> B2{Any blocker?}
+    B2 -- yes --> X2[Refused, naming it]
+    B2 -- no --> ID{plan id equals<br/>the reviewed one?}
+    ID -- no --> X3[Refused: the plan changed since<br/>the dry run, with what changed]
+    ID -- yes --> E{Anything to send?}
+    E -- no --> Z[Nothing sent, no rubric created,<br/>no manifest]
+    E -- yes --> EX[Execute: see 'Sending']
     EX --> MAN[Write canvas/publish.json]
 ```
 
+**The plan id.** A dry run's id covers every score, criterion point and comment, what Canvas has for
+each row, who is marked missing, the rubric, and the options. A send must name it. If anything
+moved in between (a grade edited in TATA, someone grading in SpeedGrader, other options), nothing is
+sent and the error says what changed. The app then shows the new plan; the CLI's `--yes` always
+uses the last saved dry run (from any front end) and must be given the same options.
+
 ### Building the plan
 
-Every local grade is sorted into exactly one bucket; Canvas rows with no local grade only matter
-for *mark missing*.
+Every student lands in exactly one bucket.
 
 ```mermaid
 flowchart TD
@@ -251,27 +263,36 @@ flowchart TD
     D -- no --> S3[Skipped: no submission on Canvas]
     D -- yes --> E{Every rating fits the<br/>Canvas criteria?}
     E -- no --> X[Whole plan refused:<br/>'X' is not a rating of 'Y']
-    E -- yes --> P[Planned grade:<br/>score + per-criterion points and feedback<br/>+ what Canvas has now]
+    E -- yes --> H{Canvas has a score that is not<br/>what TATA last posted,<br/>nor what it would post now?}
+    H -- "yes, no --overwrite" --> HG[Graded on Canvas by hand: kept]
+    H -- "no, or --overwrite" --> P[Planned grade, marked as changing<br/>Canvas or already matching]
 
-    R[Each Canvas row] --> R1{Never submitted, not excused,<br/>and no manual status?}
+    N[Students without a current grade] --> N1[Skipped: the rubric changed after<br/>grading, or submitted but not graded yet]
+
+    R[Each Canvas row never submitted,<br/>not excused, no status a person set] --> R0{--no-mark-missing?}
+    R0 -- yes --> NM[Not marked: turned off]
+    R0 -- no --> R1{Their own due date<br/>passed?}
     R1 -- yes --> MM[Mark missing]
-    R --> R2{Canvas already<br/>deducted late points?}
-    R2 -- yes --> LD[Listed: late deduction kept]
+    R1 -- "no, or no due date" --> NM2[Not marked: not due yet / no due date]
 
-    AR[Rubric attached on Canvas?] -- "yes, and not scores only" --> CK{Every local criterion name<br/>and points match it?}
-    CK -- no --> X2[Whole plan refused, listing every difference]
+    AR[Rubric attached on Canvas?] -- "yes, not scores only" --> CK{Every local criterion name<br/>and points match it?}
     CK -- yes --> RE[Reuse that rubric]
+    CK -- "no, --replace-rubric" --> RP[A new rubric replaces it on send]
+    CK -- no --> BLK[Blocker: the mismatch, listed]
     AR -- no --> CR[A rubric will be created on send]
 ```
 
 Notes on the buckets:
 
-- **Mark missing** is decided from Canvas alone: anyone who has not submitted, is not excused, and
-  has no status a person set. Canvas's missing policy then applies to them.
+- **Graded by hand.** `canvas/publish.json` remembers the score TATA last posted for each student
+  (kept across partial publishes). A Canvas score that is neither that nor the planned one was
+  entered by someone else, so it is left alone and listed, until you choose to overwrite.
+- **Mark missing** uses each student's own due date on Canvas (extensions included). Students not
+  yet due, or on an assignment without a due date, are listed instead.
 - **Late deductions** already on Canvas are listed and kept; TATA posts the content score and
   Canvas subtracts the deduction.
-- A grade whose ratings no longer fit the rubric (the rubric changed after grading) is left out
-  of the plan; `tata status` and the Students tab say to grade again.
+- **Notes** that do not stop a send: when Canvas posts grades for the assignment manually,
+  students see them only after you post them in the gradebook.
 
 ### Sending
 
@@ -284,9 +305,9 @@ sequenceDiagram
         T-->>T: refuse: "Canvas changed since planning", nothing sent
     end
     opt grades to post and not scores only
-        alt a rubric is attached
+        alt the attached rubric matches
             T->>C: read it and map criterion ids
-        else none attached
+        else none attached, or replacing a mismatched one
             T->>C: POST a new rubric, associated for grading
         end
     end
@@ -294,7 +315,7 @@ sequenceDiagram
         alt Canvas already has exactly this score, points, and comments
             T-->>T: unchanged, nothing sent
         else
-            T->>C: PUT posted_grade (+ rubric_assessment)
+            T->>C: PUT posted_grade (+ rubric_assessment with every comment)
         end
     end
     loop each student to mark missing
@@ -304,25 +325,23 @@ sequenceDiagram
     T-->>T: verified, or list each difference per student
 ```
 
-- The rubric is created **once**; later publishes reuse it and must match it.
-- If you change the local rubric's names or points after publishing, the next publish refuses.
-  Align the rubric on Canvas, remove it from the assignment so TATA creates a new one, change the
-  local rubric back, or publish scores only.
+- The rubric is created **once**; later publishes reuse it and must match it. If you change the
+  local rubric's names or points afterwards, the dry run lists the differences and offers to
+  replace the Canvas rubric or publish scores only.
 - `canvas/publish.json` records the rubric id, criterion ids, and every planned score with
-  `posted`, `unchanged`, or `skipped` and whether it verified. A later confirmed publish refuses if
-  Canvas now carries a different rubric than the one recorded.
-- An empty feedback is not sent as a comment.
-- Posting a grade does not change Canvas's **grade posting policy**: when the assignment posts
-  grades manually, students see them only after you post them in the Canvas gradebook.
+  `posted`, `unchanged`, or `skipped`, whether it verified, and the last score TATA posted. A later
+  send is blocked if Canvas now carries a different rubric than the one recorded (unless you
+  replace it or publish scores only).
+- Posting a grade does not change Canvas's grade posting policy (see *Notes* above).
 
 ### Partial publishes
 
 ```mermaid
 flowchart LR
     A[Plan] --> B{--student UID}
-    B -- set --> B1[Keep only that student's<br/>grade, missing mark, skip reason<br/>error if they have none]
+    B -- set --> B1[Keep only that student's grade,<br/>missing mark, skip or hand-graded entry;<br/>error if they have none]
     B -- unset --> C
-    B1 --> C{--missing-only}
+    B1 --> C{--ungraded-only}
     C -- set --> C1[Drop grades Canvas already<br/>graded or excused;<br/>report how many]
     C -- unset --> D[Plan as is]
     C1 --> D
@@ -346,19 +365,25 @@ Lists follow Canvas's `Link: rel="next"` pages to the end.
 | your Canvas account cannot access this | Your role cannot read or grade it. |
 | the Canvas assignment has no points possible | Set points on Canvas first. |
 | the rubric attached on Canvas … does not match | See [Sending](#sending). |
-| Canvas changed since planning | Someone graded in SpeedGrader meanwhile; run the dry run again. |
-| Canvas carries rubric A but publish.json records rubric B | The rubric was swapped on Canvas; decide which to keep and fix or remove `canvas/publish.json`. |
+| the plan changed since the dry run you reviewed | A grade, Canvas, or an option changed after review; read the new dry run and send again. |
+| Canvas changed since planning | Someone graded in SpeedGrader in the seconds before sending; run the dry run again. |
+| review a dry run first | A send needs the plan id of a dry run (the CLI uses the last one). |
+| Canvas carries rubric A but publish.json records rubric B | The rubric was swapped on Canvas; replace it, publish scores only, or fix `canvas/publish.json`. |
 
 ## Which front end can do what
+
+Every operation is in all three front ends, except that secrets, updates, and moving in a v1 folder
+are deliberately not offered over MCP.
 
 | Operation | App | CLI | MCP |
 |---|---|---|---|
 | List Canvas courses / assignments | Setup | `courses`, `assignments` | `list_canvas_courses`, `list_canvas_assignments` |
 | Import | Setup | `import` | `import_assignment` |
 | Fetch | Run / **F** | `run -s fetch` | `run_stages` |
-| Students' Canvas status | Students tab | `submissions` | — |
-| Set one status | Student view | `late set` | — |
-| Set statuses from a CSV | — | `late apply` | — |
-| Status change log | Student view | `log` | — |
-| Publish dry run / send | Publish tab | `publish` / `--yes` | `publish_grades` |
-| Verify only, only ungraded, one student, scores only | — | `--verify-only`, `--missing-only`, `--student`, `--no-rubric` | — |
+| Students' Canvas status | Students tab | `submissions` | `list_submissions` |
+| Set one status | Student view | `late set` | `set_submission_statuses` |
+| Set statuses from a CSV | Students tab → *Statuses from a CSV…* | `late apply` | `set_submission_statuses` (a list) |
+| Status change log | Students tab | `log` | `submission_status_log` |
+| Publish (every option above) | Publish tab | `publish` | `publish_grades` |
+| Rating labels and other settings, at any level | Settings forms | `config show/set/reset` | `get_settings`, `set_setting` |
+| Canvas token | Setup / Settings | `secret set canvas` | — (never) |
