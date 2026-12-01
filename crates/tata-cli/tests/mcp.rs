@@ -153,6 +153,10 @@ fn mcp_server_lists_and_calls_tools() {
         "list_available_models",
         "test_model",
         "save_model",
+        "get_canvas_rubric",
+        "import_canvas_rubric",
+        "link_canvas_rubric",
+        "fill_rubric_notes",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }

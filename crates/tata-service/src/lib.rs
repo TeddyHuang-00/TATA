@@ -213,6 +213,13 @@ impl Service {
         let ws = self.workspace();
         let local = ws.add_course(course.id, &course.name)?;
         let added = ws.add_assignment(&local, assignment.id, &assignment.name)?;
+        // So the rubric on Canvas can be offered before the first fetch.
+        tata_canvas::fetch::save_attached_rubric(
+            &added.dir,
+            tata_canvas::rubric::CanvasRubric::attached(&assignment).as_ref(),
+        )
+        .await
+        .map_err(|e| ServiceError::Invalid(e.to_string()))?;
         Ok(AssignmentInfo {
             key,
             name: added.name,
@@ -1152,6 +1159,7 @@ impl Service {
         let mut rubric = imported.rubric;
         let mut filled = Vec::new();
         let mut without_notes = imported.gaps.clone();
+        let mut fill_error = None;
         let provider = self.grading_setup(key)?.provider;
         if !options.no_fill
             && !imported.gaps.is_empty()
@@ -1159,7 +1167,9 @@ impl Service {
         {
             let provider = self.workspace().provider(&name)?;
             let api_key = self.pipeline.secrets.provider_key(&provider);
-            let (with_notes, names) = tata_llm::rubric_gen::fill_gaps(
+            // The rubric is worth having even when the model fails; the
+            // notes can be filled later.
+            match tata_llm::rubric_gen::fill_gaps(
                 &provider,
                 api_key,
                 &instructions,
@@ -1167,10 +1177,14 @@ impl Service {
                 &imported.gaps,
             )
             .await
-            .map_err(|e| ServiceError::Invalid(e.to_string()))?;
-            rubric = with_notes;
-            without_notes.retain(|g| !names.contains(g));
-            filled = names;
+            {
+                Ok((with_notes, names)) => {
+                    rubric = with_notes;
+                    without_notes.retain(|g| !names.contains(g));
+                    filled = names;
+                }
+                Err(e) => fill_error = Some(e.to_string()),
+            }
         }
         let toml = rubric.to_toml();
         let name = match &options.save_as {
@@ -1201,10 +1215,14 @@ impl Service {
         )?;
         let mut notes = imported.notes;
         if !without_notes.is_empty() {
-            notes.push(if options.no_fill {
-                "notes were left for you to write".to_owned()
-            } else {
-                "choose a model for this assignment, then fill the missing notes".to_owned()
+            notes.push(match (&fill_error, options.no_fill) {
+                (Some(e), _) => {
+                    format!("the model could not write notes ({e}); try filling them again later")
+                }
+                (None, true) => "notes were left for you to write".to_owned(),
+                (None, false) => {
+                    "choose a model for this assignment, then fill the missing notes".to_owned()
+                }
             });
         }
         Ok(RubricImport {

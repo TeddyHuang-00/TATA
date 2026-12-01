@@ -1040,6 +1040,125 @@ fn grading_setup(state: &Entity<AppState>, assignment: &Assignment, cx: &App) ->
                     current_provider.as_deref(),
                 )),
         )
+        .children(canvas_rubric_strip(
+            state,
+            assignment,
+            current_provider.is_some(),
+            cx,
+        ))
+}
+
+/// What to do about the rubric on Canvas, or about criteria the model has
+/// no notes for.
+fn canvas_rubric_strip(
+    state: &Entity<AppState>,
+    assignment: &Assignment,
+    has_model: bool,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    use tata_service::RubricSuggestion;
+    let theme = cx.theme();
+    let s = state.read(cx);
+    let service = s.service.as_ref()?;
+    let key = AssignmentKey {
+        course_id: assignment.course_id,
+        assignment_id: assignment.id,
+    };
+    let setup = service.grading_setup(key).ok()?;
+    let busy = s.drafting.contains(&assignment.id);
+    let strip = |icon, text: String| {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .mt_1()
+            .p_3()
+            .rounded(theme.radius(Radius::Md))
+            .bg(theme.colors.info_subtle)
+            .text_size(theme.text_size(TextSize::Sm))
+            .child(Icon::new(icon).size(IconSize::Sm).color(theme.colors.info))
+            .child(div().flex_1().min_w(px(220.)).child(text))
+    };
+    let target = assignment.clone();
+    let action = |id: &'static str,
+                  text: &'static str,
+                  run: fn(&mut AppState, &Assignment, &mut Context<AppState>)| {
+        let state = state.clone();
+        let target = target.clone();
+        Button::new(id, text)
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Sm)
+            .loading(busy)
+            .disabled(busy)
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| run(s, &target, cx)))
+    };
+    if let Some(info) = &setup.canvas_rubric {
+        let summary = format!(
+            "“{}” on Canvas: {} criteria, {} pts",
+            info.title,
+            info.criteria.len(),
+            tata_core::rubric::fmt_pts(info.points)
+        );
+        match info.suggestion {
+            RubricSuggestion::Import => {
+                let notes = match (info.without_notes.len(), has_model) {
+                    (0, _) => String::new(),
+                    (n, true) => {
+                        format!(" The model will write notes for the {n} without a description.")
+                    }
+                    (n, false) => {
+                        format!(" {n} have no description; choose a model to have it write notes.")
+                    }
+                };
+                return Some(
+                    strip(IconName::ListChecks, format!("{summary}.{notes}")).child(action(
+                        "use-canvas-rubric",
+                        "Grade with it",
+                        AppState::import_canvas_rubric,
+                    )),
+                );
+            }
+            RubricSuggestion::Link => {
+                return Some(
+                    strip(
+                        IconName::ListChecks,
+                        format!("{summary}, the same as this rubric."),
+                    )
+                    .child(action(
+                        "link-canvas-rubric",
+                        "Link them",
+                        AppState::link_canvas_rubric,
+                    )),
+                );
+            }
+            RubricSuggestion::None => {}
+        }
+    }
+    let rubric = s
+        .pipeline
+        .as_ref()?
+        .workspace
+        .rubric(setup.rubric.as_deref()?)
+        .ok()?;
+    let empty = rubric
+        .criteria
+        .iter()
+        .filter(|c| c.desc.trim().is_empty() && c.levels().iter().all(|l| l.guidance.is_empty()))
+        .count();
+    (empty > 0).then(|| {
+        strip(
+            IconName::CircleAlert,
+            format!("{empty} criteria have no notes for the model."),
+        )
+        .when(has_model, |d| {
+            d.child(action(
+                "fill-rubric-notes",
+                "Write notes with the model",
+                AppState::fill_rubric_notes,
+            ))
+        })
+    })
 }
 
 fn stat(label: &'static str, value: String, cx: &App) -> impl IntoElement {

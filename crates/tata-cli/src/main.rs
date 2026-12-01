@@ -329,6 +329,23 @@ enum RubricAction {
     Validate { file: PathBuf },
     /// Validate a rubric file and save it to the library under NAME.
     Save { name: String, file: PathBuf },
+    /// The rubric attached to an assignment on Canvas, and what to do with it.
+    Canvas { target: AssignmentKey },
+    /// Grade an assignment with its Canvas rubric: save it to the library,
+    /// have the model write the notes Canvas leaves out, and link the two.
+    Import {
+        target: AssignmentKey,
+        /// Library name (default: the Canvas title).
+        #[arg(long)]
+        save_as: Option<String>,
+        /// Leave criteria without notes for you to write.
+        #[arg(long)]
+        no_fill: bool,
+    },
+    /// Link the assignment's rubric to the Canvas one when they already match.
+    Link { target: AssignmentKey },
+    /// Have the assignment's model write notes for criteria that have none.
+    Fill { target: AssignmentKey },
     /// Draft a rubric from an assignment's instructions with its model.
     Draft {
         target: AssignmentKey,
@@ -816,6 +833,37 @@ fn main() -> ExitCode {
     }
 }
 
+fn print_import(d: &tata_service::RubricImport) {
+    println!(
+        "Saved as library rubric '{}'; the assignment grades with it.",
+        d.saved_as
+    );
+    if !d.filled.is_empty() {
+        println!("The model wrote notes for: {}", d.filled.join(", "));
+    }
+    if !d.without_notes.is_empty() {
+        println!("Still without notes: {}", d.without_notes.join(", "));
+    }
+    for note in &d.notes {
+        println!("note: {note}");
+    }
+}
+
+/// What to do about a rubric on Canvas, as a command to run.
+fn print_rubric_hint(target: AssignmentKey, info: &tata_service::CanvasRubricInfo) {
+    match info.suggestion {
+        tata_service::RubricSuggestion::Import => println!(
+            "Canvas has the rubric '{}' for this assignment: tata rubric import {target}",
+            info.title
+        ),
+        tata_service::RubricSuggestion::Link => println!(
+            "This rubric matches '{}' on Canvas: tata rubric link {target}",
+            info.title
+        ),
+        tata_service::RubricSuggestion::None => {}
+    }
+}
+
 fn print_assignment(s: &tata_service::AssignmentStatus) {
     println!("{} ({})", s.name, s.key);
     let g = &s.grading;
@@ -825,6 +873,9 @@ fn print_assignment(s: &tata_service::AssignmentStatus) {
         g.provider.as_deref().unwrap_or("—"),
         g.prompts.join("+")
     );
+    if let Some(info) = &g.canvas_rubric {
+        print_rubric_hint(s.key, info);
+    }
     if let Some(who) = &s.running_in {
         println!("running now in: {who}");
     }
@@ -1163,6 +1214,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 println!("prompts:     {}", g.prompts.join(", "));
                 println!("parallel:    {}", g.max_parallel);
                 println!("visual eval: {}", g.visual_evaluation);
+                if let Some(info) = &g.canvas_rubric {
+                    print_rubric_hint(target, info);
+                }
                 if !g.missing.is_empty() {
                     println!("still needed: {}", g.missing.join(", "));
                 }
@@ -1699,6 +1753,54 @@ async fn rubric(root: &std::path::Path, json: bool, action: RubricAction) -> Res
                     eprintln!("saved as library rubric '{name}'");
                 }
             })?;
+        }
+        RubricAction::Canvas { target } => {
+            let info = open(root, Source::Cli)?
+                .refresh_canvas_rubric(target)
+                .await?;
+            emit(json, &info, |info| match info {
+                None => println!("{target} has no rubric on Canvas."),
+                Some(info) => {
+                    println!(
+                        "{} (Canvas rubric {}, {} pts)",
+                        info.title, info.id, info.points
+                    );
+                    for (name, pts) in &info.criteria {
+                        println!("  {name} ({pts} pts)");
+                    }
+                    if !info.without_notes.is_empty() {
+                        println!("without notes: {}", info.without_notes.join(", "));
+                    }
+                    print_rubric_hint(target, info);
+                }
+            })?;
+        }
+        RubricAction::Import {
+            target,
+            save_as,
+            no_fill,
+        } => {
+            let done = open(root, Source::Cli)?
+                .import_canvas_rubric(
+                    target,
+                    &tata_service::ImportRubricOptions { save_as, no_fill },
+                )
+                .await?;
+            emit(json, &done, print_import)?;
+        }
+        RubricAction::Link { target } => {
+            let info = open(root, Source::Cli)?.link_canvas_rubric(target).await?;
+            emit(json, &info, |i| {
+                println!(
+                    "Linked '{}' to Canvas rubric {}.",
+                    i.linked_to.as_deref().unwrap_or_default(),
+                    i.id
+                );
+            })?;
+        }
+        RubricAction::Fill { target } => {
+            let done = open(root, Source::Cli)?.fill_rubric_notes(target).await?;
+            emit(json, &done, print_import)?;
         }
         RubricAction::Show { name } => {
             let view = open(root, Source::Cli)?.rubric(&name)?;

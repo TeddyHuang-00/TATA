@@ -18,17 +18,18 @@ use serde::{Deserialize, Serialize};
 use tata_core::workspace::LibraryKind;
 use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
-    CourseSimilarity, ExportManifest, GradeView, GradingSetup, JobStatus, ModelView, NewModel,
-    OverrideRequest, PairComparison, PromptView, PublishOptions, PublishReport, RubricDraft,
-    RubricView, RunOptions, Service, SettingsLevel, SettingsPatch, SettingsView, SimilarityReport,
-    StageName, StatusBatch, StatusRequest, SubmissionChangeLine, SubmissionRow, SubmissionView,
-    WorkspaceStatus,
+    CanvasRubricInfo, CourseSimilarity, ExportManifest, GradeView, GradingSetup,
+    ImportRubricOptions, JobStatus, ModelView, NewModel, OverrideRequest, PairComparison,
+    PromptView, PublishOptions, PublishReport, RubricDraft, RubricImport, RubricView, RunOptions,
+    Service, SettingsLevel, SettingsPatch, SettingsView, SimilarityReport, StageName, StatusBatch,
+    StatusRequest, SubmissionChangeLine, SubmissionRow, SubmissionView, WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
 
 Typical flow: workspace_status → (list_canvas_courses / list_canvas_assignments → import_assignment) \
-→ get_grading_setup / set_grading_setup (rubric and provider must be chosen) → run_stages \
+→ get_grading_setup / set_grading_setup (rubric and provider must be chosen; when \
+canvas_rubric suggests import, import_canvas_rubric grades with the instructor's Canvas rubric) → run_stages \
 (returns a job; poll job_status until it is no longer running) → assignment_status → get_grade / \
 get_submission → set_override to correct a criterion. Late work: list_submissions → \
 set_submission_statuses (preview, then confirm=true). For academic integrity: check_similarity \
@@ -256,6 +257,20 @@ struct LibraryRename {
 struct LibraryItem {
     kind: Kind,
     name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ImportRubricParams {
+    course_id: u64,
+    assignment_id: u64,
+    #[serde(flatten)]
+    options: ImportRubricOptions,
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+struct CanvasRubricAnswer {
+    /// Absent when the assignment has no rubric on Canvas.
+    rubric: Option<CanvasRubricInfo>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -696,6 +711,70 @@ impl TataMcp {
     )]
     async fn save_model(&self, Parameters(p): Parameters<NewModel>) -> ToolResult<ModelView> {
         ok(self.service.add_model(&p))
+    }
+
+    #[tool(
+        description = "The rubric attached to an assignment on Canvas (read now): criteria and points, which criteria have no notes for the model, the library rubric linked to it, and the suggestion: import (grade with it), link (the assignment's rubric already matches), or none.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_canvas_rubric(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<CanvasRubricAnswer> {
+        ok(self
+            .service
+            .refresh_canvas_rubric(t.key())
+            .await
+            .map(|rubric| CanvasRubricAnswer { rubric }))
+    }
+
+    #[tool(
+        description = "Grade an assignment with its Canvas rubric: save it to the library with Canvas's criteria, rating labels, and points; have the assignment's model write notes for criteria Canvas left without descriptions (unless no_fill); make it the assignment's rubric and link the two so publishing posts to those exact criteria and ratings. Nothing is written to Canvas.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn import_canvas_rubric(
+        &self,
+        Parameters(p): Parameters<ImportRubricParams>,
+    ) -> ToolResult<RubricImport> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.import_canvas_rubric(key, &p.options).await)
+    }
+
+    #[tool(
+        description = "Link the assignment's rubric to its Canvas rubric when they already match (same criteria names and points). Nothing is written to Canvas.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn link_canvas_rubric(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<CanvasRubricInfo> {
+        ok(self.service.link_canvas_rubric(t.key()).await)
+    }
+
+    #[tool(
+        description = "Have the assignment's model write notes (what earns credit, when to pick each level) for criteria of its rubric that have none. Existing text is kept.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn fill_rubric_notes(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<RubricImport> {
+        ok(self.service.fill_rubric_notes(t.key()).await)
     }
 
     #[tool(

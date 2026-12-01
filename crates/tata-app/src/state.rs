@@ -1051,6 +1051,111 @@ impl AppState {
     /// Has the assignment's model draft a rubric from its instructions
     /// (minutes on a local model), saves it to the library under a new
     /// name, and chooses it for the assignment.
+    /// Grades the assignment with its Canvas rubric (the model writes the
+    /// notes Canvas leaves out).
+    pub fn import_canvas_rubric(&mut self, assignment: &Assignment, cx: &mut Context<Self>) {
+        let Some(service) = self.service.clone() else {
+            return;
+        };
+        if !self.drafting.insert(assignment.id) {
+            return;
+        }
+        let key = AssignmentKey {
+            course_id: assignment.course_id,
+            assignment_id: assignment.id,
+        };
+        let id = assignment.id;
+        cx.notify();
+        run_io(
+            cx,
+            async move {
+                service
+                    .import_canvas_rubric(key, &tata_service::ImportRubricOptions::default())
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |state: &mut Self, result, cx| {
+                state.drafting.remove(&id);
+                match result {
+                    Ok(done) => state.toast(import_toast(&done), cx),
+                    Err(e) => state.fail(&e, cx),
+                }
+                state.revision += 1;
+                cx.notify();
+            },
+        );
+    }
+
+    /// Links the assignment's rubric to the matching Canvas rubric.
+    pub fn link_canvas_rubric(&mut self, assignment: &Assignment, cx: &mut Context<Self>) {
+        let Some(service) = self.service.clone() else {
+            return;
+        };
+        let key = AssignmentKey {
+            course_id: assignment.course_id,
+            assignment_id: assignment.id,
+        };
+        run_io(
+            cx,
+            async move {
+                service
+                    .link_canvas_rubric(key)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |state: &mut Self, result, cx| {
+                match result {
+                    Ok(info) => state.toast(
+                        Toast::new("Linked to the Canvas rubric")
+                            .body(format!(
+                                "Publishing posts to “{}” on Canvas, criterion by criterion.",
+                                info.title
+                            ))
+                            .severity(Severity::Success),
+                        cx,
+                    ),
+                    Err(e) => state.fail(&e, cx),
+                }
+                state.revision += 1;
+                cx.notify();
+            },
+        );
+    }
+
+    /// Has the model write notes for criteria that have none.
+    pub fn fill_rubric_notes(&mut self, assignment: &Assignment, cx: &mut Context<Self>) {
+        let Some(service) = self.service.clone() else {
+            return;
+        };
+        if !self.drafting.insert(assignment.id) {
+            return;
+        }
+        let key = AssignmentKey {
+            course_id: assignment.course_id,
+            assignment_id: assignment.id,
+        };
+        let id = assignment.id;
+        cx.notify();
+        run_io(
+            cx,
+            async move {
+                service
+                    .fill_rubric_notes(key)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |state: &mut Self, result, cx| {
+                state.drafting.remove(&id);
+                match result {
+                    Ok(done) => state.toast(import_toast(&done), cx),
+                    Err(e) => state.fail(&e, cx),
+                }
+                state.revision += 1;
+                cx.notify();
+            },
+        );
+    }
+
     pub fn draft_rubric(&mut self, assignment: &Assignment, cx: &mut Context<Self>) {
         let (Some(service), Some(pipeline)) = (self.service.clone(), &self.pipeline) else {
             return;
@@ -1407,6 +1512,32 @@ async fn blocking_on<T: Send + 'static>(
 
 /// Runs `work` on the tokio runtime and hands its result to `done` on the
 /// UI thread (if the view still exists).
+/// What an import or a fill did, for a toast.
+fn import_toast(done: &tata_service::RubricImport) -> Toast {
+    let mut body = Vec::new();
+    if !done.filled.is_empty() {
+        body.push(format!(
+            "The model wrote notes for {}.",
+            done.filled.join(", ")
+        ));
+    }
+    if !done.without_notes.is_empty() {
+        body.push(format!(
+            "Still without notes: {}.",
+            done.without_notes.join(", ")
+        ));
+    }
+    body.extend(done.notes.iter().map(|n| {
+        let mut chars = n.chars();
+        chars.next().map_or_else(String::new, |c| {
+            c.to_uppercase().chain(chars).collect::<String>() + "."
+        })
+    }));
+    Toast::new(format!("Grading with “{}”", done.saved_as))
+        .body(body.join(" "))
+        .severity(Severity::Success)
+}
+
 pub fn run_io<V, T, F>(
     cx: &Context<V>,
     work: F,
