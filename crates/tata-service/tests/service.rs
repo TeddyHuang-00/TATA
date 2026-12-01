@@ -1122,7 +1122,7 @@ async fn a_mismatched_canvas_rubric_is_still_refused_without_no_rubric() {
 }
 
 #[tokio::test]
-async fn missing_only_skips_rows_canvas_already_graded() {
+async fn ungraded_only_skips_rows_canvas_already_graded() {
     use wiremock::matchers::method;
 
     let (dir, _llm, service) = fixture().await;
@@ -1182,7 +1182,7 @@ async fn missing_only_skips_rows_canvas_already_graded() {
             KEY,
             PublishOptions {
                 confirm: true,
-                missing_only: true,
+                ungraded_only: true,
                 ..PublishOptions::default()
             },
         )
@@ -1223,7 +1223,7 @@ async fn missing_only_skips_rows_canvas_already_graded() {
 }
 
 #[tokio::test]
-async fn missing_only_never_regrades_an_excused_row() {
+async fn ungraded_only_never_regrades_an_excused_row() {
     use wiremock::matchers::method;
 
     let (dir, _llm, service) = fixture().await;
@@ -1272,7 +1272,7 @@ async fn missing_only_never_regrades_an_excused_row() {
             KEY,
             PublishOptions {
                 confirm: true,
-                missing_only: true,
+                ungraded_only: true,
                 ..PublishOptions::default()
             },
         )

@@ -556,11 +556,14 @@ impl PublishOutcome {
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 pub struct PublishOptions {
     /// Send the grades (false = dry run that writes nothing).
+    #[serde(default)]
     pub confirm: bool,
     /// Only read Canvas and report differences.
+    #[serde(default)]
     pub verify_only: bool,
     /// Only act on rows Canvas has not graded yet.
-    pub missing_only: bool,
+    #[serde(default, alias = "missing_only")]
+    pub ungraded_only: bool,
     /// Only act on this student.
     #[serde(default)]
     pub student: Option<u64>,
@@ -624,7 +627,7 @@ pub struct PublishReport {
     /// Graded on Canvas by hand; left alone unless `overwrite`.
     #[serde(default)]
     pub hand_graded: Vec<HandGradedRow>,
-    /// Rows with `--missing-only` skipped because Canvas already graded them.
+    /// Rows with `--ungraded-only` skipped because Canvas already graded them.
     pub already_graded: usize,
     /// Non-submitters to be marked missing so Canvas's missing policy applies.
     pub mark_missing: Vec<String>,

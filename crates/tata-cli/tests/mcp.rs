@@ -108,6 +108,23 @@ fn mcp_server_lists_and_calls_tools() {
     assert_eq!(grade_tool["annotations"]["readOnlyHint"], true);
     assert!(grade_tool["inputSchema"]["properties"]["student_id"].is_object());
 
+    let publish = tools.iter().find(|t| t["name"] == "publish_grades").unwrap();
+    for option in [
+        "plan_id",
+        "verify_only",
+        "student_id",
+        "ungraded_only",
+        "no_rubric",
+        "replace_rubric",
+        "overwrite",
+        "no_mark_missing",
+    ] {
+        assert!(
+            publish["inputSchema"]["properties"][option].is_object(),
+            "publish_grades lacks {option}"
+        );
+    }
+
     let status = client.tool("workspace_status", json!({}));
     assert_eq!(status["structuredContent"]["rubrics"], json!(["example"]));
 

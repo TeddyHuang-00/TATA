@@ -152,6 +152,10 @@ struct SaveRubricParams {
     toml: String,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent publishing switches, not a state machine"
+)]
 #[derive(Debug, Deserialize, JsonSchema)]
 struct PublishParams {
     course_id: u64,
@@ -164,6 +168,27 @@ struct PublishParams {
     /// reviewed. If anything changed since, nothing is sent and the error says
     /// what.
     plan_id: Option<String>,
+    /// Only read Canvas and report how it differs from the plan; sends nothing.
+    #[serde(default)]
+    verify_only: bool,
+    /// Only this student.
+    student_id: Option<u64>,
+    /// Only students Canvas has not graded yet.
+    #[serde(default)]
+    ungraded_only: bool,
+    /// Post total scores only; never read, create, or check a Canvas rubric.
+    #[serde(default)]
+    no_rubric: bool,
+    /// Attach this assignment's rubric in place of a mismatched one on Canvas.
+    #[serde(default)]
+    replace_rubric: bool,
+    /// Also replace grades someone entered on Canvas by hand
+    /// (`hand_graded` in the plan).
+    #[serde(default)]
+    overwrite: bool,
+    /// Leave students who never submitted as they are.
+    #[serde(default)]
+    no_mark_missing: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -454,7 +479,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters past their due date marked missing). With confirm=false (default) nothing is sent: review the returned plan (blockers stop a send; hand_graded students are kept), then call again with confirm=true and its plan_id. A confirmed call verifies by re-reading Canvas.",
+        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters past their due date marked missing). With confirm=false (default) nothing is sent: review the returned plan (blockers stop a send; hand_graded students are kept), then call again with the same options plus confirm=true and its plan_id. A confirmed call verifies by re-reading Canvas. When rubric_mismatch is set, choose replace_rubric or no_rubric.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,
@@ -475,8 +500,14 @@ impl TataMcp {
                 key,
                 PublishOptions {
                     confirm: p.confirm,
+                    verify_only: p.verify_only,
+                    ungraded_only: p.ungraded_only,
+                    student: p.student_id,
+                    no_rubric: p.no_rubric,
+                    overwrite: p.overwrite,
+                    no_mark_missing: p.no_mark_missing,
+                    replace_rubric: p.replace_rubric,
                     plan_id: p.plan_id,
-                    ..PublishOptions::default()
                 },
             )
             .await)

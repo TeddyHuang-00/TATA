@@ -189,11 +189,11 @@ enum Command {
         #[arg(long)]
         yes: bool,
         /// Read Canvas and report differences; send nothing.
-        #[arg(long, conflicts_with_all = ["yes", "missing_only"])]
+        #[arg(long, conflicts_with_all = ["yes", "ungraded_only"])]
         verify_only: bool,
         /// Only grade rows Canvas has not graded yet.
-        #[arg(long)]
-        missing_only: bool,
+        #[arg(long, alias = "missing-only")]
+        ungraded_only: bool,
         /// Only publish this student.
         #[arg(long, value_name = "UID")]
         student: Option<u64>,
@@ -1283,7 +1283,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             target,
             yes,
             verify_only,
-            missing_only,
+            ungraded_only,
             student,
             no_rubric,
             overwrite,
@@ -1312,7 +1312,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     PublishOptions {
                         confirm: yes,
                         verify_only,
-                        missing_only,
+                        ungraded_only,
                         student,
                         no_rubric,
                         overwrite,
@@ -1365,7 +1365,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     let now = g.current.map_or_else(|| "—".to_owned(), |c| c.to_string());
                     println!("  {:<32} {now} → {}", g.name, g.score);
                 }
-                if missing_only {
+                if ungraded_only {
                     println!("skipped {} already graded", r.already_graded);
                 }
                 if !r.mark_missing.is_empty() {

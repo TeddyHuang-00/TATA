@@ -1527,7 +1527,7 @@ impl Service {
     /// Plans publishing an assignment's grades to Canvas. Nothing is sent
     /// unless `confirm` is true; then the plan is executed, verified, and
     /// recorded in `canvas/publish.json`. `verify_only` reads Canvas and
-    /// reports differences without writing; `missing_only` only fills rows
+    /// reports differences without writing; `ungraded_only` only fills rows
     /// Canvas has not graded.
     pub async fn publish_grades(
         &self,
@@ -2279,7 +2279,7 @@ fn check_library_name(name: &str) -> Result<()> {
     }
 }
 
-/// Keeps only what `--student` and `--missing-only` ask for; returns how many
+/// Keeps only what `--student` and `--ungraded-only` ask for; returns how many
 /// rows were left out because Canvas already graded them.
 fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) -> Result<usize> {
     if let Some(student) = options.student {
@@ -2300,7 +2300,7 @@ fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) 
             )));
         }
     }
-    Ok(if options.missing_only {
+    Ok(if options.ungraded_only {
         let total = plan.grades.len();
         // Excused rows are graded with no score; never regrade them.
         plan.grades.retain(|g| !g.current.is_graded());
@@ -2326,7 +2326,7 @@ fn plan_id(plan: &tata_canvas::publish::Plan, options: &PublishOptions) -> Strin
         "{:?}",
         (
             options.student,
-            options.missing_only,
+            options.ungraded_only,
             options.no_rubric,
             options.overwrite,
             options.no_mark_missing,
@@ -2459,7 +2459,7 @@ struct Prepared {
     client: CanvasClient,
     manifest: std::path::PathBuf,
     plan: tata_canvas::publish::Plan,
-    /// Every planned grade before `--student` / `--missing-only` narrowed it.
+    /// Every planned grade before `--student` / `--ungraded-only` narrowed it.
     all_grades: Vec<tata_canvas::publish::PlannedGrade>,
     already_graded: usize,
     manifest_check: std::result::Result<(), String>,
