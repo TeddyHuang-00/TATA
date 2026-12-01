@@ -530,6 +530,24 @@ pub struct PublishOutcome {
     pub mismatches: Vec<String>,
 }
 
+impl PublishOutcome {
+    /// A confirmed publish with nothing to send.
+    pub const fn nothing(rubric_id: Option<u64>) -> Self {
+        Self {
+            rubric_id,
+            created_rubric: false,
+            posted: 0,
+            posted_ids: Vec::new(),
+            unchanged: 0,
+            unchanged_ids: Vec::new(),
+            marked_missing: 0,
+            verified: false,
+            failed: Vec::new(),
+            mismatches: Vec::new(),
+        }
+    }
+}
+
 /// What [`Service::publish_grades`] should do.
 #[allow(
     clippy::struct_excessive_bools,
@@ -598,6 +616,13 @@ pub struct PublishReport {
     pub not_marked: Vec<(String, String)>,
     /// Students with an existing late deduction on Canvas (kept on re-post).
     pub late_deductions: Vec<String>,
+    /// What stops this plan from being sent right now; a confirmed publish
+    /// is refused while any remain.
+    #[serde(default)]
+    pub blockers: Vec<String>,
+    /// Things worth knowing that do not stop a send.
+    #[serde(default)]
+    pub notes: Vec<String>,
     pub outcome: Option<PublishOutcome>,
 }
 

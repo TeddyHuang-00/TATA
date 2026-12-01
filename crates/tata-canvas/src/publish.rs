@@ -292,6 +292,8 @@ pub struct Plan {
     pub not_marked: Vec<(u64, String)>,
     /// Already carry a late deduction on Canvas (kept on re-post).
     pub late_deductions: Vec<u64>,
+    /// Canvas hides grades from students until they are posted by hand.
+    pub posts_manually: bool,
 }
 
 /// A student whose Canvas grade someone entered by hand.
@@ -466,6 +468,7 @@ pub async fn plan(
         mark_missing,
         not_marked,
         late_deductions,
+        posts_manually: assignment.post_manually.unwrap_or(false),
     })
 }
 
@@ -1345,6 +1348,7 @@ mod tests {
             mark_missing: Vec::new(),
             not_marked: Vec::new(),
             late_deductions: Vec::new(),
+            posts_manually: false,
         };
         let err = execute(&client, &planned).await.unwrap_err().to_string();
         assert!(

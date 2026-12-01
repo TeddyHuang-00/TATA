@@ -1735,6 +1735,15 @@ async fn a_manifest_for_another_rubric_or_broken_json_refuses_before_sending() {
         .mount_as_scoped(&canvas)
         .await;
     let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp).unwrap();
+    let dry = publisher
+        .publish_grades(KEY, PublishOptions::default())
+        .await
+        .unwrap();
+    assert!(
+        dry.blockers.len() == 1 && dry.blockers[0].contains("records rubric 99"),
+        "the dry run already says the send will be refused: {:?}",
+        dry.blockers
+    );
     let err = publisher
         .publish_grades(
             KEY,

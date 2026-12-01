@@ -1450,31 +1450,20 @@ impl Service {
         Ok(out)
     }
 
-    /// Plans publishing an assignment's grades to Canvas. Nothing is sent
-    /// unless `confirm` is true; then the plan is executed, verified, and
-    /// recorded in `canvas/publish.json`. `verify_only` reads Canvas and
-    /// reports differences without writing; `missing_only` only fills rows
-    /// Canvas has not graded.
-    pub async fn publish_grades(
+    /// Reads Canvas and builds a plan for [`Self::publish_grades`], with what
+    /// would stop it from being sent. Writes nothing.
+    async fn prepare_publish(
         &self,
         key: AssignmentKey,
-        options: PublishOptions,
-    ) -> Result<PublishReport> {
-        if options.verify_only && options.confirm {
-            return Err(ServiceError::Invalid(
-                "--verify-only sends nothing; drop --yes".into(),
-            ));
-        }
+        options: &PublishOptions,
+    ) -> Result<Prepared> {
         let assignment = self.assignment(key)?;
         let settings = self.workspace().settings(&assignment)?;
         let rubric_name = settings.grading.rubric.clone().ok_or_else(|| {
             ServiceError::Invalid("no rubric is chosen for this assignment".into())
         })?;
         let rubric = self.workspace().rubric(&rubric_name)?;
-        // Coding assignments (graded with the lab prompt) get
-        // Correct/Partial/Incorrect.
         let coding = settings.publish.labels.coding(&settings.grading.prompts);
-        let store = &self.pipeline.store;
         let (grades, stale) = self.effective_grades(&assignment, &rubric)?;
         let client = self.canvas()?;
         let manifest = assignment.dir.join("canvas").join("publish.json");
@@ -1499,54 +1488,103 @@ impl Service {
             .extend(self.ungradeable(&assignment, &grades, &stale)?);
         // A scores-only run makes no rubric claim, so the recorded rubric is
         // not compared.
-        if options.confirm && !options.no_rubric {
-            check_publish_manifest(&manifest, plan.existing_rubric)?;
+        let manifest_check = if options.no_rubric {
+            Ok(())
+        } else {
+            check_publish_manifest(&manifest, plan.existing_rubric).map_err(|e| e.to_string())
+        };
+        let lock = self.pipeline.store.run_lock(assignment.id)?;
+        let mut blockers = Vec::new();
+        if let Err(e) = &manifest_check {
+            blockers.push(e.clone());
         }
+        if let Some(lock) = &lock {
+            blockers.push(tata_core::store::StoreError::Locked(lock.clone()).to_string());
+        }
+        let notes = publish_notes(&plan);
         // The manifest keeps every planned score, even when this run only
         // touches ungraded rows or one student.
         let all_grades = plan.grades.clone();
-        let already_graded = narrow_plan(&mut plan, &options)?;
+        let already_graded = narrow_plan(&mut plan, options)?;
+        Ok(Prepared {
+            assignment,
+            client,
+            manifest,
+            plan,
+            all_grades,
+            already_graded,
+            manifest_check,
+            lock,
+            blockers,
+            notes,
+        })
+    }
+
+    /// Plans publishing an assignment's grades to Canvas. Nothing is sent
+    /// unless `confirm` is true; then the plan is executed, verified, and
+    /// recorded in `canvas/publish.json`. `verify_only` reads Canvas and
+    /// reports differences without writing; `missing_only` only fills rows
+    /// Canvas has not graded.
+    pub async fn publish_grades(
+        &self,
+        key: AssignmentKey,
+        options: PublishOptions,
+    ) -> Result<PublishReport> {
+        if options.verify_only && options.confirm {
+            return Err(ServiceError::Invalid(
+                "--verify-only sends nothing; drop --yes".into(),
+            ));
+        }
+        let prepared = self.prepare_publish(key, &options).await?;
+        let Prepared {
+            assignment,
+            client,
+            manifest,
+            plan,
+            all_grades,
+            already_graded,
+            manifest_check,
+            lock,
+            ..
+        } = &prepared;
+        if options.confirm
+            && let Err(e) = manifest_check
+        {
+            return Err(ServiceError::Invalid(e.clone()));
+        }
+        let report = |dry_run, outcome| {
+            let mut report = self.publish_report(key, plan, *already_graded, dry_run, outcome);
+            report.blockers.clone_from(&prepared.blockers);
+            report.notes.clone_from(&prepared.notes);
+            report
+        };
         // Nothing to send: no rubric is created and no manifest is written.
         if options.confirm && plan.grades.is_empty() && plan.mark_missing.is_empty() {
-            return Ok(self.publish_report(
-                key,
-                &plan,
-                already_graded,
+            return Ok(report(
                 false,
-                Some(PublishOutcome {
-                    rubric_id: plan.existing_rubric,
-                    created_rubric: false,
-                    posted: 0,
-                    posted_ids: Vec::new(),
-                    unchanged: 0,
-                    unchanged_ids: Vec::new(),
-                    marked_missing: 0,
-                    verified: false,
-                    failed: Vec::new(),
-                    mismatches: Vec::new(),
-                }),
+                Some(PublishOutcome::nothing(plan.existing_rubric)),
             ));
         }
         let outcome = if options.verify_only {
-            let done = tata_canvas::publish::verify(&client, &plan)
+            let done = tata_canvas::publish::verify(client, plan)
                 .await
                 .map_err(publish_error)?;
             Some(publish_outcome(done))
         } else if options.confirm {
-            if let Some(lock) = store.run_lock(assignment.id)? {
+            if let Some(lock) = lock {
                 return Err(ServiceError::Store(tata_core::store::StoreError::Locked(
-                    lock,
+                    lock.clone(),
                 )));
             }
-            let done = tata_canvas::publish::execute(&client, &plan)
+            let done = tata_canvas::publish::execute(client, plan)
                 .await
                 .map_err(publish_error)?;
-            write_publish_manifest(&assignment, &plan.criteria, &all_grades, &done, &manifest)?;
+            write_publish_manifest(assignment, &plan.criteria, all_grades, &done, manifest)?;
             Some(publish_outcome(done))
         } else {
             None
         };
-        Ok(self.publish_report(key, &plan, already_graded, !options.confirm, outcome))
+        Ok(report(!options.confirm, outcome))
     }
 
     /// The report shared by a plan, a send, and a verify.
@@ -1615,6 +1653,8 @@ impl Service {
                 .map(|(id, why)| (name(*id), why.clone()))
                 .collect(),
             late_deductions: plan.late_deductions.iter().map(|id| name(*id)).collect(),
+            blockers: Vec::new(),
+            notes: Vec::new(),
             outcome,
         }
     }
@@ -2238,6 +2278,34 @@ fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) 
     } else {
         0
     })
+}
+
+/// A publish plan with what is needed to act on it.
+struct Prepared {
+    assignment: Assignment,
+    client: CanvasClient,
+    manifest: std::path::PathBuf,
+    plan: tata_canvas::publish::Plan,
+    /// Every planned grade before `--student` / `--missing-only` narrowed it.
+    all_grades: Vec<tata_canvas::publish::PlannedGrade>,
+    already_graded: usize,
+    manifest_check: std::result::Result<(), String>,
+    lock: Option<tata_core::store::RunLock>,
+    blockers: Vec<String>,
+    notes: Vec<String>,
+}
+
+/// What a TA should know about a plan that does not stop it.
+fn publish_notes(plan: &tata_canvas::publish::Plan) -> Vec<String> {
+    let mut notes = Vec::new();
+    if plan.posts_manually {
+        notes.push(
+            "Canvas posts grades for this assignment manually: students see them only after \
+             you post them in the Canvas gradebook"
+                .to_owned(),
+        );
+    }
+    notes
 }
 
 fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {

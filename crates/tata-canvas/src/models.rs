@@ -67,6 +67,10 @@ pub struct Assignment {
     /// The rubric attached for grading, if any.
     #[serde(default)]
     pub rubric_settings: Option<RubricSettings>,
+    /// Grades stay hidden from students until someone posts them in the
+    /// gradebook.
+    #[serde(default)]
+    pub post_manually: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]

@@ -1364,6 +1364,16 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         r.late_deductions.join(", ")
                     );
                 }
+                for note in &r.notes {
+                    println!("note: {note}");
+                }
+                if r.outcome.is_none() && !r.blockers.is_empty() {
+                    println!("\nCannot send yet:");
+                    for b in &r.blockers {
+                        println!("  {b}");
+                    }
+                    return;
+                }
                 match &r.outcome {
                     None | Some(_) if nothing_to_post => println!("\nnothing to post"),
                     None => println!("\nRun again with --yes to send these grades."),
