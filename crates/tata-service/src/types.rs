@@ -550,6 +550,20 @@ pub struct PublishOptions {
     /// rubric.
     #[serde(default)]
     pub no_rubric: bool,
+    /// Post even over grades someone entered on Canvas by hand.
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// A student whose Canvas grade was entered by hand, not by TATA.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct HandGradedRow {
+    pub student_id: u64,
+    pub name: String,
+    /// The score on Canvas now.
+    pub canvas: f64,
+    /// What TATA would post with `overwrite`.
+    pub planned: f64,
 }
 
 /// A publish plan, and its outcome when it was confirmed.
@@ -567,6 +581,9 @@ pub struct PublishReport {
     pub grades: Vec<PublishRow>,
     /// Graded here but not postable, with the reason.
     pub skipped: Vec<(String, String)>,
+    /// Graded on Canvas by hand; left alone unless `overwrite`.
+    #[serde(default)]
+    pub hand_graded: Vec<HandGradedRow>,
     /// Rows with `--missing-only` skipped because Canvas already graded them.
     pub already_graded: usize,
     /// Non-submitters to be marked missing so Canvas's missing policy applies.

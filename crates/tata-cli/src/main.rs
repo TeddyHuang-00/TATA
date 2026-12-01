@@ -201,6 +201,9 @@ enum Command {
         /// rubric.
         #[arg(long)]
         no_rubric: bool,
+        /// Also replace grades someone entered on Canvas by hand.
+        #[arg(long)]
+        overwrite: bool,
     },
     /// Pairs of students whose submissions overlap (--check to recompute).
     Similarity {
@@ -1277,6 +1280,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             missing_only,
             student,
             no_rubric,
+            overwrite,
         } => {
             let service = open(&root, Source::Cli)?;
             for issue in service.settings_issues(target)? {
@@ -1291,6 +1295,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         missing_only,
                         student,
                         no_rubric,
+                        overwrite,
                     },
                 )
                 .await?;
@@ -1338,6 +1343,12 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
                 for (who, why) in &r.skipped {
                     println!("skip {who}: {why}");
+                }
+                if !r.hand_graded.is_empty() {
+                    println!("kept, graded on Canvas by hand (--overwrite replaces):");
+                    for h in &r.hand_graded {
+                        println!("  {:<32} Canvas {} (TATA {})", h.name, h.canvas, h.planned);
+                    }
                 }
                 if !r.late_deductions.is_empty() {
                     println!(

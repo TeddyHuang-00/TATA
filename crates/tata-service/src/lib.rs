@@ -1446,6 +1446,12 @@ impl Service {
         let store = &self.pipeline.store;
         let grades = self.effective_grades(&assignment, &rubric)?;
         let client = self.canvas()?;
+        let manifest = assignment.dir.join("canvas").join("publish.json");
+        let plan_options = tata_canvas::publish::PlanOptions {
+            no_rubric: options.no_rubric,
+            overwrite: options.overwrite,
+            last_posted: last_posted(&manifest),
+        };
         let mut plan = tata_canvas::publish::plan(
             &client,
             key.course_id,
@@ -1453,11 +1459,10 @@ impl Service {
             &rubric,
             coding,
             &grades,
-            options.no_rubric,
+            &plan_options,
         )
         .await
         .map_err(publish_error)?;
-        let manifest = assignment.dir.join("canvas").join("publish.json");
         // A scores-only run makes no rubric claim, so the recorded rubric is
         // not compared.
         if options.confirm && !options.no_rubric {
@@ -1466,25 +1471,7 @@ impl Service {
         // The manifest keeps every planned score, even when this run only
         // touches ungraded rows or one student.
         let all_grades = plan.grades.clone();
-        if let Some(student) = options.student {
-            plan.grades.retain(|g| g.student_id == student);
-            plan.mark_missing.retain(|id| *id == student);
-            plan.skipped.retain(|(id, _)| *id == student);
-            plan.late_deductions.retain(|id| *id == student);
-            if plan.grades.is_empty() && plan.mark_missing.is_empty() && plan.skipped.is_empty() {
-                return Err(ServiceError::Invalid(format!(
-                    "student {student} has no planned grade for this assignment"
-                )));
-            }
-        }
-        let already_graded = if options.missing_only {
-            let total = plan.grades.len();
-            // Excused rows are graded with no score; never regrade them.
-            plan.grades.retain(|g| !g.current.is_graded());
-            total - plan.grades.len()
-        } else {
-            0
-        };
+        let already_graded = narrow_plan(&mut plan, &options)?;
         // Nothing to send: no rubric is created and no manifest is written.
         if options.confirm && plan.grades.is_empty() && plan.mark_missing.is_empty() {
             return Ok(self.publish_report(
@@ -1520,7 +1507,7 @@ impl Service {
             let done = tata_canvas::publish::execute(&client, &plan)
                 .await
                 .map_err(publish_error)?;
-            write_publish_manifest(&assignment, &plan.criteria, &all_grades, &done)?;
+            write_publish_manifest(&assignment, &plan.criteria, &all_grades, &done, &manifest)?;
             Some(publish_outcome(done))
         } else {
             None
@@ -1575,6 +1562,16 @@ impl Service {
                 .skipped
                 .iter()
                 .map(|(id, why)| (name(*id), why.clone()))
+                .collect(),
+            hand_graded: plan
+                .hand_graded
+                .iter()
+                .map(|h| HandGradedRow {
+                    student_id: h.student_id,
+                    name: name(h.student_id),
+                    canvas: h.canvas,
+                    planned: h.planned,
+                })
                 .collect(),
             already_graded,
             mark_missing: plan.mark_missing.iter().map(|id| name(*id)).collect(),
@@ -2173,6 +2170,35 @@ fn check_library_name(name: &str) -> Result<()> {
     }
 }
 
+/// Keeps only what `--student` and `--missing-only` ask for; returns how many
+/// rows were left out because Canvas already graded them.
+fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) -> Result<usize> {
+    if let Some(student) = options.student {
+        plan.grades.retain(|g| g.student_id == student);
+        plan.mark_missing.retain(|id| *id == student);
+        plan.skipped.retain(|(id, _)| *id == student);
+        plan.hand_graded.retain(|h| h.student_id == student);
+        plan.late_deductions.retain(|id| *id == student);
+        if plan.grades.is_empty()
+            && plan.mark_missing.is_empty()
+            && plan.skipped.is_empty()
+            && plan.hand_graded.is_empty()
+        {
+            return Err(ServiceError::Invalid(format!(
+                "student {student} has no planned grade for this assignment"
+            )));
+        }
+    }
+    Ok(if options.missing_only {
+        let total = plan.grades.len();
+        // Excused rows are graded with no score; never regrade them.
+        plan.grades.retain(|g| !g.current.is_graded());
+        total - plan.grades.len()
+    } else {
+        0
+    })
+}
+
 fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {
     match e {
         tata_canvas::publish::PublishError::Canvas(c) => ServiceError::Canvas(c),
@@ -2229,6 +2255,30 @@ fn check_publish_manifest(path: &Path, attached: Option<u64>) -> Result<()> {
     )))
 }
 
+/// The score TATA last posted for each student, from `canvas/publish.json`.
+/// Older manifests without `last_posted` count posted and unchanged rows.
+fn last_posted(path: &Path) -> HashMap<u64, f64> {
+    let Some(manifest) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return HashMap::new();
+    };
+    let Some(rows) = manifest["submissions"].as_object() else {
+        return HashMap::new();
+    };
+    rows.iter()
+        .filter_map(|(id, row)| {
+            let score = row["last_posted"].as_f64().or_else(|| {
+                matches!(row["status"].as_str(), Some("posted" | "unchanged"))
+                    .then(|| row["score"].as_f64())
+                    .flatten()
+            })?;
+            Some((id.parse().ok()?, score))
+        })
+        .collect()
+}
+
 /// Records what this publish did, so a later run can tell whether the
 /// attachment changed. Rows this run never checked are recorded as
 /// `skipped`, never as verified.
@@ -2237,7 +2287,11 @@ fn write_publish_manifest(
     criteria: &[tata_canvas::publish::PublicCriterion],
     grades: &[tata_canvas::publish::PlannedGrade],
     outcome: &tata_canvas::publish::Outcome,
+    path: &Path,
 ) -> Result<()> {
+    // Scores posted by earlier runs stay known, so a partial run does not
+    // make them look entered by hand next time.
+    let mut posted = last_posted(path);
     let status = |student_id: u64| {
         if outcome.posted.contains(&student_id) {
             "posted"
@@ -2262,12 +2316,16 @@ fn write_publish_manifest(
             .iter()
             .map(|g| {
                 let status = status(g.student_id);
+                if status != "skipped" {
+                    posted.insert(g.student_id, g.score);
+                }
                 (
                     g.student_id.to_string(),
                     serde_json::json!({
                         "score": g.score,
                         "status": status,
                         "verified": status != "skipped" && !outcome.failed.contains(&g.student_id),
+                        "last_posted": posted.get(&g.student_id),
                     }),
                 )
             })
@@ -2276,6 +2334,14 @@ fn write_publish_manifest(
         "unchanged": outcome.unchanged,
         "failed": outcome.failed,
     });
+    if let Some(rows) = manifest["submissions"].as_object_mut() {
+        // Students outside this plan keep the score TATA last posted.
+        for (student_id, score) in &posted {
+            rows.entry(student_id.to_string()).or_insert_with(
+                || serde_json::json!({"status": "not planned", "last_posted": score}),
+            );
+        }
+    }
     if outcome.rubric_id.is_none() {
         // Explicit: this publish used no Canvas rubric.
         manifest["rubric"] = serde_json::Value::Null;
@@ -2284,10 +2350,9 @@ fn write_publish_manifest(
     std::fs::create_dir_all(&dir)?;
     let text = serde_json::to_string_pretty(&manifest)
         .map_err(|e| ServiceError::Invalid(format!("cannot encode the publish manifest: {e}")))?;
-    let path = dir.join("publish.json");
     let tmp = path.with_extension("part~");
     std::fs::write(&tmp, text + "\n")?;
-    if let Err(e) = std::fs::rename(&tmp, &path) {
+    if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -2366,6 +2431,29 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn last_posted_reads_new_and_old_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("publish.json");
+        assert!(last_posted(&path).is_empty(), "no manifest yet");
+        std::fs::write(
+            &path,
+            json!({"submissions": {
+                "10": {"score": 9.0, "status": "posted"},
+                "11": {"score": 8.0, "status": "skipped"},
+                "12": {"score": 7.0, "status": "skipped", "last_posted": 6.5},
+                "13": {"status": "not planned", "last_posted": 5.0}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let posted = last_posted(&path);
+        assert_eq!(posted.get(&10), Some(&9.0), "old manifests: posted rows");
+        assert_eq!(posted.get(&11), None, "a skipped row was never sent");
+        assert_eq!(posted.get(&12), Some(&6.5), "kept from an earlier run");
+        assert_eq!(posted.get(&13), Some(&5.0));
+    }
 
     /// Canvas JSON as the store holds it (mirrors `record_metadata`).
     fn sub(value: serde_json::Value) -> Submission {

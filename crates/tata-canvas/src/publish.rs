@@ -281,10 +281,93 @@ pub struct Plan {
     pub grades: Vec<PlannedGrade>,
     /// Graded locally but not postable, with the reason.
     pub skipped: Vec<(u64, String)>,
+    /// Graded on Canvas with a score TATA did not post (someone entered it
+    /// by hand): left alone unless the plan overwrites.
+    pub hand_graded: Vec<HandGraded>,
     /// Never submitted: marked "missing" so Canvas's missing policy applies.
     pub mark_missing: Vec<u64>,
     /// Already carry a late deduction on Canvas (kept on re-post).
     pub late_deductions: Vec<u64>,
+}
+
+/// A student whose Canvas grade someone entered by hand.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HandGraded {
+    pub student_id: u64,
+    /// The score on Canvas now.
+    pub canvas: f64,
+    /// What TATA would post.
+    pub planned: f64,
+}
+
+/// Choices that shape a plan.
+#[derive(Clone, Debug, Default)]
+pub struct PlanOptions {
+    /// Scores only: no Canvas rubric is read, created, or verified.
+    pub no_rubric: bool,
+    /// Post even over grades someone entered on Canvas by hand.
+    pub overwrite: bool,
+    /// The score TATA last posted for each student; a Canvas score that is
+    /// not one of these was entered by someone else.
+    pub last_posted: HashMap<u64, f64>,
+}
+
+/// Where one locally graded student lands in a plan.
+enum Placement {
+    Post(PlannedGrade),
+    Skip(String),
+    Hand(HandGraded),
+}
+
+fn place(
+    grade: &StudentGrade,
+    sub: Option<&models::Submission>,
+    criteria: &[PublicCriterion],
+    options: &PlanOptions,
+) -> Result<Placement, PublishError> {
+    let Some(sub) = sub else {
+        return Ok(Placement::Skip("not in the Canvas roster".to_owned()));
+    };
+    if sub.excused.unwrap_or(false) {
+        return Ok(Placement::Skip("excused on Canvas".to_owned()));
+    }
+    if sub.submitted_at.is_none() {
+        return Ok(Placement::Skip("no submission on Canvas".to_owned()));
+    }
+    let mut per = Vec::with_capacity(criteria.len());
+    for (criterion, (level, feedback)) in criteria.iter().zip(&grade.ratings) {
+        let points = criterion.points_for(level).ok_or_else(|| {
+            PublishError::Mismatch(format!(
+                "student {}: '{level}' is not a rating of '{}'",
+                grade.student_id, criterion.name
+            ))
+        })?;
+        per.push((
+            points,
+            feedback.clone().unwrap_or_default().trim().to_owned(),
+        ));
+    }
+    let score = round2(per.iter().map(|(p, _)| p).sum());
+    if !options.overwrite
+        && let Some(canvas) = sub.entered_score
+        && (canvas - score).abs() > EPS
+        && options
+            .last_posted
+            .get(&grade.student_id)
+            .is_none_or(|posted| (posted - canvas).abs() > EPS)
+    {
+        return Ok(Placement::Hand(HandGraded {
+            student_id: grade.student_id,
+            canvas,
+            planned: score,
+        }));
+    }
+    Ok(Placement::Post(PlannedGrade {
+        student_id: grade.student_id,
+        score,
+        criteria: per,
+        current: CanvasRow::from(sub),
+    }))
 }
 
 /// Reads Canvas and builds the plan. Writes nothing.
@@ -295,8 +378,9 @@ pub async fn plan(
     rubric: &Rubric,
     coding: bool,
     grades: &[StudentGrade],
-    no_rubric: bool,
+    options: &PlanOptions,
 ) -> Result<Plan, PublishError> {
+    let no_rubric = options.no_rubric;
     let assignment = client.assignment(course_id, assignment_id).await?;
     let points_possible = assignment
         .points_possible
@@ -316,38 +400,18 @@ pub async fn plan(
 
     let mut planned = Vec::new();
     let mut skipped = Vec::new();
+    let mut hand_graded = Vec::new();
     for grade in grades {
-        let Some(sub) = submissions.get(&grade.student_id) else {
-            skipped.push((grade.student_id, "not in the Canvas roster".to_owned()));
-            continue;
-        };
-        if sub.excused.unwrap_or(false) {
-            skipped.push((grade.student_id, "excused on Canvas".to_owned()));
-            continue;
+        match place(
+            grade,
+            submissions.get(&grade.student_id),
+            &criteria,
+            options,
+        )? {
+            Placement::Post(row) => planned.push(row),
+            Placement::Skip(why) => skipped.push((grade.student_id, why)),
+            Placement::Hand(row) => hand_graded.push(row),
         }
-        if sub.submitted_at.is_none() {
-            skipped.push((grade.student_id, "no submission on Canvas".to_owned()));
-            continue;
-        }
-        let mut per = Vec::with_capacity(criteria.len());
-        for (criterion, (level, feedback)) in criteria.iter().zip(&grade.ratings) {
-            let points = criterion.points_for(level).ok_or_else(|| {
-                PublishError::Mismatch(format!(
-                    "student {}: '{level}' is not a rating of '{}'",
-                    grade.student_id, criterion.name
-                ))
-            })?;
-            per.push((
-                points,
-                feedback.clone().unwrap_or_default().trim().to_owned(),
-            ));
-        }
-        planned.push(PlannedGrade {
-            student_id: grade.student_id,
-            score: round2(per.iter().map(|(p, _)| p).sum()),
-            criteria: per,
-            current: CanvasRow::from(sub),
-        });
     }
     let mut mark_missing: Vec<u64> = submissions
         .values()
@@ -385,6 +449,7 @@ pub async fn plan(
         no_rubric,
         grades: planned,
         skipped,
+        hand_graded,
         mark_missing,
         late_deductions,
     })
@@ -776,6 +841,14 @@ mod tests {
         }
     }
 
+    /// Options for a plan where TATA itself posted `score` for `student`.
+    fn posted(student: u64, score: f64) -> PlanOptions {
+        PlanOptions {
+            last_posted: HashMap::from([(student, score)]),
+            ..PlanOptions::default()
+        }
+    }
+
     async fn canvas_with(existing_rubric: bool, submissions: serde_json::Value) -> MockServer {
         canvas_then(existing_rubric, submissions.clone(), submissions).await
     }
@@ -882,7 +955,7 @@ mod tests {
                 grade(10, "partial", "correct"),
                 grade(11, "correct", "correct"),
             ],
-            false,
+            &posted(10, 9.0),
         )
         .await
         .unwrap();
@@ -906,6 +979,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn grades_entered_on_canvas_by_hand_are_kept_unless_overwritten() {
+        let server = canvas(false).await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let grades = [grade(10, "correct", "correct")];
+        let kept = plan(
+            &client,
+            1,
+            2,
+            &rubric(),
+            true,
+            &grades,
+            &PlanOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            kept.grades.is_empty(),
+            "9 on Canvas was never posted by TATA"
+        );
+        assert_eq!(
+            kept.hand_graded,
+            vec![HandGraded {
+                student_id: 10,
+                canvas: 9.0,
+                planned: 10.0
+            }]
+        );
+        let ours = plan(&client, 1, 2, &rubric(), true, &grades, &posted(10, 9.0))
+            .await
+            .unwrap();
+        assert_eq!(ours.grades.len(), 1, "TATA posted the 9 itself");
+        let forced = PlanOptions {
+            overwrite: true,
+            ..PlanOptions::default()
+        };
+        let over = plan(&client, 1, 2, &rubric(), true, &grades, &forced)
+            .await
+            .unwrap();
+        assert_eq!((over.grades.len(), over.hand_graded.len()), (1, 0));
+    }
+
+    #[tokio::test]
     async fn only_unmarked_non_submitters_are_marked_missing() {
         let server = canvas_with(
             false,
@@ -919,7 +1034,7 @@ mod tests {
         )
         .await;
         let client = CanvasClient::new(&server.uri(), "t").unwrap();
-        let plan = plan(&client, 1, 2, &rubric(), true, &[], false)
+        let plan = plan(&client, 1, 2, &rubric(), true, &[], &PlanOptions::default())
             .await
             .unwrap();
         assert_eq!(
@@ -946,7 +1061,7 @@ mod tests {
             &rubric(),
             true,
             &[grade(10, "correct", "correct")],
-            false,
+            &PlanOptions::default(),
         )
         .await
         .unwrap();
@@ -979,7 +1094,7 @@ mod tests {
             &rubric(),
             true,
             &[grade(10, "correct", "correct")],
-            false,
+            &PlanOptions::default(),
         )
         .await
         .unwrap();
@@ -1020,7 +1135,7 @@ mod tests {
             &rubric(),
             true,
             &[grade(10, "correct", "correct")],
-            false,
+            &posted(10, 9.0),
         )
         .await
         .unwrap();
@@ -1107,7 +1222,7 @@ mod tests {
             &rubric(),
             true,
             &[grade(10, "correct", "correct")],
-            false,
+            &PlanOptions::default(),
         )
         .await
         .unwrap();
@@ -1159,6 +1274,7 @@ mod tests {
                 },
             }],
             skipped: Vec::new(),
+            hand_graded: Vec::new(),
             mark_missing: Vec::new(),
             late_deductions: Vec::new(),
         };
@@ -1197,7 +1313,7 @@ mod tests {
             &rubric(),
             true,
             &[grade(10, "correct", "correct")],
-            false,
+            &posted(10, 9.0),
         )
         .await
         .unwrap();
