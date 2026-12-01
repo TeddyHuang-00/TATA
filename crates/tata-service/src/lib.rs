@@ -1387,14 +1387,15 @@ impl Service {
     // ----- publishing -----
 
     /// Every graded student's ratings and feedback in effect (TA edits
-    /// applied).
+    /// applied), and the students whose grade no longer fits the rubric.
     fn effective_grades(
         &self,
         assignment: &Assignment,
         rubric: &tata_core::rubric::Rubric,
-    ) -> Result<Vec<tata_canvas::publish::StudentGrade>> {
+    ) -> Result<(Vec<tata_canvas::publish::StudentGrade>, Vec<u64>)> {
         let store = &self.pipeline.store;
         let mut grades = Vec::new();
+        let mut stale = Vec::new();
         for (student_id, record) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
             let Ok(scored) = tata_pipeline::score_student(
                 store,
@@ -1404,7 +1405,8 @@ impl Service {
                 &record.response,
             )?
             else {
-                continue; // stale against the rubric; the status view says to regrade
+                stale.push(student_id);
+                continue;
             };
             grades.push(tata_canvas::publish::StudentGrade {
                 student_id,
@@ -1416,7 +1418,36 @@ impl Service {
                     .collect(),
             });
         }
-        Ok(grades)
+        Ok((grades, stale))
+    }
+
+    /// Students a plan cannot post because TATA has no current grade for
+    /// them: the rubric changed after grading, or they submitted on Canvas
+    /// but were never graded.
+    fn ungradeable(
+        &self,
+        assignment: &Assignment,
+        graded: &[tata_canvas::publish::StudentGrade],
+        stale: &[u64],
+    ) -> Result<Vec<(u64, String)>> {
+        let mut out: Vec<(u64, String)> = stale
+            .iter()
+            .map(|id| {
+                (
+                    *id,
+                    "the rubric changed after grading; grade again".to_owned(),
+                )
+            })
+            .collect();
+        for sub in self.pipeline.store.submissions(assignment.id)? {
+            let known = graded.iter().any(|g| g.student_id == sub.student_id)
+                || stale.contains(&sub.student_id);
+            if sub.submitted_at.is_some() && !sub.excused && !known {
+                out.push((sub.student_id, "submitted but not graded yet".to_owned()));
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
     }
 
     /// Plans publishing an assignment's grades to Canvas. Nothing is sent
@@ -1444,7 +1475,7 @@ impl Service {
         // Correct/Partial/Incorrect.
         let coding = settings.publish.labels.coding(&settings.grading.prompts);
         let store = &self.pipeline.store;
-        let grades = self.effective_grades(&assignment, &rubric)?;
+        let (grades, stale) = self.effective_grades(&assignment, &rubric)?;
         let client = self.canvas()?;
         let manifest = assignment.dir.join("canvas").join("publish.json");
         let plan_options = tata_canvas::publish::PlanOptions {
@@ -1464,6 +1495,8 @@ impl Service {
         )
         .await
         .map_err(publish_error)?;
+        plan.skipped
+            .extend(self.ungradeable(&assignment, &grades, &stale)?);
         // A scores-only run makes no rubric claim, so the recorded rubric is
         // not compared.
         if options.confirm && !options.no_rubric {

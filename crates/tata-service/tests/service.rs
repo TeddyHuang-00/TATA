@@ -777,6 +777,75 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
 
 /// Canvas whose attached 4-point rubric has nothing in common with the local
 /// 10-point one (the v1-era shape).
+#[tokio::test]
+async fn publishing_lists_students_it_has_no_current_grade_for() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    // Alan submitted after the run; Ada's grade predates a new criterion.
+    service
+        .pipeline()
+        .store
+        .upsert_submissions(
+            2,
+            &[Submission {
+                student_id: 11,
+                submitted_at: Some("2026-11-02T00:00:00Z".into()),
+                ..Submission::default()
+            }],
+        )
+        .unwrap();
+    std::fs::write(
+        dir.path().join("library/rubrics/lab.toml"),
+        "[[criterion]]\nname = 'Q1'\ndesc = 'Loads data'\nrating = 'binary'\npts = 6\n\
+         [[criterion]]\nname = 'Style'\ndesc = 'Readable'\nrating = 'ternary'\npts = 4\n\
+         [[criterion]]\nname = 'Tests'\ndesc = 'Has tests'\nrating = 'binary'\npts = 2\n",
+    )
+    .unwrap();
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 12})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
+            {"user_id": 11, "submitted_at": "2026-11-02T00:00:00Z"}
+        ])))
+        .mount(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let plan = publisher
+        .publish_grades(KEY, PublishOptions::default())
+        .await
+        .unwrap();
+    assert!(plan.grades.is_empty());
+    assert_eq!(
+        plan.skipped,
+        [
+            (
+                "Ada Lovelace".to_owned(),
+                "the rubric changed after grading; grade again".to_owned()
+            ),
+            (
+                "Alan Turing".to_owned(),
+                "submitted but not graded yet".to_owned()
+            )
+        ]
+    );
+}
+
 async fn mismatched_rubric_canvas() -> MockServer {
     let canvas = MockServer::start().await;
     Mock::given(wiremock::matchers::method("GET"))
