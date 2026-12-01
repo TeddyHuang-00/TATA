@@ -473,9 +473,9 @@ impl Render for SetupView {
                                 .border_color(theme.colors.border);
                             for a in list {
                                 let done = imported.contains(&a.id);
+                                let busy = self.state.read(cx).importing.contains(&a.id);
                                 let state = self.state.clone();
-                                let (course_id, course_name) = (course.id, course.name.clone());
-                                let (aid, aname) = (a.id, a.name.clone());
+                                let (course_id, aid) = (course.id, a.id);
                                 rows = rows.child(
                                     div()
                                         .flex()
@@ -507,7 +507,13 @@ impl Render for SetupView {
                                         .child(
                                             Button::new(
                                                 SharedString::from(format!("import-{aid}")),
-                                                if done { "Imported" } else { "Import" },
+                                                if done {
+                                                    "Imported"
+                                                } else if busy {
+                                                    "Importing…"
+                                                } else {
+                                                    "Import"
+                                                },
                                             )
                                             .size(ControlSize::Sm)
                                             .icon(if done {
@@ -520,13 +526,15 @@ impl Render for SetupView {
                                             } else {
                                                 ButtonVariant::Secondary
                                             })
-                                            .disabled(done)
+                                            .disabled(done || busy)
                                             .on_click(
                                                 move |_, _, cx| {
                                                     state.update(cx, |s, cx| {
                                                         s.import(
-                                                            (course_id, &course_name),
-                                                            (aid, &aname),
+                                                            tata_service::AssignmentKey {
+                                                                course_id,
+                                                                assignment_id: aid,
+                                                            },
                                                             cx,
                                                         );
                                                     });

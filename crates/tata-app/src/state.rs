@@ -304,6 +304,8 @@ pub struct AppState {
     pub panel_height: f32,
     /// Bumped when Canvas's submissions change from inside the app.
     pub canvas_revision: u64,
+    /// Assignments being imported right now.
+    pub importing: std::collections::BTreeSet<u64>,
     /// A newer release of TATA, when one was found at startup.
     pub update: Option<UpdateState>,
     pub pipeline: Option<Pipeline>,
@@ -387,6 +389,7 @@ impl AppState {
             panel_width: prefs.panel_width.unwrap_or(PANEL_WIDTH.1),
             panel_height: prefs.panel_height.unwrap_or(PANEL_HEIGHT.1),
             canvas_revision: 0,
+            importing: std::collections::BTreeSet::new(),
             update: None,
             pipeline: None,
             service: None,
@@ -634,18 +637,32 @@ impl AppState {
     }
 
     /// Adds a Canvas course and one of its assignments to the workspace.
-    pub fn import(&mut self, course: (u64, &str), assignment: (u64, &str), cx: &mut Context<Self>) {
-        let Some(pipeline) = &self.pipeline else {
+    /// Imports a Canvas assignment the way the CLI and MCP do: Canvas is
+    /// asked for the course and assignment, then the folders are created.
+    pub fn import(&mut self, key: tata_service::AssignmentKey, cx: &mut Context<Self>) {
+        let Some(service) = self.service.clone() else {
             return;
         };
-        let ws = &pipeline.workspace;
-        let result = ws
-            .add_course(course.0, course.1)
-            .and_then(|c| ws.add_assignment(&c, assignment.0, assignment.1));
-        if let Err(e) = result {
-            self.fail(&e.to_string(), cx);
+        if !self.importing.insert(key.assignment_id) {
+            return;
         }
-        self.reload(cx);
+        cx.notify();
+        run_io(
+            cx,
+            async move {
+                service
+                    .import_assignment(key)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |state: &mut Self, result, cx| {
+                state.importing.remove(&key.assignment_id);
+                if let Err(e) = result {
+                    state.fail(&e, cx);
+                }
+                state.reload(cx);
+            },
+        );
     }
 
     /// Opens (creating if needed) a workspace and remembers it.
