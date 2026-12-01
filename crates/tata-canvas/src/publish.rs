@@ -150,17 +150,24 @@ pub fn build_criteria(
         .iter()
         .zip(snapped)
         .map(|(criterion, pts)| {
+            // Points per level follow the criterion's own (snapped) points,
+            // so its top level is worth exactly the criterion.
+            let factor = if criterion.pts > 0.0 {
+                pts / criterion.pts
+            } else {
+                scale
+            };
             let public = Criterion {
                 pts,
                 custom_scale: criterion
                     .custom_scale
                     .as_ref()
-                    .map(|s| s.iter().map(|v| round2(v * scale)).collect()),
+                    .map(|s| s.iter().map(|v| round2(v * factor)).collect()),
                 levels: criterion
                     .levels
                     .iter()
                     .map(|l| CustomLevel {
-                        points: round2(l.points * scale),
+                        points: round2(l.points * factor),
                         ..l.clone()
                     })
                     .collect(),
@@ -1219,6 +1226,21 @@ mod tests {
         );
         let form = rubric_form(&canvas_criteria(&c, None, None, false), 42, "Lab 1");
         assert!(form.iter().all(|(_, v)| !v.contains("secret")));
+    }
+
+    #[test]
+    fn scaled_levels_never_exceed_their_snapped_criterion() {
+        let rubric: Rubric = "[[criterion]]\nname='A'\ndesc='d'\npts=4\nrating='levels'\n\
+            [[criterion.level]]\nlabel='None'\npoints=0\n[[criterion.level]]\nlabel='Most'\npoints=3\n\
+            [[criterion.level]]\nlabel='All'\npoints=4\n\
+            [[criterion]]\nname='B'\ndesc='d'\npts=8\nrating='binary'\n"
+            .parse()
+            .unwrap();
+        let c = build_criteria(&rubric, 11.0, false).unwrap();
+        assert_eq!((c[0].points, c[1].points), (3.5, 7.5));
+        let top = c[0].ratings[0].points;
+        assert_eq!(top, c[0].points, "the top level is the criterion's points");
+        assert_eq!(c[0].ratings[1].points, 2.63, "3 × 3.5 / 4, rounded");
     }
 
     #[test]
