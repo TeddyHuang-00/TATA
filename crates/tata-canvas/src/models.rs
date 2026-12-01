@@ -71,11 +71,18 @@ pub struct Assignment {
     /// gradebook.
     #[serde(default)]
     pub post_manually: Option<bool>,
+    /// The attached rubric's criteria, with their rating ids.
+    #[serde(default)]
+    pub rubric: Option<Vec<RubricCriterion>>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct RubricSettings {
     pub id: u64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub points_possible: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -175,7 +182,7 @@ pub struct AssessedCriterion {
 }
 
 /// A rubric as Canvas returns it.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Rubric {
     pub id: u64,
     #[serde(default)]
@@ -185,14 +192,42 @@ pub struct Rubric {
     pub data: Vec<RubricCriterion>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct RubricCriterion {
     /// String id such as `_4367`; keys the rubric assessment.
     pub id: String,
+    /// The criterion's name as students see it.
     #[serde(default)]
     pub description: String,
+    /// Its longer explanation, also shown to students.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub long_description: String,
     #[serde(default)]
     pub points: f64,
+    /// Points may fall anywhere between ratings.
+    #[serde(default)]
+    pub criterion_use_range: bool,
+    /// Set for a criterion that measures a learning outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_outcome_id: Option<serde_json::Value>,
+    /// Highest first, as Canvas lists them.
+    #[serde(default)]
+    pub ratings: Vec<RubricRating>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct RubricRating {
+    pub id: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub long_description: String,
+    #[serde(default)]
+    pub points: f64,
+}
+
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 impl Submission {

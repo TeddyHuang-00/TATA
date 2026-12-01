@@ -91,12 +91,70 @@ pub struct CanvasAssignment {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct GradingSetup {
     pub rubric: Option<String>,
+    /// The rubric attached on Canvas (as of the last fetch) and what TATA
+    /// suggests doing with it.
+    #[serde(default)]
+    pub canvas_rubric: Option<CanvasRubricInfo>,
     pub provider: Option<String>,
     pub prompts: Vec<String>,
     pub max_parallel: u32,
     pub visual_evaluation: bool,
     /// What must still be chosen before grading (e.g. "rubric").
     pub missing: Vec<String>,
+}
+
+/// A rubric attached to the assignment on Canvas.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct CanvasRubricInfo {
+    pub id: u64,
+    pub title: String,
+    pub points: f64,
+    /// Criterion names with their points, as on Canvas.
+    pub criteria: Vec<(String, f64)>,
+    /// Criteria with no description and no level descriptions on Canvas: the
+    /// model needs notes for them.
+    pub without_notes: Vec<String>,
+    /// The library rubric linked to it, if any.
+    pub linked_to: Option<String>,
+    /// What TATA suggests.
+    pub suggestion: RubricSuggestion,
+}
+
+/// What to do about a rubric on Canvas.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RubricSuggestion {
+    /// Already linked to the rubric this assignment grades with.
+    None,
+    /// Grade with the Canvas rubric: import it (and fill missing notes).
+    Import,
+    /// The assignment's rubric already matches it: link the two.
+    Link,
+}
+
+/// Importing a Canvas rubric into the library.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+pub struct ImportRubricOptions {
+    /// Library name; defaults to the Canvas title (made unique).
+    #[serde(default)]
+    pub save_as: Option<String>,
+    /// Leave criteria without notes as they are instead of having the
+    /// assignment's model write them.
+    #[serde(default)]
+    pub no_fill: bool,
+}
+
+/// What an import did.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct RubricImport {
+    pub saved_as: String,
+    pub rubric: RubricView,
+    /// Criteria the model wrote notes for.
+    pub filled: Vec<String>,
+    /// Criteria still without notes (no model chosen, or `no_fill`).
+    pub without_notes: Vec<String>,
+    /// What was adjusted to make it gradable.
+    pub notes: Vec<String>,
 }
 
 /// A model to add (or replace) in the library.

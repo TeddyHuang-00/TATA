@@ -195,6 +195,142 @@ pub async fn draft_rubric(
     })
 }
 
+const FILL_PROMPT: &str = "You are a teaching assistant writing private grading notes for an \
+automated grader. The rubric below was written by the instructor on Canvas; students see its \
+criterion names and level labels, never these notes. For each criterion you are asked about, \
+write:
+- desc: what a submission must do to earn this criterion's top level, specific enough to locate \
+the relevant part of an answer, at most four sentences. Base it only on the assignment \
+description and the rubric; never require anything the assignment does not ask for.
+- one guidance line per level label (copy each label exactly): when to choose that level, in \
+the assignment's own terms.
+Never rename criteria or levels, and never mention points.";
+
+#[derive(Debug, Deserialize, Instructor, Serialize)]
+#[llm(description = "When to choose one level of a criterion.")]
+struct FilledLevel {
+    #[llm(description = "The level's label, copied exactly.")]
+    label: String,
+    #[llm(description = "One sentence: when to choose this level.")]
+    guidance: String,
+}
+
+#[derive(Debug, Deserialize, Instructor, Serialize)]
+#[llm(description = "Grading notes for one criterion.")]
+struct FilledCriterion {
+    #[llm(description = "The criterion's name, copied exactly.")]
+    name: String,
+    #[llm(description = "What earns the top level, at most four sentences.")]
+    desc: String,
+    #[llm(description = "One entry per level label.")]
+    levels: Vec<FilledLevel>,
+}
+
+#[derive(Debug, Deserialize, Instructor, Serialize)]
+#[llm(description = "Grading notes for the criteria asked about.")]
+struct FilledRubric {
+    #[llm(description = "One entry per criterion asked about.")]
+    criteria: Vec<FilledCriterion>,
+}
+
+/// The rubric as the model sees it: names, points, levels, and any notes.
+fn rubric_text(rubric: &Rubric) -> String {
+    let mut text = String::new();
+    for c in &rubric.criteria {
+        let _ = writeln!(
+            text,
+            "- {} ({} pts){}",
+            c.name,
+            tata_core::rubric::fmt_pts(c.pts),
+            if c.desc.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", c.desc)
+            }
+        );
+        for level in c.levels().iter().rev() {
+            let _ = writeln!(text, "    level \"{}\"", level.label);
+        }
+    }
+    text
+}
+
+/// Has `provider` write the missing notes for the criteria named in `gaps`.
+///
+/// Notes are criterion descriptions and level guidance. Text that is already
+/// there is kept; names, labels, and points never change. Returns the rubric
+/// and the criteria that gained notes.
+pub async fn fill_gaps(
+    provider: &Provider,
+    api_key: Option<String>,
+    assignment: &str,
+    mut rubric: Rubric,
+    gaps: &[String],
+) -> Result<(Rubric, Vec<String>), RubricGenError> {
+    if gaps.is_empty() {
+        return Ok((rubric, Vec::new()));
+    }
+    let client = client(provider, api_key)?;
+    let message = format!(
+        "Assignment Description:\n{assignment}\n\nRubric:\n{}\nWrite notes for: {}",
+        rubric_text(&rubric),
+        gaps.join("; ")
+    );
+    let filled: FilledRubric = client
+        .with_system(FILL_PROMPT)
+        .extract(&message)
+        .await
+        .map_err(|e| RubricGenError::Llm(e.to_string()))?;
+    let names = merge_notes(&mut rubric, gaps, filled)?;
+    Ok((rubric, names))
+}
+
+/// Puts the model's notes into empty fields of the criteria asked about.
+fn merge_notes(
+    rubric: &mut Rubric,
+    gaps: &[String],
+    filled: FilledRubric,
+) -> Result<Vec<String>, RubricGenError> {
+    let mut names = Vec::new();
+    for note in filled.criteria {
+        let wanted = gaps
+            .iter()
+            .any(|g| g.eq_ignore_ascii_case(note.name.trim()));
+        let Some(criterion) = rubric
+            .criteria
+            .iter_mut()
+            .find(|c| wanted && c.name.eq_ignore_ascii_case(note.name.trim()))
+        else {
+            continue;
+        };
+        let mut changed = criterion.desc.trim().is_empty() && !note.desc.trim().is_empty();
+        if changed {
+            note.desc.trim().clone_into(&mut criterion.desc);
+        }
+        for level in &mut criterion.levels {
+            if !level.guidance.is_empty() {
+                continue;
+            }
+            if let Some(found) = note
+                .levels
+                .iter()
+                .find(|l| l.label.trim().eq_ignore_ascii_case(level.label.trim()))
+                .filter(|l| !l.guidance.trim().is_empty())
+            {
+                found.guidance.trim().clone_into(&mut level.guidance);
+                changed = true;
+            }
+        }
+        if changed {
+            names.push(criterion.name.clone());
+        }
+    }
+    if let Err(e) = rubric.validate() {
+        return Err(RubricGenError::Invalid(e.to_string()));
+    }
+    Ok(names)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};

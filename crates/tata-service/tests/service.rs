@@ -15,8 +15,9 @@ use tata_core::{
 };
 use tata_pipeline::{Secrets, Sink};
 use tata_service::{
-    AssignmentKey, JobState, OverrideRequest, PublishOptions, PublishReport, RunOptions, Service,
-    ServiceError, SettingsLevel, SettingsPatch, StageName, StageState, StatusRequest,
+    AssignmentKey, ImportRubricOptions, JobState, OverrideRequest, PublishOptions, PublishReport,
+    RubricSuggestion, RunOptions, Service, ServiceError, SettingsLevel, SettingsPatch, StageName,
+    StageState, StatusRequest,
 };
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -1989,6 +1990,164 @@ async fn models_are_added_from_a_preset_or_an_address() {
         .unwrap();
     let err = service.delete_provider("mock").unwrap_err().to_string();
     assert!(err.contains("still used"), "a model in use stays: {err}");
+}
+
+/// Canvas with a rubric attached to assignment 2: one criterion with a
+/// description, one without.
+async fn canvas_with_rubric(dir: &std::path::Path) -> MockServer {
+    use wiremock::matchers::method;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 2, "name": "Lab", "points_possible": 10,
+            "description": "<p>Load data.csv and plot the yearly trend.</p>",
+            "rubric_settings": {"id": 77, "title": "Lab: rubric!", "points_possible": 10},
+            "rubric": [
+                {"id": "_a", "description": "Loads data", "points": 6,
+                 "long_description": "Reads data.csv with pandas.",
+                 "ratings": [
+                    {"id": "r1", "description": "Full marks", "points": 6},
+                    {"id": "r2", "description": "Partly", "points": 3},
+                    {"id": "r3", "description": "No marks", "points": 0}]},
+                {"id": "_b", "description": "Plots", "points": 4, "long_description": "",
+                 "ratings": [
+                    {"id": "r4", "description": "Clear plot", "points": 4},
+                    {"id": "r5", "description": "No plot", "points": 0}]}
+            ]
+        })))
+        .mount(&canvas)
+        .await;
+    canvas
+}
+
+#[tokio::test]
+async fn a_canvas_rubric_is_offered_imported_with_notes_and_linked() {
+    let (dir, _llm, _service) = fixture().await;
+    let _canvas = canvas_with_rubric(dir.path()).await;
+    let model = MockServer::start().await;
+    let notes = json!({"criteria": [{
+        "name": "Plots", "desc": "A line plot of the yearly mean.",
+        "levels": [{"label": "Clear plot", "guidance": "Trend visible, axes labelled."},
+                   {"label": "No plot", "guidance": "Nothing plotted."}]
+    }]});
+    Mock::given(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "x", "object": "chat.completion", "created": 0, "model": "m",
+            "choices": [{"index": 0, "finish_reason": "stop",
+                         "message": {"role": "assistant", "content": notes.to_string()}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+        })))
+        .mount(&model)
+        .await;
+    std::fs::write(
+        dir.path().join("library/providers/notes.toml"),
+        format!(
+            "base_url = '{}/v1'\nmodel = 'm'\nmode = 'json'\n",
+            model.uri()
+        ),
+    )
+    .unwrap();
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Gui).unwrap();
+    ta.set_grading_setup(
+        KEY,
+        &SettingsPatch {
+            provider: Some("notes".into()),
+            ..SettingsPatch::default()
+        },
+    )
+    .unwrap();
+
+    let offer = ta.refresh_canvas_rubric(KEY).await.unwrap().unwrap();
+    assert_eq!(offer.suggestion, RubricSuggestion::Import);
+    assert_eq!(offer.without_notes, ["Plots"]);
+    assert_eq!(
+        ta.grading_setup(KEY).unwrap().canvas_rubric.unwrap().id,
+        77,
+        "remembered without reading Canvas again"
+    );
+
+    let done = ta
+        .import_canvas_rubric(KEY, &ImportRubricOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(done.saved_as, "Lab rubric");
+    assert_eq!(done.filled, ["Plots"]);
+    assert_eq!(done.without_notes, Vec::<String>::new());
+    let rubric = ta.rubric("Lab rubric").unwrap();
+    assert_eq!(
+        rubric.criteria[1].description,
+        "A line plot of the yearly mean."
+    );
+    assert_eq!(
+        rubric.criteria[0].levels,
+        [
+            ("Full marks".to_owned(), 6.0),
+            ("Partly".to_owned(), 3.0),
+            ("No marks".to_owned(), 0.0)
+        ]
+    );
+    assert!(rubric.toml.contains("Trend visible"));
+    let setup = ta.grading_setup(KEY).unwrap();
+    assert_eq!(setup.rubric.as_deref(), Some("Lab rubric"));
+    assert_eq!(
+        setup.canvas_rubric.unwrap().suggestion,
+        RubricSuggestion::None,
+        "linked now"
+    );
+    let link = ta.rubric_link(KEY).unwrap().unwrap();
+    assert_eq!(
+        (link.rubric_id, link.criteria[1].canvas_id.as_str()),
+        (77, "_b")
+    );
+
+    // Importing again finds the same rubric under the same name.
+    let again = ta
+        .import_canvas_rubric(
+            KEY,
+            &ImportRubricOptions {
+                no_fill: true,
+                ..ImportRubricOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(again.saved_as, "Lab rubric 2", "different text: the notes");
+    assert_eq!(again.without_notes, ["Plots"]);
+}
+
+#[tokio::test]
+async fn a_matching_local_rubric_is_linked_instead_of_imported() {
+    let (dir, _llm, service) = fixture().await;
+    let _canvas = canvas_with_rubric(dir.path()).await;
+    std::fs::write(
+        dir.path().join("library/rubrics/same.toml"),
+        "[[criterion]]\nname='Loads data'\ndesc='d'\nrating='ternary'\npts=6\n\
+         [[criterion]]\nname='Plots'\ndesc='d'\nrating='binary'\npts=4\n",
+    )
+    .unwrap();
+    service
+        .set_grading_setup(
+            KEY,
+            &SettingsPatch {
+                rubric: Some("same".into()),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let offer = ta.refresh_canvas_rubric(KEY).await.unwrap().unwrap();
+    assert_eq!(offer.suggestion, RubricSuggestion::Link);
+    let linked = ta.link_canvas_rubric(KEY).await.unwrap();
+    assert_eq!(
+        (linked.suggestion, linked.linked_to.as_deref()),
+        (RubricSuggestion::None, Some("same"))
+    );
 }
 
 #[tokio::test]

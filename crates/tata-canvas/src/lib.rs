@@ -13,3 +13,4 @@ pub use client::{CanvasClient, CanvasError};
 pub use params::SubmissionParams;
 pub mod fetch;
 pub mod publish;
+pub mod rubric;

@@ -222,8 +222,19 @@ impl Service {
     // ----- one assignment -----
 
     pub fn grading_setup(&self, key: AssignmentKey) -> Result<GradingSetup> {
-        let settings = self.workspace().settings(&self.assignment(key)?)?;
+        let assignment = self.assignment(key)?;
+        let settings = self.workspace().settings(&assignment)?;
+        let canvas_rubric = read_json::<tata_canvas::rubric::CanvasRubric>(
+            &assignment
+                .dir
+                .join("canvas")
+                .join(tata_canvas::rubric::ATTACHED_FILE),
+        )
+        .map(|canvas| {
+            self.canvas_rubric_info(&assignment, settings.grading.rubric.as_deref(), &canvas)
+        });
         Ok(GradingSetup {
+            canvas_rubric,
             missing: settings
                 .missing_for_grading()
                 .into_iter()
@@ -1033,6 +1044,296 @@ impl Service {
             Err(tata_core::rubric::RubricError::Invalid(problems)) => problems,
             Err(e) => vec![e.to_string()],
         }
+    }
+
+    // ----- rubrics on Canvas -----
+
+    /// The link between this assignment's rubric and the Canvas one, if any.
+    pub fn rubric_link(
+        &self,
+        key: AssignmentKey,
+    ) -> Result<Option<tata_canvas::rubric::RubricLink>> {
+        Ok(read_json(&link_path(&self.assignment(key)?)))
+    }
+
+    /// What a Canvas rubric is, and what TATA suggests doing with it.
+    fn canvas_rubric_info(
+        &self,
+        assignment: &Assignment,
+        local: Option<&str>,
+        canvas: &tata_canvas::rubric::CanvasRubric,
+    ) -> CanvasRubricInfo {
+        let imported = tata_canvas::rubric::to_local(canvas);
+        let link: Option<tata_canvas::rubric::RubricLink> = read_json(&link_path(assignment));
+        let linked_to = link
+            .as_ref()
+            .filter(|l| l.rubric_id == canvas.id)
+            .map(|l| l.library_rubric.clone());
+        // A rubric TATA published itself is already TATA's.
+        let published_here =
+            read_json::<serde_json::Value>(&assignment.dir.join("canvas").join("publish.json"))
+                .and_then(|m| m["rubric_id"].as_u64())
+                == Some(canvas.id);
+        let suggestion = match local {
+            Some(name) if linked_to.as_deref() == Some(name) || published_here => {
+                RubricSuggestion::None
+            }
+            Some(name)
+                if self
+                    .workspace()
+                    .rubric(name)
+                    .is_ok_and(|r| match_criteria(&r, canvas).is_some()) =>
+            {
+                RubricSuggestion::Link
+            }
+            _ => RubricSuggestion::Import,
+        };
+        CanvasRubricInfo {
+            id: canvas.id,
+            title: canvas.title.clone(),
+            points: canvas.total(),
+            criteria: canvas
+                .criteria
+                .iter()
+                .map(|c| (c.description.clone(), c.points))
+                .collect(),
+            without_notes: imported.gaps,
+            linked_to,
+            suggestion,
+        }
+    }
+
+    /// Reads the rubric attached on Canvas now (and remembers it for the
+    /// suggestion shown before the next fetch).
+    pub async fn refresh_canvas_rubric(
+        &self,
+        key: AssignmentKey,
+    ) -> Result<Option<CanvasRubricInfo>> {
+        let assignment = self.assignment(key)?;
+        let canvas = self.attached_on_canvas(&assignment).await?.0;
+        let local = self.workspace().settings(&assignment)?.grading.rubric;
+        Ok(canvas.map(|c| self.canvas_rubric_info(&assignment, local.as_deref(), &c)))
+    }
+
+    /// The attached rubric and the instructions, read from Canvas; the
+    /// rubric is saved for later suggestions.
+    async fn attached_on_canvas(
+        &self,
+        assignment: &Assignment,
+    ) -> Result<(Option<tata_canvas::rubric::CanvasRubric>, String)> {
+        let details = self
+            .canvas()?
+            .assignment(assignment.course_id, assignment.id)
+            .await?;
+        let canvas = tata_canvas::rubric::CanvasRubric::attached(&details);
+        tata_canvas::fetch::save_attached_rubric(&assignment.dir, canvas.as_ref())
+            .await
+            .map_err(|e| ServiceError::Invalid(e.to_string()))?;
+        let instructions =
+            tata_convert::html::to_markdown(details.description.as_deref().unwrap_or_default());
+        Ok((canvas, instructions))
+    }
+
+    /// Grades this assignment with the rubric attached on Canvas: it becomes
+    /// a library rubric (criteria, levels, and points as on Canvas), the
+    /// assignment's model writes the notes Canvas leaves out, and the two are
+    /// linked so publishing posts to exactly those criteria and ratings.
+    pub async fn import_canvas_rubric(
+        &self,
+        key: AssignmentKey,
+        options: &ImportRubricOptions,
+    ) -> Result<RubricImport> {
+        let assignment = self.assignment(key)?;
+        let (canvas, instructions) = self.attached_on_canvas(&assignment).await?;
+        let canvas = canvas.ok_or_else(|| {
+            ServiceError::NotFound("this assignment has no rubric on Canvas".into())
+        })?;
+        let imported = tata_canvas::rubric::to_local(&canvas);
+        let mut rubric = imported.rubric;
+        let mut filled = Vec::new();
+        let mut without_notes = imported.gaps.clone();
+        let provider = self.grading_setup(key)?.provider;
+        if !options.no_fill
+            && !imported.gaps.is_empty()
+            && let Some(name) = provider
+        {
+            let provider = self.workspace().provider(&name)?;
+            let api_key = self.pipeline.secrets.provider_key(&provider);
+            let (with_notes, names) = tata_llm::rubric_gen::fill_gaps(
+                &provider,
+                api_key,
+                &instructions,
+                rubric.clone(),
+                &imported.gaps,
+            )
+            .await
+            .map_err(|e| ServiceError::Invalid(e.to_string()))?;
+            rubric = with_notes;
+            without_notes.retain(|g| !names.contains(g));
+            filled = names;
+        }
+        let toml = rubric.to_toml();
+        let name = match &options.save_as {
+            Some(name) => {
+                check_library_name(name)?;
+                name.clone()
+            }
+            None => self.free_rubric_name(&canvas.title, &toml)?,
+        };
+        let view = self.save_rubric(&name, &toml)?;
+        self.set_grading_setup(
+            key,
+            &SettingsPatch {
+                rubric: Some(name.clone()),
+                ..SettingsPatch::default()
+            },
+        )?;
+        write_link(
+            &assignment,
+            &tata_canvas::rubric::RubricLink {
+                rubric_id: canvas.id,
+                library_rubric: name.clone(),
+                owner: tata_canvas::rubric::Owner::Canvas,
+                criteria: imported.criteria,
+                synced: canvas,
+                synced_at: now_secs(),
+            },
+        )?;
+        let mut notes = imported.notes;
+        if !without_notes.is_empty() {
+            notes.push(if options.no_fill {
+                "notes were left for you to write".to_owned()
+            } else {
+                "choose a model for this assignment, then fill the missing notes".to_owned()
+            });
+        }
+        Ok(RubricImport {
+            saved_as: name,
+            rubric: view,
+            filled,
+            without_notes,
+            notes,
+        })
+    }
+
+    /// Has the assignment's model write the notes missing from its rubric
+    /// (criteria with no description and no level guidance).
+    pub async fn fill_rubric_notes(&self, key: AssignmentKey) -> Result<RubricImport> {
+        let setup = self.grading_setup(key)?;
+        let name = setup.rubric.ok_or_else(|| {
+            ServiceError::Invalid("no rubric is chosen for this assignment".into())
+        })?;
+        let provider_name = setup.provider.ok_or_else(|| {
+            ServiceError::Invalid("choose a model for this assignment first".into())
+        })?;
+        let rubric = self.workspace().rubric(&name)?;
+        let gaps: Vec<String> = rubric
+            .criteria
+            .iter()
+            .filter(|c| {
+                c.desc.trim().is_empty() && c.levels().iter().all(|l| l.guidance.is_empty())
+            })
+            .map(|c| c.name.clone())
+            .collect();
+        let assignment = self.assignment(key)?;
+        let instructions =
+            std::fs::read_to_string(assignment.dir.join(tata_canvas::fetch::DESCRIPTION_FILE))
+                .map(|html| tata_convert::html::to_markdown(&html))
+                .map_err(|_| {
+                    ServiceError::Invalid("no assignment instructions yet; run fetch first".into())
+                })?;
+        let provider = self.workspace().provider(&provider_name)?;
+        let api_key = self.pipeline.secrets.provider_key(&provider);
+        let (rubric, filled) =
+            tata_llm::rubric_gen::fill_gaps(&provider, api_key, &instructions, rubric, &gaps)
+                .await
+                .map_err(|e| ServiceError::Invalid(e.to_string()))?;
+        let view = self.save_rubric(&name, &rubric.to_toml())?;
+        let without_notes = gaps.into_iter().filter(|g| !filled.contains(g)).collect();
+        Ok(RubricImport {
+            saved_as: name,
+            rubric: view,
+            filled,
+            without_notes,
+            notes: Vec::new(),
+        })
+    }
+
+    /// Links the assignment's rubric to the Canvas one when they already
+    /// match (same criteria and points), so publishing reuses it by id.
+    pub async fn link_canvas_rubric(&self, key: AssignmentKey) -> Result<CanvasRubricInfo> {
+        let assignment = self.assignment(key)?;
+        let canvas = self
+            .attached_on_canvas(&assignment)
+            .await?
+            .0
+            .ok_or_else(|| {
+                ServiceError::NotFound("this assignment has no rubric on Canvas".into())
+            })?;
+        let name = self.grading_setup(key)?.rubric.ok_or_else(|| {
+            ServiceError::Invalid("no rubric is chosen for this assignment".into())
+        })?;
+        let rubric = self.workspace().rubric(&name)?;
+        let criteria = match_criteria(&rubric, &canvas).ok_or_else(|| {
+            ServiceError::Invalid(format!(
+                "'{name}' does not match the rubric on Canvas (criteria or points differ); import \
+                 the Canvas rubric instead"
+            ))
+        })?;
+        write_link(
+            &assignment,
+            &tata_canvas::rubric::RubricLink {
+                rubric_id: canvas.id,
+                library_rubric: name.clone(),
+                owner: tata_canvas::rubric::Owner::Tata,
+                criteria,
+                synced: canvas.clone(),
+                synced_at: now_secs(),
+            },
+        )?;
+        Ok(self.canvas_rubric_info(&assignment, Some(&name), &canvas))
+    }
+
+    /// A library name for an imported rubric: the Canvas title, or the same
+    /// name when that rubric is already there word for word.
+    fn free_rubric_name(&self, title: &str, toml: &str) -> Result<String> {
+        let cleaned: String = title
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "-_ ".contains(c) {
+                    c
+                } else {
+                    ' '
+                }
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let base = if cleaned.is_empty() {
+            "canvas rubric".to_owned()
+        } else {
+            cleaned
+        };
+        let ws = self.workspace();
+        let names = ws.library_names(LibraryKind::Rubric)?;
+        for n in 1.. {
+            let name = if n == 1 {
+                base.clone()
+            } else {
+                format!("{base} {n}")
+            };
+            if !names.contains(&name) {
+                return Ok(name);
+            }
+            let same = ws
+                .rubric(&name)
+                .is_ok_and(|existing| existing.to_toml() == toml);
+            if same {
+                return Ok(name);
+            }
+        }
+        unreachable!("an unused name always exists")
     }
 
     /// Saves a rubric to the library after validating it.
@@ -2664,6 +2965,59 @@ fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) 
     } else {
         0
     })
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn link_path(assignment: &Assignment) -> std::path::PathBuf {
+    assignment
+        .dir
+        .join("canvas")
+        .join(tata_canvas::rubric::LINK_FILE)
+}
+
+fn write_link(assignment: &Assignment, link: &tata_canvas::rubric::RubricLink) -> Result<()> {
+    let path = link_path(assignment);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(link)
+        .map_err(|e| ServiceError::Invalid(format!("cannot encode the rubric link: {e}")))?;
+    let tmp = path.with_extension("part~");
+    std::fs::write(&tmp, text + "\n")?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Pairs each local criterion with the Canvas criterion of the same name and
+/// points (unscaled), when every one has exactly one.
+fn match_criteria(
+    rubric: &tata_core::rubric::Rubric,
+    canvas: &tata_canvas::rubric::CanvasRubric,
+) -> Option<Vec<tata_canvas::rubric::LinkedCriterion>> {
+    if rubric.criteria.len() != canvas.criteria.len() {
+        return None;
+    }
+    rubric
+        .criteria
+        .iter()
+        .map(|c| {
+            let mut found = canvas.criteria.iter().filter(|r| {
+                r.description.trim().eq_ignore_ascii_case(c.name.trim())
+                    && (r.points - c.pts).abs() < 1e-6
+            });
+            let only = found.next()?;
+            found
+                .next()
+                .is_none()
+                .then(|| tata_canvas::rubric::LinkedCriterion {
+                    slug: c.slug().unwrap_or_default(),
+                    canvas_id: only.id.clone(),
+                })
+        })
+        .collect()
 }
 
 /// The last dry run, next to `publish.json`.

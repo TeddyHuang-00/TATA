@@ -167,6 +167,11 @@ pub async fn fetch_assignment(
         .assignment(assignment.course_id, assignment.id)
         .await?;
     save_description(&assignment.dir, details.description.as_deref()).await?;
+    save_attached_rubric(
+        &assignment.dir,
+        crate::rubric::CanvasRubric::attached(&details).as_ref(),
+    )
+    .await?;
 
     let submissions = client
         .submissions(assignment.course_id, assignment.id)
@@ -371,6 +376,34 @@ async fn save_description(dir: &Path, description: Option<&str>) -> Result<(), F
             tokio::fs::write(&path, html).await.map_err(io_err(&path))
         }
         None => Ok(()),
+    }
+}
+
+/// Keeps `canvas/attached-rubric.json` in step with Canvas, so the rubric
+/// there can be offered without reading Canvas again.
+pub async fn save_attached_rubric(
+    dir: &Path,
+    rubric: Option<&crate::rubric::CanvasRubric>,
+) -> Result<(), FetchError> {
+    let folder = dir.join("canvas");
+    let path = folder.join(crate::rubric::ATTACHED_FILE);
+    match rubric {
+        Some(rubric) => {
+            let text = serde_json::to_string_pretty(rubric).map_err(|e| FetchError::Io {
+                path: path.clone(),
+                source: std::io::Error::other(e),
+            })?;
+            tokio::fs::create_dir_all(&folder)
+                .await
+                .map_err(io_err(&folder))?;
+            tokio::fs::write(&path, text + "\n")
+                .await
+                .map_err(io_err(&path))
+        }
+        None => match tokio::fs::remove_file(&path).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_err(&path)(e)),
+            _ => Ok(()),
+        },
     }
 }
 
