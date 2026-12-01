@@ -1,11 +1,14 @@
 //! One assignment: a single "Run all" action, live stage progress, and a
 //! table of students with their status, Canvas lateness, and score.
 
+use std::collections::BTreeSet;
+
 use ely_core::{
     buttons::{Button, ButtonVariant, IconButton},
     data_display::{Badge, Tone},
-    forms::{Choice, Select, Stepper},
+    forms::{CheckboxGroup, Choice, Select, Stepper},
     motion::ProgressBar,
+    overlays::Popover,
     primitives::{Icon, IconName, Tooltip},
     theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
     typography::Caption,
@@ -24,7 +27,7 @@ use tata_pipeline::{ConvertRecord, ItemStatus, Stage};
 use tata_service::{AssignmentKey, SubmissionChangeLine, SubmissionRow};
 
 use crate::{
-    state::{AppState, AssignmentTab, RenameTarget, run_io},
+    state::{AppState, AssignmentTab, Preferences, RenameTarget, run_io},
     views::{
         layout::Width,
         publish::PublishView,
@@ -34,6 +37,84 @@ use crate::{
         widgets::{Page, label, message_block, tag},
     },
 };
+
+/// One column of the students table, in display order. Student is always shown.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Column {
+    Student,
+    Submitted,
+    Status,
+    Deducted,
+    Converted,
+    Graded,
+    Content,
+    Final,
+}
+
+impl Column {
+    const ALL: [Self; 8] = [
+        Self::Student,
+        Self::Submitted,
+        Self::Status,
+        Self::Deducted,
+        Self::Converted,
+        Self::Graded,
+        Self::Content,
+        Self::Final,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Student => "Student",
+            Self::Submitted => "Submitted",
+            Self::Status => "Status",
+            Self::Deducted => "Deducted",
+            Self::Converted => "Converted",
+            Self::Graded => "Graded",
+            Self::Content => "Content",
+            Self::Final => "Final",
+        }
+    }
+
+    /// The name kept in preferences.
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Student => "student",
+            Self::Submitted => "submitted",
+            Self::Status => "status",
+            Self::Deducted => "deducted",
+            Self::Converted => "converted",
+            Self::Graded => "graded",
+            Self::Content => "content",
+            Self::Final => "final",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|column| column.key() == key)
+    }
+
+    /// Enough for the header and the widest value it shows.
+    const fn width(self) -> f32 {
+        match self {
+            Self::Student => 180.0,
+            Self::Submitted | Self::Converted => 84.0,
+            Self::Status => 104.0,
+            Self::Deducted => 64.0,
+            Self::Graded => 76.0,
+            Self::Content => 60.0,
+            Self::Final => 48.0,
+        }
+    }
+}
+
+/// One column's box: the name grows, the rest keep their width.
+fn column_box(column: Column) -> Div {
+    match column {
+        Column::Student => div().flex_grow(1.0).min_w(px(column.width())),
+        _ => div().flex_none().w(px(column.width())),
+    }
+}
 
 /// The statuses Canvas accepts, as the service names them.
 const STATUSES: [(&str, &str); 5] = [
@@ -83,6 +164,8 @@ pub struct AssignmentView {
     canvas: Canvas,
     /// The student whose status is being edited, if any.
     draft: Option<StatusDraft>,
+    /// Table columns the TA hid; Student is always shown.
+    hidden: BTreeSet<Column>,
 }
 
 /// Canvas's own view of the assignment, read on open and on refresh.
@@ -150,6 +233,12 @@ impl AssignmentView {
             analysis: None,
             canvas: Canvas::default(),
             draft: None,
+            hidden: Preferences::load()
+                .hidden_student_columns
+                .iter()
+                .filter_map(|key| Column::from_key(key))
+                .filter(|column| *column != Column::Student)
+                .collect(),
         };
         view.refresh(cx);
         view
@@ -207,6 +296,25 @@ impl AssignmentView {
             .iter()
             .find(|row| row.student_id == student_id)
             .map(StatusDraft::new);
+        cx.notify();
+    }
+
+    /// Keeps the columns the TA left checked, and remembers them.
+    fn show_columns(&mut self, visible: &[SharedString], cx: &mut Context<Self>) {
+        self.hidden = Column::ALL
+            .into_iter()
+            .filter(|column| {
+                *column != Column::Student
+                    && !visible.iter().any(|value| value.as_ref() == column.key())
+            })
+            .collect();
+        let mut preferences = Preferences::load();
+        preferences.hidden_student_columns = self
+            .hidden
+            .iter()
+            .map(|column| column.key().to_owned())
+            .collect();
+        preferences.save();
         cx.notify();
     }
 
@@ -534,11 +642,12 @@ impl Render for AssignmentView {
                     .when_some(self.analysis.as_ref(), |page, a| {
                         page.child(insights(a, cx))
                     })
-                    .child(canvas_bar(&self.canvas, cx))
+                    .child(canvas_bar(&self.canvas, &self.hidden, cx))
                     .child(table(
                         &self.state,
                         &self.rows,
                         &self.canvas.rows,
+                        &self.hidden,
                         self.draft.as_ref().map(|d| d.student),
                         cx,
                     ))
@@ -935,52 +1044,38 @@ fn cell(cell: &Cell, cx: &App) -> impl IntoElement {
     })
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn table(
     state: &Entity<AppState>,
     rows: &[StudentRow],
     canvas: &[SubmissionRow],
+    hidden: &BTreeSet<Column>,
     selected: Option<u64>,
     cx: &Context<AssignmentView>,
 ) -> impl IntoElement {
     let theme = cx.theme();
-    let header = |text: &'static str| {
-        div()
-            .text_size(theme.text_size(TextSize::Xs))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.colors.fg_subtle)
-            .truncate()
-            .child(text)
-    };
-    // Equal tracks: the eight columns shrink together instead of pushing
-    // the row's content past the window.
-    let row_frame = || {
-        div()
-            .grid()
-            .grid_cols(8)
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_2()
-    };
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .rounded(theme.radius(Radius::Lg))
-        .border_1()
-        .border_color(theme.colors.border)
-        .child(
-            row_frame()
-                .bg(theme.colors.sunken)
-                .rounded_t(theme.radius(Radius::Lg))
-                .child(header("Student"))
-                .child(header("Submitted"))
-                .child(header("Status"))
-                .child(header("Deducted"))
-                .child(header("Converted"))
-                .child(header("Graded"))
-                .child(header("Content"))
-                .child(header("Final")),
-        );
+    let visible: Vec<Column> = Column::ALL
+        .iter()
+        .copied()
+        .filter(|column| !hidden.contains(column))
+        .collect();
+    // The grid keeps these widths; the table, not the page, scrolls sideways
+    // when the window cannot hold them.
+    let gaps = 8.0 * (visible.len().saturating_sub(1) as f32);
+    let min_width = visible.iter().map(|column| column.width()).sum::<f32>() + gaps + 24.0;
+    let row_frame = || div().flex().items_center().gap_2().px_3().py_2();
+    let mut body = div().flex().flex_col().min_w(px(min_width)).child(
+        row_frame()
+            .bg(theme.colors.sunken)
+            .children(visible.iter().map(|column| {
+                column_box(*column)
+                    .text_size(theme.text_size(TextSize::Xs))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.colors.fg_subtle)
+                    .child(column.label())
+                    .into_any_element()
+            })),
+    );
     if rows.is_empty() {
         body = body.child(div().p_6().child(Caption::new(
             "No students yet — press Run all to fetch submissions from Canvas.",
@@ -994,41 +1089,115 @@ fn table(
         let open = state.clone();
         let student_id = row.id;
         let fact = canvas.iter().find(|c| c.student_id == student_id);
-        let mut submitted = div()
-            .id(SharedString::from(format!("at-{student_id}")))
-            .min_w_0()
-            .truncate()
-            .text_size(theme.text_size(TextSize::Xs))
-            .text_color(theme.colors.fg_muted);
-        submitted = match fact.and_then(|c| c.submitted_at.clone()) {
-            Some(at) => submitted
-                .tooltip(Tooltip::text(at.clone()))
-                .child(submitted_text(Some(&at))),
-            None => submitted.child("—"),
-        };
-        let status = match fact {
-            Some(c) => {
-                let view = cx.entity().downgrade();
-                div()
-                    .id(SharedString::from(format!("status-{student_id}")))
-                    .flex()
-                    .min_w_0()
-                    .cursor_pointer()
-                    .tooltip(Tooltip::text(format!(
-                        "{} s late on Canvas; click to change the status",
-                        c.seconds_late
-                    )))
-                    .on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |view, cx| view.edit_status(student_id, cx));
+        let mut cells = row_frame();
+        for column in &visible {
+            cells = cells.child(match column {
+                Column::Student => column_box(Column::Student)
+                    .id(SharedString::from(format!("name-{student_id}")))
+                    .truncate()
+                    .tooltip(Tooltip::text(row.name.clone()))
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .child(row.name.clone())
+                    .into_any_element(),
+                Column::Submitted => {
+                    let mut submitted = column_box(Column::Submitted)
+                        .id(SharedString::from(format!("at-{student_id}")))
+                        .text_size(theme.text_size(TextSize::Xs))
+                        .text_color(theme.colors.fg_muted);
+                    submitted = match fact.and_then(|c| c.submitted_at.clone()) {
+                        Some(at) => submitted
+                            .tooltip(Tooltip::text(at.clone()))
+                            .child(submitted_text(Some(&at))),
+                        None => submitted.child("—"),
+                    };
+                    submitted.into_any_element()
+                }
+                Column::Status => {
+                    let status = match fact {
+                        Some(fact) => {
+                            let view = cx.entity().downgrade();
+                            div()
+                                .id(SharedString::from(format!("status-{student_id}")))
+                                .flex()
+                                .min_w_0()
+                                .cursor_pointer()
+                                .tooltip(Tooltip::text(format!(
+                                    "{} s late on Canvas; click to change the status",
+                                    fact.seconds_late
+                                )))
+                                .on_click(move |_, _, cx| {
+                                    let _ = view
+                                        .update(cx, |view, cx| view.edit_status(student_id, cx));
+                                })
+                                .child(status_tag(&fact.status, fact.seconds_late, cx))
+                        }
+                        None => div()
+                            .id(SharedString::from(format!("status-{student_id}")))
+                            .flex()
+                            .min_w_0()
+                            .child(tag(IconName::Minus, "no row", Tone::Neutral, cx)),
+                    };
+                    column_box(Column::Status).child(status).into_any_element()
+                }
+                Column::Deducted => column_box(Column::Deducted)
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .child(fact.map_or_else(
+                        || "—".to_owned(),
+                        |fact| format!("{:.1}", fact.points_deducted),
+                    ))
+                    .into_any_element(),
+                Column::Converted => column_box(Column::Converted)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("conv-{student_id}")))
+                            .flex()
+                            .when(!row.warnings.is_empty(), |d| {
+                                d.tooltip(Tooltip::text(row.warnings.join("\n")))
+                            })
+                            .child(cell(&row.converted, cx)),
+                    )
+                    .into_any_element(),
+                Column::Graded => column_box(Column::Graded)
+                    .child(cell(&row.graded, cx))
+                    .into_any_element(),
+                Column::Content => column_box(Column::Content)
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .font_weight(FontWeight::MEDIUM)
+                    // Only low scores are tinted, so they stand out.
+                    .when_some(row.share, |d, share| {
+                        if share < 0.6 {
+                            d.text_color(theme.colors.danger)
+                        } else if share < 0.8 {
+                            d.text_color(theme.colors.warning)
+                        } else {
+                            d
+                        }
                     })
-                    .child(status_tag(&c.status, c.seconds_late, cx))
-            }
-            None => div()
-                .id(SharedString::from(format!("status-{student_id}")))
-                .flex()
-                .min_w_0()
-                .child(tag(IconName::Minus, "no row", Tone::Neutral, cx)),
-        };
+                    .child(points(row.score))
+                    .into_any_element(),
+                Column::Final => column_box(Column::Final)
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(fact.map_or_else(|| "—".to_owned(), |fact| points(fact.final_score)))
+                    .when_some(fact.and_then(drift_note), |d, note| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("drift-{student_id}")))
+                                .flex()
+                                .tooltip(Tooltip::text(note))
+                                .child(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .size(IconSize::Xs)
+                                        .color(theme.colors.warning),
+                                ),
+                        )
+                    })
+                    .into_any_element(),
+            });
+        }
         body = body.child(
             div()
                 .id(SharedString::from(format!("student-{student_id}")))
@@ -1045,74 +1214,7 @@ fn table(
                 .border_t_1()
                 .border_color(theme.colors.border)
                 .when(!row.submitted, |r| r.text_color(theme.colors.fg_subtle))
-                .child(
-                    row_frame()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(theme.text_size(TextSize::Sm))
-                                .child(row.name.clone()),
-                        )
-                        .child(submitted)
-                        .child(status)
-                        .child(div().text_size(theme.text_size(TextSize::Sm)).child(
-                            fact.map_or_else(
-                                || "—".to_owned(),
-                                |c| format!("{:.1}", c.points_deducted),
-                            ),
-                        ))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("conv-{student_id}")))
-                                .flex()
-                                .when(!row.warnings.is_empty(), |d| {
-                                    d.tooltip(Tooltip::text(row.warnings.join("\n")))
-                                })
-                                .child(cell(&row.converted, cx)),
-                        )
-                        .child(cell(&row.graded, cx))
-                        .child(
-                            div()
-                                .text_size(theme.text_size(TextSize::Sm))
-                                .font_weight(FontWeight::MEDIUM)
-                                // Only low scores are tinted, so they stand out.
-                                .when_some(row.share, |d, share| {
-                                    if share < 0.6 {
-                                        d.text_color(theme.colors.danger)
-                                    } else if share < 0.8 {
-                                        d.text_color(theme.colors.warning)
-                                    } else {
-                                        d
-                                    }
-                                })
-                                .child(points(row.score)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_size(theme.text_size(TextSize::Sm))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(
-                                    fact.map_or_else(|| "—".to_owned(), |c| points(c.final_score)),
-                                )
-                                .when_some(fact.and_then(drift_note), |d, note| {
-                                    d.child(
-                                        div()
-                                            .id(SharedString::from(format!("drift-{student_id}")))
-                                            .flex()
-                                            .tooltip(Tooltip::text(note))
-                                            .child(
-                                                Icon::new(IconName::TriangleAlert)
-                                                    .size(IconSize::Xs)
-                                                    .color(theme.colors.warning),
-                                            ),
-                                    )
-                                }),
-                        ),
-                )
+                .child(cells)
                 .when_some(error, |r, e| {
                     // Long errors (a model's reply) fold to two lines.
                     r.child(
@@ -1132,11 +1234,29 @@ fn table(
                 }),
         );
     }
-    body
+    // The header and the body scroll together, inside the card's bounds.
+    div()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border)
+        .child(
+            div()
+                .id("students-table-scroll")
+                .overflow_x_scroll()
+                .child(body),
+        )
 }
 
-/// The status control above the table: refresh, and why Canvas failed.
-fn canvas_bar(canvas: &Canvas, cx: &Context<AssignmentView>) -> impl IntoElement {
+/// The status control above the table: refresh, which columns show, and why
+/// Canvas failed.
+fn canvas_bar(
+    canvas: &Canvas,
+    hidden: &BTreeSet<Column>,
+    cx: &Context<AssignmentView>,
+) -> impl IntoElement {
     let theme = cx.theme();
     let this = cx.entity().downgrade();
     let refresh = Button::new("canvas-refresh", "Refresh from Canvas")
@@ -1147,12 +1267,35 @@ fn canvas_bar(canvas: &Canvas, cx: &Context<AssignmentView>) -> impl IntoElement
         .on_click(move |_, _, cx| {
             let _ = this.update(cx, AssignmentView::load_canvas);
         });
+    let choices: Vec<Choice> = Column::ALL
+        .iter()
+        .filter(|column| **column != Column::Student)
+        .map(|column| Choice::new(column.key(), column.label()))
+        .collect();
+    let selected: Vec<SharedString> = Column::ALL
+        .iter()
+        .filter(|column| **column != Column::Student && !hidden.contains(*column))
+        .map(|column| SharedString::from(column.key()))
+        .collect();
+    let view = cx.entity().downgrade();
+    let columns = Popover::new("student-columns", "Columns", move |_, _| {
+        let view = view.clone();
+        CheckboxGroup::new("student-columns-picker", choices)
+            .selected(selected)
+            .on_change(move |values, _, cx| {
+                let _ = view.update(cx, |view, cx| view.show_columns(values, cx));
+            })
+    })
+    .icon(IconName::Columns3)
+    .variant(ButtonVariant::Ghost)
+    .size(ControlSize::Sm);
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap_3()
         .child(refresh)
+        .child(columns)
         .when_some(canvas.error.clone(), |bar, e| {
             bar.child(
                 div()
@@ -1462,10 +1605,18 @@ fn log_lines(
         .collect()
 }
 
-/// `2026-11-01T12:30:00Z` as `2026-11-01 12:30`.
+/// `2026-11-01T12:30:00Z` as `Nov 1`, so the cell fits any column; the
+/// tooltip keeps the full timestamp.
 fn submitted_text(at: Option<&str>) -> String {
-    at.and_then(|at| at.get(..16))
-        .map_or_else(|| "—".to_owned(), |at| at.replace('T', " "))
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    at.and_then(|at| {
+        let month = at.get(5..7)?.parse::<usize>().ok()?.checked_sub(1)?;
+        let day = at.get(8..10)?.parse::<u32>().ok()?;
+        Some(format!("{} {day}", MONTHS.get(month)?))
+    })
+    .unwrap_or_else(|| "—".to_owned())
 }
 
 /// A score as one decimal, or a dash.
@@ -1647,12 +1798,22 @@ mod tests {
     }
 
     #[test]
+    fn columns_keep_their_names_and_student_stays() {
+        assert_eq!(Column::ALL.len(), 8);
+        assert_eq!(Column::ALL[0], Column::Student);
+        for column in Column::ALL {
+            assert_eq!(Column::from_key(column.key()), Some(column));
+        }
+        assert_eq!(Column::from_key("nope"), None);
+        assert!(Column::ALL.iter().all(|column| column.width() > 0.0));
+    }
+
+    #[test]
     fn times_and_durations_read_shortly() {
-        assert_eq!(
-            submitted_text(Some("2026-11-01T12:30:00Z")),
-            "2026-11-01 12:30"
-        );
+        assert_eq!(submitted_text(Some("2026-11-01T12:30:00Z")), "Nov 1");
+        assert_eq!(submitted_text(Some("2026-11-20T18:34:00Z")), "Nov 20");
         assert_eq!(submitted_text(None), "—");
+        assert_eq!(submitted_text(Some("not a date")), "—");
         assert_eq!(short_duration(45), "45 s");
         assert_eq!(short_duration(3_600), "1.0 h");
         assert_eq!(short_duration(172_800), "2.0 d");

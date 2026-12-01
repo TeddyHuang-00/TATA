@@ -51,6 +51,9 @@ pub struct Preferences {
     /// Width of the grading panel beside a submission, in pixels.
     #[serde(default)]
     pub panel_width: Option<f32>,
+    /// Students-table columns the user hid; Student is always shown.
+    #[serde(default)]
+    pub hidden_student_columns: Vec<String>,
 }
 
 /// Limits for the draggable widths.
