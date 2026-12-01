@@ -1956,6 +1956,42 @@ async fn settings_are_read_and_changed_at_every_level() {
 }
 
 #[tokio::test]
+async fn models_are_added_from_a_preset_or_an_address() {
+    let (_dir, _llm, service) = fixture().await;
+    let added = service
+        .add_model(&tata_service::NewModel {
+            name: "ds".into(),
+            preset: Some("deepseek".into()),
+            model: "deepseek-chat".into(),
+            key_env: Some("DS_KEY".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(added.base_url, "https://api.deepseek.com");
+    assert_eq!(added.key.as_deref(), Some("${DS_KEY}"));
+    let err = service
+        .add_model(&tata_service::NewModel {
+            name: "nowhere".into(),
+            model: "m".into(),
+            ..Default::default()
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("preset or a base URL"), "{err}");
+    service
+        .set_grading_setup(
+            KEY,
+            &SettingsPatch {
+                provider: Some("mock".into()),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+    let err = service.delete_provider("mock").unwrap_err().to_string();
+    assert!(err.contains("still used"), "a model in use stays: {err}");
+}
+
+#[tokio::test]
 async fn renames_stay_local_and_survive_reimport() {
     let (dir, _server, service) = fixture().await;
     service.rename_course(1, "  Intro to Programming ").unwrap();

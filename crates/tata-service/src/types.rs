@@ -99,6 +99,43 @@ pub struct GradingSetup {
     pub missing: Vec<String>,
 }
 
+/// A model to add (or replace) in the library.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+pub struct NewModel {
+    /// Library name, e.g. `deepseek`.
+    pub name: String,
+    /// A preset id (see the presets list): fills in the address and the
+    /// output mode the catalog knows for this model.
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// The server's OpenAI-compatible address, when no preset is given.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// The model id the server knows it by.
+    pub model: String,
+    /// `tool_call`, `json_schema`, or `json`; the catalog's choice, else
+    /// `tool_call`.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// An environment variable holding the key (saved as `${VAR}`). Keys
+    /// themselves go in the keyring (`tata secret set`, or the app).
+    #[serde(default)]
+    pub key_env: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+}
+
+/// A model in the library, without its key.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct ModelView {
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    pub mode: String,
+    /// Where its key comes from: `keyring`, `${VAR}`, or none.
+    pub key: Option<String>,
+}
+
 /// A library prompt.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct PromptView {

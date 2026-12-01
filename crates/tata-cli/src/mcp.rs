@@ -18,10 +18,11 @@ use serde::{Deserialize, Serialize};
 use tata_core::workspace::LibraryKind;
 use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
-    CourseSimilarity, ExportManifest, GradeView, GradingSetup, JobStatus, OverrideRequest,
-    PairComparison, PromptView, PublishOptions, PublishReport, RubricDraft, RubricView, RunOptions,
-    Service, SettingsLevel, SettingsPatch, SettingsView, SimilarityReport, StageName, StatusBatch,
-    StatusRequest, SubmissionChangeLine, SubmissionRow, SubmissionView, WorkspaceStatus,
+    CourseSimilarity, ExportManifest, GradeView, GradingSetup, JobStatus, ModelView, NewModel,
+    OverrideRequest, PairComparison, PromptView, PublishOptions, PublishReport, RubricDraft,
+    RubricView, RunOptions, Service, SettingsLevel, SettingsPatch, SettingsView, SimilarityReport,
+    StageName, StatusBatch, StatusRequest, SubmissionChangeLine, SubmissionRow, SubmissionView,
+    WorkspaceStatus,
 };
 
 const INSTRUCTIONS: &str = "TATA grades student submissions from Canvas with an LLM against a rubric.
@@ -255,6 +256,39 @@ struct LibraryRename {
 struct LibraryItem {
     kind: Kind,
     name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PresetSearch {
+    /// Only presets whose name or id contains this.
+    #[serde(default)]
+    search: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct PresetId {
+    preset: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct ModelName {
+    /// A model's library name.
+    name: String,
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+struct Presets {
+    presets: Vec<tata_service::Preset>,
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+struct CatalogModels {
+    models: Vec<tata_service::ModelInfo>,
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+struct ServerModels {
+    models: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -562,6 +596,86 @@ impl TataMcp {
     )]
     async fn export_grades(&self, Parameters(t): Parameters<Target>) -> ToolResult<ExportManifest> {
         ok(self.service.export_grades(t.key()))
+    }
+
+    #[tool(
+        description = "Providers a model can be added from (local servers first), with their address and the environment variable their key usually lives in.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_model_presets(
+        &self,
+        Parameters(p): Parameters<PresetSearch>,
+    ) -> ToolResult<Presets> {
+        let needle = p.search.unwrap_or_default().to_lowercase();
+        let presets = self
+            .service
+            .model_presets()
+            .into_iter()
+            .filter(|p| {
+                p.name.to_lowercase().contains(&needle) || p.id.to_lowercase().contains(&needle)
+            })
+            .collect();
+        Ok(Json(Presets { presets }))
+    }
+
+    #[tool(
+        description = "Models the bundled catalog knows for a preset: vision support, context size, and the output mode TATA uses.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_catalog_models(
+        &self,
+        Parameters(p): Parameters<PresetId>,
+    ) -> ToolResult<CatalogModels> {
+        Ok(Json(CatalogModels {
+            models: self.service.catalog_models(&p.preset),
+        }))
+    }
+
+    #[tool(
+        description = "Models a saved model's server offers right now (asks the server).",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_available_models(
+        &self,
+        Parameters(p): Parameters<ModelName>,
+    ) -> ToolResult<ServerModels> {
+        let provider = self
+            .service
+            .pipeline()
+            .workspace
+            .provider(&p.name)
+            .map_err(|e| e.to_string())?;
+        let key = self.service.pipeline().secrets.provider_key(&provider);
+        ok(self
+            .service
+            .available_models(&provider.base_url, key)
+            .await
+            .map(|models| ServerModels { models }))
+    }
+
+    #[tool(
+        description = "Send a saved model a one-word request to check its address, key, and model id.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn test_model(
+        &self,
+        Parameters(p): Parameters<ModelName>,
+    ) -> ToolResult<tata_service::TestReport> {
+        let provider = self
+            .service
+            .pipeline()
+            .workspace
+            .provider(&p.name)
+            .map_err(|e| e.to_string())?;
+        ok(self.service.test_model(&provider, None).await)
+    }
+
+    #[tool(
+        description = "Add a model to the library (or replace one of that name) from a preset or an address. API keys are never accepted here: name an environment variable (key_env), or the user saves the key with `tata secret set <name>` or in the app.",
+        annotations(destructive_hint = true, idempotent_hint = true)
+    )]
+    async fn save_model(&self, Parameters(p): Parameters<NewModel>) -> ToolResult<ModelView> {
+        ok(self.service.add_model(&p))
     }
 
     #[tool(

@@ -279,6 +279,29 @@ enum ModelAction {
     Test { name: String },
     /// Download the current model catalog (presets work offline without it).
     Refresh,
+    /// Add a model to the library (or replace one of that name).
+    Add {
+        /// Library name for it, e.g. `deepseek`.
+        name: String,
+        /// The model id the server knows it by.
+        #[arg(long)]
+        model: String,
+        /// A preset id from `tata model presets` (fills in the address).
+        #[arg(long, required_unless_present = "base_url")]
+        preset: Option<String>,
+        /// The server's address, without a preset.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// `tool_call`, `json_schema`, or `json` (default: what the catalog
+        /// knows).
+        #[arg(long)]
+        mode: Option<String>,
+        /// Read the key from this environment variable instead of the keyring.
+        #[arg(long)]
+        key_env: Option<String>,
+    },
+    /// Grade with this model unless a course or assignment picks another.
+    Default { name: String },
 }
 
 #[derive(Subcommand)]
@@ -531,6 +554,46 @@ async fn model(root: &std::path::Path, action: ModelAction, json: bool) -> Resul
             let report = service.test_model(&provider, None).await?;
             emit(json, &report, |r| {
                 println!("{} answered in {} ms.", r.model, r.millis);
+            })?;
+        }
+        ModelAction::Add {
+            name,
+            model,
+            preset,
+            base_url,
+            mode,
+            key_env,
+        } => {
+            let added = service.add_model(&tata_service::NewModel {
+                name,
+                preset,
+                base_url,
+                model,
+                mode,
+                key_env,
+                temperature: None,
+            })?;
+            emit(json, &added, |m| {
+                println!(
+                    "Saved {} ({} at {}, {}).",
+                    m.name, m.model, m.base_url, m.mode
+                );
+                if m.key.is_none() {
+                    println!(
+                        "If it needs a key: tata secret set {}. Then: tata model test {}",
+                        m.name, m.name
+                    );
+                }
+            })?;
+        }
+        ModelAction::Default { name } => {
+            let view = service.set_setting(
+                SettingsLevel::Workspace,
+                "grading.provider",
+                Some(&serde_json::json!(name)),
+            )?;
+            emit(json, &view, |_| {
+                println!("{name} is the default model now.");
             })?;
         }
         ModelAction::Refresh => {

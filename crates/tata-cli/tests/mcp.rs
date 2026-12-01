@@ -148,6 +148,11 @@ fn mcp_server_lists_and_calls_tools() {
         "save_prompt",
         "rename_library_item",
         "delete_library_item",
+        "list_model_presets",
+        "list_catalog_models",
+        "list_available_models",
+        "test_model",
+        "save_model",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }

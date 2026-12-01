@@ -21,6 +21,10 @@ use tata_core::{
     store::{GradeOverride, Source, Stage as StoreStage, Submission},
     workspace::{Assignment, LibraryKind, Workspace},
 };
+pub use tata_llm::{
+    catalog::{ModelInfo, Preset},
+    probe::TestReport,
+};
 use tata_pipeline::{ConvertRecord, Event, ItemStatus, Pipeline, Secrets, Sink};
 use tokio_util::sync::CancellationToken;
 pub use types::*;
@@ -2137,6 +2141,80 @@ impl Service {
     }
 
     /// Removes a model from the library.
+    /// Adds a model to the library (or replaces one of that name), filling
+    /// the address and output mode from a preset when one is named.
+    pub fn add_model(&self, request: &NewModel) -> Result<ModelView> {
+        let preset = request
+            .preset
+            .as_deref()
+            .map(|id| {
+                self.model_presets()
+                    .into_iter()
+                    .find(|p| p.id == id)
+                    .ok_or_else(|| {
+                        ServiceError::NotFound(format!(
+                            "no preset '{id}'; tata model presets lists them"
+                        ))
+                    })
+            })
+            .transpose()?;
+        let base_url = request
+            .base_url
+            .clone()
+            .or_else(|| preset.as_ref().map(|p| p.base_url.clone()))
+            .ok_or_else(|| ServiceError::Invalid("give a preset or a base URL".into()))?;
+        let mode = match request.mode.as_deref() {
+            Some(mode) => serde_json::from_value(serde_json::json!(mode)).map_err(|_| {
+                ServiceError::Invalid(format!(
+                    "unknown mode '{mode}'; expected tool_call, json_schema, or json"
+                ))
+            })?,
+            None => preset
+                .as_ref()
+                .and_then(|p| {
+                    self.catalog_models(&p.id)
+                        .into_iter()
+                        .find(|m| m.id == request.model)
+                })
+                .map_or_else(Default::default, |m| m.mode),
+        };
+        let provider = tata_core::provider::Provider {
+            name: request.name.clone(),
+            base_url,
+            model: request.model.clone(),
+            mode,
+            api_key: request.key_env.as_ref().map(|var| format!("${{{var}}}")),
+            temperature: request.temperature,
+        };
+        self.save_provider(&provider)?;
+        self.model(&provider.name)
+    }
+
+    /// A library model, without its key.
+    pub fn model(&self, name: &str) -> Result<ModelView> {
+        let provider = self.workspace().provider(name)?;
+        // Only a `${VAR}` reference is shown; a literal key never leaves.
+        let key = match &provider.api_key {
+            Some(reference) if reference.starts_with("${") => Some(reference.clone()),
+            Some(_) => Some("in the model's file".to_owned()),
+            None => self
+                .pipeline
+                .secrets
+                .provider_key(&provider)
+                .map(|_| "keyring".to_owned()),
+        };
+        Ok(ModelView {
+            name: provider.name.clone(),
+            base_url: provider.base_url.clone(),
+            model: provider.model.clone(),
+            mode: serde_json::to_value(provider.mode)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default(),
+            key,
+        })
+    }
+
     /// Deletes a model, like any library item: refused while an assignment
     /// still grades with it.
     pub fn delete_provider(&self, name: &str) -> Result<()> {
