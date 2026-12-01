@@ -1265,8 +1265,8 @@ async fn submissions_match_the_scores_publish_would_send() {
     let ada = rows.iter().find(|row| row.student_id == 10).unwrap();
     assert_eq!(
         ada.content_score,
-        Some(6.0),
-        "publish posts 4 × 1.5; the old ratio showed 5.0"
+        Some(5.0),
+        "publish keeps each criterion's standard rule: 4 × 1.25 on Canvas's scale"
     );
 }
 

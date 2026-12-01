@@ -652,7 +652,7 @@ impl Service {
         };
         // The same labels publish puts on Canvas (Correct/Partial/Incorrect
         // for coding work).
-        let coding = settings.grading.prompts.iter().any(|p| p == "lab");
+        let coding = settings.publish.labels.coding(&settings.grading.prompts);
         let rubric = self.workspace().rubric(&rubric_name)?;
         let Ok(criteria) = tata_canvas::publish::build_criteria(&rubric, points_possible, coding)
         else {
@@ -1442,7 +1442,7 @@ impl Service {
         let rubric = self.workspace().rubric(&rubric_name)?;
         // Coding assignments (graded with the lab prompt) get
         // Correct/Partial/Incorrect.
-        let coding = settings.grading.prompts.iter().any(|p| p == "lab");
+        let coding = settings.publish.labels.coding(&settings.grading.prompts);
         let store = &self.pipeline.store;
         let grades = self.effective_grades(&assignment, &rubric)?;
         let client = self.canvas()?;

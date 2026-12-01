@@ -31,6 +31,7 @@ pub struct Settings {
     pub grading: Grading,
     pub scoring: Scoring,
     pub plagiarism: Plagiarism,
+    pub publish: Publish,
     pub hooks: Hooks,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exam: Option<Exam>,
@@ -100,6 +101,59 @@ impl Default for Grading {
 pub struct Scoring {
     pub report_detail: crate::score::ReportDetail,
     pub output_style: crate::score::ReportStyle,
+}
+
+/// Rating labels students see on Canvas.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RatingLabels {
+    /// Coding labels when the `lab` prompt is used, general ones otherwise.
+    #[default]
+    Auto,
+    /// Correct / Partial / Incorrect.
+    Coding,
+    /// Perfect / Flawed / Invalid.
+    General,
+}
+
+impl RatingLabels {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Coding, Self::General];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Coding => "coding",
+            Self::General => "general",
+        }
+    }
+
+    /// Whether coding labels apply, given the prompts an assignment uses.
+    pub fn coding(self, prompts: &[String]) -> bool {
+        match self {
+            Self::Auto => prompts.iter().any(|p| p == "lab"),
+            Self::Coding => true,
+            Self::General => false,
+        }
+    }
+}
+
+impl std::str::FromStr for RatingLabels {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|l| l.as_str() == s.trim())
+            .ok_or_else(|| format!("unknown labels '{s}'; expected auto, coding, or general"))
+    }
+}
+
+/// Publishing grades to Canvas.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Publish {
+    /// Which rating labels the Canvas rubric shows.
+    pub labels: RatingLabels,
 }
 
 /// Similarity detection.
@@ -333,11 +387,12 @@ impl Settings {
 }
 
 /// Section names that are settings (everything else in a file is identity).
-pub const SECTIONS: [&str; 6] = [
+pub const SECTIONS: [&str; 7] = [
     "processing",
     "grading",
     "scoring",
     "plagiarism",
+    "publish",
     "hooks",
     "exam",
 ];
@@ -448,6 +503,18 @@ mod tests {
                 "plagiarism.score_cap"
             ]
         );
+    }
+
+    #[test]
+    fn rating_labels_follow_the_lab_prompt_only_on_auto() {
+        let lab = ["system".to_owned(), "lab".to_owned()];
+        assert!(RatingLabels::Auto.coding(&lab));
+        assert!(!RatingLabels::Auto.coding(&["system".to_owned()]));
+        assert!(!RatingLabels::General.coding(&lab));
+        assert!(RatingLabels::Coding.coding(&[]));
+        let s = resolve([&table("[publish]\nlabels = 'general'\n")]).unwrap();
+        assert_eq!(s.publish.labels, RatingLabels::General);
+        assert_eq!("coding".parse(), Ok(RatingLabels::Coding));
     }
 
     #[test]

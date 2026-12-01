@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use serde_json::json;
-use tata_core::rubric::{Criterion, Grading, RatingLevel, Rubric};
+use tata_core::rubric::{Criterion, RatingLevel, Rubric};
 
 use crate::{CanvasClient, CanvasError, models};
 
@@ -95,19 +95,36 @@ fn snap_half(points: &[f64], total: f64) -> Vec<f64> {
 }
 
 fn labels(count: usize, coding: bool) -> Vec<&'static str> {
+    let five: [&'static str; 5] = if coding {
+        [
+            "Correct",
+            "Mostly correct",
+            "Partial",
+            "Mostly incorrect",
+            "Incorrect",
+        ]
+    } else {
+        ["Perfect", "Good", "Fair", "Poor", "Invalid"]
+    };
     let (top, middle, bottom) = if coding {
         ("Correct", "Partial", "Incorrect")
     } else {
         ("Perfect", "Flawed", "Invalid")
     };
+    if count == five.len() {
+        return five.to_vec();
+    }
+    // Every bundled scale is covered above; any other length repeats the
+    // middle label rather than inventing words.
     let mut out = vec![top];
     out.extend(std::iter::repeat_n(middle, count.saturating_sub(2)));
     out.push(bottom);
     out
 }
 
-/// The rubric rescaled to `points_possible`. Non-custom criteria use
-/// half-up partial credit so no rating step is smaller than half a point.
+/// The rubric rescaled to `points_possible`. Each criterion keeps its own
+/// grading rule, so Canvas awards exactly what TATA's report does on Canvas's
+/// scale.
 pub fn build_criteria(
     rubric: &Rubric,
     points_possible: f64,
@@ -129,11 +146,6 @@ pub fn build_criteria(
         .map(|(criterion, pts)| {
             let public = Criterion {
                 pts,
-                grading: if criterion.grading == Grading::Custom {
-                    Grading::Custom
-                } else {
-                    Grading::HalfUp
-                },
                 custom_scale: criterion
                     .custom_scale
                     .as_ref()
@@ -707,14 +719,39 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            [("Correct", 1.5), ("Partial", 1.0), ("Incorrect", 0.0)],
-            "half up"
+            [("Correct", 1.5), ("Partial", 0.75), ("Incorrect", 0.0)],
+            "the local standard rule, on Canvas's scale"
         );
         let essay = build_criteria(&rubric(), 10.0, false).unwrap();
         assert_eq!(essay[1].ratings[0].label, "Perfect");
         assert_eq!(snap_half(&[3.3, 3.3, 3.4], 10.0), [3.0, 3.5, 3.5]);
         assert_eq!(num(3.0), "3");
         assert_eq!(num(2.25), "2.25");
+    }
+
+    #[test]
+    fn criteria_keep_their_grading_rule_and_likert_labels_differ() {
+        let strict: Rubric =
+            "[[criterion]]\nname='A'\ndesc='d'\nrating='ternary'\npts=4\ngrading='strict'\n\
+             [[criterion]]\nname='B'\ndesc='d'\nrating='likert'\npts=4\n"
+                .parse()
+                .unwrap();
+        let c = build_criteria(&strict, 8.0, true).unwrap();
+        let points: Vec<_> = c[0].ratings.iter().map(|r| r.points).collect();
+        assert_eq!(points, [4.0, 0.0, 0.0], "strict stays strict on Canvas");
+        let likert: Vec<_> = c[1].ratings.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            likert,
+            [
+                "Correct",
+                "Mostly correct",
+                "Partial",
+                "Mostly incorrect",
+                "Incorrect"
+            ]
+        );
+        let general = build_criteria(&strict, 8.0, false).unwrap();
+        assert_eq!(general[1].ratings[1].label, "Good");
     }
 
     #[test]
