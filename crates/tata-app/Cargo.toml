@@ -30,6 +30,7 @@ tata-canvas.workspace = true
 tata-convert.workspace = true
 tata-core.workspace = true
 tata-llm.workspace = true
+tata-migrate.workspace = true
 tata-pipeline.workspace = true
 tata-secrets.workspace = true
 tata-service.workspace = true

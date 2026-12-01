@@ -56,6 +56,22 @@ pub struct SetupView {
     key_saved: Option<Result<(), String>>,
     /// Shown inside Settings: one card, without the page around it.
     pub only: Option<SetupCard>,
+    /// Moving a TATA v1 data folder in.
+    migration: Option<Migration>,
+}
+
+/// A v1 folder on its way into the workspace.
+struct Migration {
+    folder: std::path::PathBuf,
+    phase: MigrationPhase,
+}
+
+enum MigrationPhase {
+    Previewing,
+    Preview(tata_migrate::Report),
+    Moving,
+    Done(tata_migrate::Report),
+    Failed(String),
 }
 
 /// One card of Setup, for embedding in Settings.
@@ -110,6 +126,7 @@ impl SetupView {
             provider_key,
             key_saved: None,
             only: None,
+            migration: None,
         };
         run_io(
             cx,
@@ -159,6 +176,69 @@ impl SetupView {
             self.token.update(cx, |t, cx| t.set_text("", cx));
         }
         self.connect(cx);
+    }
+
+    /// Asks for a v1 `data` folder and previews moving it in.
+    fn pick_v1(&mut self, cx: &mut Context<Self>) {
+        self.migration = None;
+        cx.notify();
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Preview moving in".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(folder) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| view.migrate(folder, true, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Runs the migration (a dry run first, then for real).
+    fn migrate(&mut self, folder: std::path::PathBuf, dry_run: bool, cx: &mut Context<Self>) {
+        let Some(root) = self
+            .state
+            .read(cx)
+            .pipeline
+            .as_ref()
+            .map(|p| p.workspace.root().to_owned())
+        else {
+            return;
+        };
+        self.migration = Some(Migration {
+            folder: folder.clone(),
+            phase: if dry_run {
+                MigrationPhase::Previewing
+            } else {
+                MigrationPhase::Moving
+            },
+        });
+        cx.notify();
+        let source = folder.clone();
+        run_io(
+            cx,
+            async move {
+                tata_migrate::migrate(&source, &root, dry_run, &|_| {})
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |view: &mut Self, result, cx| {
+                let phase = match result {
+                    Ok(report) if report.dry_run => MigrationPhase::Preview(report),
+                    Ok(report) => {
+                        view.state.update(cx, AppState::reload);
+                        MigrationPhase::Done(report)
+                    }
+                    Err(e) => MigrationPhase::Failed(e),
+                };
+                view.migration = Some(Migration { folder, phase });
+                cx.notify();
+            },
+        );
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
@@ -243,6 +323,135 @@ impl SetupView {
         }
         cx.notify();
     }
+}
+
+/// What a migration report says, in a few lines.
+fn migration_lines(r: &tata_migrate::Report) -> Vec<String> {
+    use tata_migrate::{AssignmentOutcome, LibraryOutcome};
+    let (mut moved, mut grades, mut again) = (0, 0, 0);
+    let mut lines = Vec::new();
+    for course in &r.courses {
+        for a in &course.assignments {
+            match &a.outcome {
+                AssignmentOutcome::Migrated {
+                    grades: kept,
+                    regrade,
+                    ..
+                } => {
+                    moved += 1;
+                    grades += kept;
+                    again += regrade.len();
+                }
+                AssignmentOutcome::Skipped { reason } => {
+                    lines.push(format!("{} is left out: {reason}", a.name));
+                }
+            }
+        }
+    }
+    let library: Vec<String> = r
+        .library
+        .iter()
+        .filter(|i| i.outcome != LibraryOutcome::AlreadyThere)
+        .map(|i| format!("{} {}", i.kind, i.name))
+        .collect();
+    let mut out = vec![format!(
+        "{moved} assignment(s) and {grades} grade(s){}",
+        if again > 0 {
+            format!("; {again} student(s) will be graded again")
+        } else {
+            String::new()
+        }
+    )];
+    if !library.is_empty() {
+        out.push(format!("Library: {}", library.join(", ")));
+    }
+    out.extend(lines);
+    out.extend(r.notes.iter().cloned());
+    out
+}
+
+/// Moving a TATA v1 data folder in: pick, preview, then move.
+fn migration_card(migration: Option<&Migration>, cx: &Context<SetupView>) -> impl IntoElement {
+    let theme = cx.theme();
+    let pick = Button::new("v1-pick", "Choose a v1 data folder…")
+        .icon(IconName::FolderOpen)
+        .variant(ButtonVariant::Secondary)
+        .on_click(cx.listener(|view, _, _, cx| view.pick_v1(cx)));
+    let mut card = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_5()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border)
+        .bg(theme.colors.surface)
+        .child(
+            div()
+                .text_size(theme.text_size(TextSize::Lg))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Coming from TATA v1?"),
+        )
+        .child(Caption::new(
+            "Move a v1 data folder in: its rubrics, prompts, courses, and grades. The v1 folder \
+             is not changed.",
+        ));
+    let Some(m) = migration else {
+        return card.child(div().flex().child(pick));
+    };
+    let folder = m.folder.display().to_string();
+    let list = |lines: Vec<String>| {
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_size(theme.text_size(TextSize::Sm));
+        for line in lines {
+            list = list.child(line);
+        }
+        list
+    };
+    card = match &m.phase {
+        MigrationPhase::Previewing => card.child(Caption::new(format!("Reading {folder}…"))),
+        MigrationPhase::Moving => card.child(Caption::new(format!("Moving {folder} in…"))),
+        MigrationPhase::Failed(e) => card
+            .child(div().text_color(theme.colors.danger).child(e.clone()))
+            .child(div().flex().child(pick)),
+        MigrationPhase::Preview(report) => {
+            let source = m.folder.clone();
+            card.child(Caption::new(format!(
+                "From {folder}; nothing is written yet:"
+            )))
+            .child(list(migration_lines(report)))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("v1-move", "Move in")
+                            .icon(IconName::FolderPlus)
+                            .variant(ButtonVariant::Primary)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.migrate(source.clone(), false, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("v1-cancel", "Cancel")
+                            .icon(IconName::X)
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.migration = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+        }
+        MigrationPhase::Done(report) => card
+            .child(Badge::new("Moved in").tone(Tone::Success))
+            .child(list(migration_lines(report))),
+    };
+    card
 }
 
 fn card(title: &'static str, done: bool, cx: &App) -> gpui_kit::Div {
@@ -579,7 +788,8 @@ impl Render for SetupView {
                             .gap_5()
                             .child(canvas)
                             .child(model)
-                            .child(import),
+                            .child(import)
+                            .child(migration_card(self.migration.as_ref(), cx)),
                     ),
             )
             .into_any_element()

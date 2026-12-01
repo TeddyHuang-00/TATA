@@ -9109,6 +9109,7 @@ dependencies = [
  "tata-convert",
  "tata-core",
  "tata-llm",
+ "tata-migrate",
  "tata-pipeline",
  "tata-secrets",
  "tata-service",
