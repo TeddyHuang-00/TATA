@@ -2558,6 +2558,89 @@ async fn sync_reports_a_deleted_canvas_rubric_as_not_linked() {
 }
 
 /// The rubric `canvas_with_rubric` attaches, at another id.
+#[tokio::test]
+async fn a_pull_carries_renamed_criteria_to_other_assignments_links() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _service) = fixture().await;
+    let _first = canvas_with_rubric(dir.path()).await;
+    let ta = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let imported = ta
+        .import_canvas_rubric(
+            KEY,
+            &ImportRubricOptions {
+                no_fill: true,
+                ..ImportRubricOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    // A second assignment grades with the same rubric and shares the link.
+    let ws = Workspace::open(dir.path()).unwrap();
+    let course = ws.course(1).unwrap();
+    let other = ws.add_assignment(&course, 3, "Lab 2").unwrap();
+    let other_key = AssignmentKey {
+        course_id: 1,
+        assignment_id: 3,
+    };
+    ta.set_grading_setup(
+        other_key,
+        &SettingsPatch {
+            rubric: Some(imported.saved_as.clone()),
+            ..SettingsPatch::default()
+        },
+    )
+    .unwrap();
+    std::fs::create_dir_all(other.dir.join("canvas")).unwrap();
+    std::fs::copy(
+        dir.path().join("courses/1/2/canvas/rubric-link.json"),
+        other.dir.join("canvas/rubric-link.json"),
+    )
+    .unwrap();
+
+    // Canvas renames "Plots"; its id stays _b.
+    let mut renamed = attached_rubric(77);
+    renamed["data"][1]["description"] = json!("Plots the trend");
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 2, "name": "Lab", "points_possible": 10,
+            "rubric_settings": {"id": 77, "title": "Lab: rubric!", "points_possible": 10},
+            "rubric": renamed["data"].clone()
+        })))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/rubrics/77"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(renamed.clone()))
+        .mount(&canvas)
+        .await;
+
+    let pulled = ta.pull_canvas_rubric(KEY, true).await.unwrap();
+    assert!(
+        pulled.notes.iter().any(|n| n.contains("Lab 2")),
+        "the other assignment is named: {:?}",
+        pulled.notes
+    );
+    let link = ta.rubric_link(other_key).unwrap().unwrap();
+    let slugs: Vec<(&str, &str)> = link
+        .criteria
+        .iter()
+        .map(|c| (c.slug.as_str(), c.canvas_id.as_str()))
+        .collect();
+    assert_eq!(
+        slugs,
+        [("loads_data", "_a"), ("plots_the_trend", "_b")],
+        "the other link follows the rename"
+    );
+}
+
 fn attached_rubric(id: u64) -> serde_json::Value {
     json!({"id": id, "title": "Lab: rubric!", "data": [
         {"id": "_a", "description": "Loads data", "points": 6,
