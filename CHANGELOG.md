@@ -2,6 +2,58 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.6.0] - 2026-12-03
+
+### 🚀 Features
+
+- *(publish)* Keep grades entered on Canvas by hand unless --overwrite
+- *(publish)* Show what would stop a send in the dry run
+- *(publish)* Send exactly the plan that was reviewed
+- *(publish)* Replace a mismatched Canvas rubric on request
+- *(cli,mcp)* Name the ungraded-only filter plainly and give MCP every publish option
+- *(mcp)* List and set late, missing, extended, and excused statuses
+- *(app)* Publish with every option, clear blockers, and an honest summary
+- Change any setting at the workspace, a course, or an assignment from every front end
+- *(cli,mcp)* Manage the library and prompts outside the app
+- *(cli,mcp)* Add, test, and choose models without the app
+- *(app)* Grade one student, or everyone, again
+- *(app,mcp)* Export grades and the class report everywhere
+- *(app)* Set late, missing, and excused statuses from a CSV
+- *(app)* Move a TATA v1 folder in from Setup
+- *(rubric)* Let a criterion define its own levels and points
+- *(service)* Import the rubric attached on Canvas, with notes written by the model
+- Offer the Canvas rubric and import it from every front end
+- *(publish)* Post to the linked Canvas rubric by id, with rating ids, and reuse it
+- *(service)* Compare, pull, and push a linked rubric; keep descriptions private by default
+- Sync a linked rubric with Canvas from every front end
+
+### 🐛 Bug Fixes
+
+- Make late-status and publish flows report the truth
+- *(canvas)* Keep each criterion's grading rule on Canvas and label rating scales explicitly
+- *(publish)* Mark students missing only after their due date
+- *(publish)* List students without a current grade instead of dropping them
+- *(publish)* Clear a Canvas comment when its feedback was emptied
+- *(app)* Import assignments through the service like the CLI and MCP
+- *(publish)* Count feedback-only changes in the dry run
+- *(publish)* Scale a criterion's own levels with its snapped points
+- Keep rubric links right when several assignments share a rubric, and keep the header readable
+- *(rubric)* Keep Canvas ids on rename, confirm and verify a push, and recover a deleted rubric
+
+### 📚 Documentation
+
+- Document every Canvas interaction with diagrams
+- Describe the new publish rules, options, and every front end's entry points
+- Rubrics on Canvas: import, link, sync, and what Canvas was seen to do
+
+### 🧪 Testing
+
+- *(service)* A pull carries renamed criteria to other assignments' links
+
+### ⚙️ Miscellaneous Tasks
+
+- *(service)* Sort the derive list on PublishOptions
+
 ## [2.5.0] - 2026-12-01
 
 ### 🚀 Features
