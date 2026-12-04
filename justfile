@@ -42,19 +42,19 @@ gui *ARGS:
 cli *ARGS:
     cargo run -p tata-cli -- {{ ARGS }}
 
-[doc("Regenerate the macOS app icon from assets/logo.svg (needs rsvg-convert, magick, png2icns)")]
+[doc("Regenerate the macOS app icon from assets/logo.svg (needs rsvg-convert, magick, python3)")]
 [group("release")]
 icons:
     #!/usr/bin/env bash
     set -euo pipefail
     tmp=$(mktemp -d)
     # macOS icons keep a margin around the tile (824 of 1024 px).
-    for size in 16 32 48 128 256 512 1024; do
+    for size in 16 32 64 128 256 512 1024; do
         inner=$(( size * 824 / 1024 ))
         rsvg-convert -w "$inner" -h "$inner" assets/logo.svg -o "$tmp/inner.png"
         magick "$tmp/inner.png" -background none -gravity center -extent "${size}x${size}" "$tmp/icon_${size}.png"
     done
-    png2icns assets/macos/TATA.icns "$tmp"/icon_{16,32,48,128,256,512,1024}.png
+    python3 packaging/macos/icns.py assets/macos/TATA.icns "$tmp"
     rm -rf "$tmp"
 
 [doc("Refresh the bundled model catalog (models.dev, trimmed to OpenAI-compatible providers)")]
