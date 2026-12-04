@@ -32,7 +32,7 @@ impl Runtime {
 }
 
 /// Small per-user preferences kept outside any workspace.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Preferences {
     pub workspace: Option<PathBuf>,
     #[serde(default)]
@@ -66,6 +66,22 @@ pub const PANEL_HEIGHT: (f32, f32, f32) = (180.0, 320.0, 800.0);
 
 const fn default_scale() -> f32 {
     1.0
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            workspace: None,
+            appearance: Appearance::default(),
+            ui_scale: default_scale(),
+            density: Density::default(),
+            collapsed_courses: std::collections::BTreeSet::new(),
+            sidebar_width: None,
+            panel_width: None,
+            panel_height: None,
+            hidden_student_columns: Vec::new(),
+        }
+    }
 }
 
 /// How much room controls take.
@@ -122,8 +138,19 @@ impl Preferences {
     pub fn load() -> Self {
         Self::path()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|text| toml::from_str(&text).ok())
+            .and_then(|text| Self::parse(&text))
             .unwrap_or_default()
+    }
+
+    /// Reads saved preferences. A zoom outside the offered range (earlier
+    /// versions saved 0 before the user ever picked one) reads as 100 %.
+    fn parse(text: &str) -> Option<Self> {
+        let mut prefs: Self = toml::from_str(text).ok()?;
+        let (min, max) = (UI_SCALES[0], UI_SCALES[UI_SCALES.len() - 1]);
+        if !(min..=max).contains(&prefs.ui_scale) {
+            prefs.ui_scale = default_scale();
+        }
+        Some(prefs)
     }
 
     pub fn save(&self) {
@@ -1561,7 +1588,19 @@ pub fn run_io<V, T, F>(
 
 #[cfg(test)]
 mod tests {
-    use super::natural_key;
+    use super::{Preferences, natural_key};
+
+    #[test]
+    fn interface_starts_at_full_size() {
+        assert!((Preferences::default().ui_scale - 1.0).abs() < f32::EPSILON);
+        // No saved zoom, and the 0 that earlier versions saved, read as 100 %.
+        for text in ["", "ui_scale = 0.0", "ui_scale = 9.0"] {
+            let prefs = Preferences::parse(text).unwrap();
+            assert!((prefs.ui_scale - 1.0).abs() < f32::EPSILON, "{text:?}");
+        }
+        let prefs = Preferences::parse("ui_scale = 1.25").unwrap();
+        assert!((prefs.ui_scale - 1.25).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn assignments_sort_naturally() {
