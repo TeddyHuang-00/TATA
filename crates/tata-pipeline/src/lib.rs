@@ -124,11 +124,42 @@ impl Summary {
 /// Receives [`Event`]s; called from worker tasks.
 pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
+/// Where a secret was found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SecretSource {
+    /// The operating system's keyring.
+    Keyring,
+    /// An environment variable (including a workspace `.env` the CLI loads).
+    Environment,
+}
+
+impl SecretSource {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Keyring => "keyring",
+            Self::Environment => "environment",
+        }
+    }
+}
+
 /// Where secrets come from (OS keyring in the app, environment in the CLI).
 pub trait Secrets: Send + Sync {
     fn canvas_token(&self) -> Option<String>;
     /// API key for `provider`, if it needs one.
     fn provider_key(&self, provider: &Provider) -> Option<String>;
+
+    /// Where the Canvas token comes from, or `None` when there is none.
+    /// Sources that only read the environment can keep this default.
+    fn canvas_token_source(&self) -> Option<SecretSource> {
+        self.canvas_token().map(|_| SecretSource::Environment)
+    }
+
+    /// Where `provider`'s key comes from, or `None` when there is none.
+    fn provider_key_source(&self, provider: &Provider) -> Option<SecretSource> {
+        self.provider_key(provider)
+            .map(|_| SecretSource::Environment)
+    }
 }
 
 /// Secrets from environment variables: `CANVAS_ACCESS_TOKEN`, and for each

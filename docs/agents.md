@@ -149,7 +149,7 @@ To manage them from the command line:
 ```sh
 tata secret set canvas      # prompts without echo; or pipe the value in
 tata secret set deepseek    # a model's key, by model name
-tata secret status          # which are set (never the values)
+tata secret status          # which are set, and from the keyring or the environment (never the values)
 tata secret clear deepseek
 ```
 

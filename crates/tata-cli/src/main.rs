@@ -734,6 +734,8 @@ fn secret(root: &std::path::Path, action: SecretAction, json: bool) -> Result<Ex
 
     use tata_pipeline::Secrets;
     use tata_secrets::KeyringSecrets;
+    // Like every other command, see the workspace's .env too.
+    let _ = dotenvy::from_path(root.join(".env"));
     let ws = Workspace::open(root)?;
     let provider = |name: &str| ws.provider(name).map_err(anyhow::Error::from);
     match action {
@@ -763,15 +765,24 @@ fn secret(root: &std::path::Path, action: SecretAction, json: bool) -> Result<Ex
             eprintln!("Removed {name} from the system keyring.");
         }
         SecretAction::Status => {
-            let mut status = vec![("canvas".to_owned(), KeyringSecrets.canvas_token().is_some())];
+            let mut status = vec![("canvas".to_owned(), KeyringSecrets.canvas_token_source())];
             for name in ws.library_names(tata_core::workspace::LibraryKind::Provider)? {
-                let set = provider(&name).is_ok_and(|p| KeyringSecrets.provider_key(&p).is_some());
-                status.push((name, set));
+                let source = provider(&name)
+                    .ok()
+                    .and_then(|p| KeyringSecrets.provider_key_source(&p));
+                status.push((name, source));
             }
-            let map: std::collections::BTreeMap<_, _> = status.iter().cloned().collect();
+            // JSON stays `name: set?`; the text says where each one is.
+            let map: std::collections::BTreeMap<_, _> = status
+                .iter()
+                .map(|(name, source)| (name.clone(), source.is_some()))
+                .collect();
             emit(json, &map, |_| {
-                for (name, set) in &status {
-                    println!("{name:20} {}", if *set { "set" } else { "not set" });
+                for (name, source) in &status {
+                    match source {
+                        Some(source) => println!("{name:20} set ({})", source.as_str()),
+                        None => println!("{name:20} not set"),
+                    }
                 }
             })?;
         }
@@ -884,6 +895,16 @@ async fn migrate(
         }
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// `token from the keyring`, `token from the environment`, or `token
+/// missing`.
+fn token_note(source: Option<&str>, set: bool) -> String {
+    match (source, set) {
+        (Some(source), _) => format!("token from the {source}"),
+        (None, true) => "token set".to_owned(),
+        (None, false) => "token missing".to_owned(),
+    }
 }
 
 /// Prints `value` as JSON, or as text via `human`.
@@ -1349,9 +1370,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             emit(json, &status, |s| {
                 println!("Workspace {}", s.root);
                 println!(
-                    "Canvas: {} (token {})",
+                    "Canvas: {} ({})",
                     s.canvas_url.as_deref().unwrap_or("not set"),
-                    if s.canvas_token_set { "set" } else { "missing" }
+                    token_note(s.canvas_token_source.as_deref(), s.canvas_token_set)
                 );
                 for course in &s.courses {
                     println!("{:>8}  {}", course.id, course.name);

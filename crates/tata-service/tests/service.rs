@@ -168,6 +168,7 @@ async fn agent_workflow_configure_run_inspect_override() {
     assert_eq!(status.courses[0].assignments[0].key, KEY);
     assert!(status.rubrics.contains(&"lab".to_owned()));
     assert!(!status.canvas_token_set);
+    assert_eq!(status.canvas_token_source, None);
 
     // Missing rubric/provider is reported, and bad names are refused.
     assert_eq!(service.grading_setup(KEY).unwrap().missing, ["rubric"]);

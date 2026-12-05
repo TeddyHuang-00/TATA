@@ -148,6 +148,11 @@ impl Service {
             root: ws.root().display().to_string(),
             canvas_url: ws.canvas()?.base_url,
             canvas_token_set: self.pipeline.secrets.canvas_token().is_some(),
+            canvas_token_source: self
+                .pipeline
+                .secrets
+                .canvas_token_source()
+                .map(|s| s.as_str().to_owned()),
             providers: ws.library_names(LibraryKind::Provider)?,
             rubrics: ws.library_names(LibraryKind::Rubric)?,
             prompts: ws.library_names(LibraryKind::Prompt)?,

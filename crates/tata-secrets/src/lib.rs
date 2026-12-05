@@ -4,7 +4,7 @@
 //! keyring. Shared by the app, the CLI, and the MCP server.
 
 use tata_core::provider::Provider;
-use tata_pipeline::{EnvSecrets, Secrets};
+use tata_pipeline::{EnvSecrets, SecretSource, Secrets};
 
 const SERVICE: &str = "TATA";
 const CANVAS: &str = "canvas-token";
@@ -55,5 +55,39 @@ impl Secrets for KeyringSecrets {
 
     fn provider_key(&self, provider: &Provider) -> Option<String> {
         read(&provider_user(provider)).or_else(|| EnvSecrets.provider_key(provider))
+    }
+
+    fn canvas_token_source(&self) -> Option<SecretSource> {
+        source(read(CANVAS).is_some(), EnvSecrets.canvas_token().is_some())
+    }
+
+    fn provider_key_source(&self, provider: &Provider) -> Option<SecretSource> {
+        source(
+            read(&provider_user(provider)).is_some(),
+            EnvSecrets.provider_key(provider).is_some(),
+        )
+    }
+}
+
+/// The keyring wins over the environment, as when reading.
+const fn source(in_keyring: bool, in_environment: bool) -> Option<SecretSource> {
+    if in_keyring {
+        Some(SecretSource::Keyring)
+    } else if in_environment {
+        Some(SecretSource::Environment)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tata_pipeline::SecretSource;
+
+    #[test]
+    fn the_keyring_is_named_before_the_environment() {
+        assert_eq!(super::source(true, true), Some(SecretSource::Keyring));
+        assert_eq!(super::source(false, true), Some(SecretSource::Environment));
+        assert_eq!(super::source(false, false), None);
     }
 }

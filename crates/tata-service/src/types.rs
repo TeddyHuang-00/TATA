@@ -48,6 +48,10 @@ pub struct WorkspaceStatus {
     pub canvas_url: Option<String>,
     /// Whether a Canvas token is available (the token itself is never shown).
     pub canvas_token_set: bool,
+    /// Where the Canvas token comes from: `keyring` or `environment`
+    /// (`None` when it is missing).
+    #[serde(default)]
+    pub canvas_token_source: Option<String>,
     pub providers: Vec<String>,
     pub rubrics: Vec<String>,
     pub prompts: Vec<String>,
