@@ -425,7 +425,7 @@ enum LibraryAction {
 }
 
 /// Which settings file: the workspace's unless a course or assignment is
-/// given.
+/// given (as a leading `12345` or `12345/67890`, or with these flags).
 #[derive(clap::Args, Clone, Copy)]
 struct LevelArgs {
     /// A course's settings.
@@ -436,16 +436,57 @@ struct LevelArgs {
     assignment: Option<AssignmentKey>,
 }
 
+/// A leading `12345` or `12345/67890` names a settings level; a setting is
+/// always `section.key`, so the two never look alike.
+fn as_level(arg: &str) -> Option<SettingsLevel> {
+    let arg = arg.trim();
+    if let Ok(key) = arg.parse::<AssignmentKey>() {
+        return Some(SettingsLevel::Assignment {
+            course_id: key.course_id,
+            assignment_id: key.assignment_id,
+        });
+    }
+    arg.parse()
+        .ok()
+        .map(|course_id| SettingsLevel::Course { course_id })
+}
+
 impl LevelArgs {
-    const fn level(self) -> SettingsLevel {
-        match (self.course, self.assignment) {
-            (_, Some(key)) => SettingsLevel::Assignment {
+    /// The level from a positional target or the flags (not both).
+    fn level(self, target: Option<&str>) -> Result<SettingsLevel> {
+        let flagged = match (self.course, self.assignment) {
+            (_, Some(key)) => Some(SettingsLevel::Assignment {
                 course_id: key.course_id,
                 assignment_id: key.assignment_id,
-            },
-            (Some(course_id), None) => SettingsLevel::Course { course_id },
-            (None, None) => SettingsLevel::Workspace,
+            }),
+            (Some(course_id), None) => Some(SettingsLevel::Course { course_id }),
+            (None, None) => None,
+        };
+        let positional = target
+            .map(|t| {
+                as_level(t).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "expected a course id or <course id>/<assignment id>, got '{t}'"
+                    )
+                })
+            })
+            .transpose()?;
+        match (positional, flagged) {
+            (Some(_), Some(_)) => {
+                anyhow::bail!("give the course or assignment once: as the first argument or a flag")
+            }
+            (Some(level), None) | (None, Some(level)) => Ok(level),
+            (None, None) => Ok(SettingsLevel::Workspace),
         }
+    }
+}
+
+/// Splits `[TARGET] FIELD [VALUE]` into the target, if the first argument
+/// is one, and the rest.
+fn split_target(args: &[String]) -> (Option<&str>, &[String]) {
+    match args.split_first() {
+        Some((first, rest)) if as_level(first).is_some() => (Some(first.as_str()), rest),
+        _ => (None, args),
     }
 }
 
@@ -453,21 +494,35 @@ impl LevelArgs {
 enum ConfigAction {
     /// Every setting in effect, marking those set at this level.
     Show {
+        /// A course id or <course id>/<assignment id> (default: the
+        /// workspace).
+        target: Option<String>,
         #[command(flatten)]
         at: LevelArgs,
     },
     /// Set `section.key` (e.g. `plagiarism.display_threshold 0.7`,
-    /// `publish.labels coding`, `grading.prompts '["system","lab"]'`).
+    /// `publish.labels coding`, `grading.prompts '["system","lab"]'`),
+    /// optionally after a course or assignment:
+    /// `tata config set 12345/67890 grading.provider basalt`.
+    #[command(override_usage = "tata config set [OPTIONS] [TARGET] <FIELD> <VALUE>")]
     Set {
-        field: String,
-        /// A number, true/false, a JSON list, or text.
-        value: String,
+        /// [TARGET] FIELD VALUE: TARGET is a course id or <course
+        /// id>/<assignment id> (default: the workspace); VALUE is a number,
+        /// true/false, a JSON list, or text.
+        #[arg(num_args = 2..=3, required = true, value_name = "ARGS")]
+        args: Vec<String>,
         #[command(flatten)]
         at: LevelArgs,
     },
-    /// Remove `section.key` from this level so the level above applies.
+    /// Remove `section.key` from this level so the level above applies,
+    /// optionally after a course or assignment:
+    /// `tata config reset 12345/67890 grading.provider`.
+    #[command(override_usage = "tata config reset [OPTIONS] [TARGET] <FIELD>")]
     Reset {
-        field: String,
+        /// [TARGET] FIELD: TARGET is a course id or <course id>/<assignment
+        /// id> (default: the workspace).
+        #[arg(num_args = 1..=2, required = true, value_name = "ARGS")]
+        args: Vec<String>,
         #[command(flatten)]
         at: LevelArgs,
     },
@@ -1513,15 +1568,31 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         Command::Config { action } => {
             let service = open(&root, Source::Cli)?;
             let view = match action {
-                ConfigAction::Show { at } => service.settings_at(at.level())?,
-                ConfigAction::Set { field, value, at } => {
-                    // Text that is not JSON (e.g. `coding`) is a string.
-                    let value =
-                        serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value));
-                    service.set_setting(at.level(), &field, Some(&value))?
+                ConfigAction::Show { target, at } => {
+                    service.settings_at(at.level(target.as_deref())?)?
                 }
-                ConfigAction::Reset { field, at } => {
-                    service.set_setting(at.level(), &field, None)?
+                ConfigAction::Set { args, at } => {
+                    let (target, rest) = split_target(&args);
+                    let [field, value] = rest else {
+                        anyhow::bail!(
+                            "expected [TARGET] FIELD VALUE, e.g. `tata config set \
+                                       12345/67890 grading.provider basalt`"
+                        );
+                    };
+                    // Text that is not JSON (e.g. `coding`) is a string.
+                    let value = serde_json::from_str(value)
+                        .unwrap_or_else(|_| serde_json::Value::String(value.clone()));
+                    service.set_setting(at.level(target)?, field, Some(&value))?
+                }
+                ConfigAction::Reset { args, at } => {
+                    let (target, rest) = split_target(&args);
+                    let [field] = rest else {
+                        anyhow::bail!(
+                            "expected [TARGET] FIELD, e.g. `tata config reset \
+                                       12345/67890 grading.provider`"
+                        );
+                    };
+                    service.set_setting(at.level(target)?, field, None)?
                 }
             };
             emit(json, &view, print_settings)?;
@@ -2232,6 +2303,61 @@ mod tests {
         let dry = sent(&json!({"dry_run": true, "outcome": null,
                                "skipped": [["Ada", "submitted but not graded yet"]]}));
         assert!(refused_send(&dry, true).is_none());
+    }
+
+    fn config(args: &[&str]) -> anyhow::Result<(tata_service::SettingsLevel, Vec<String>)> {
+        use clap::Parser as _;
+        let cli = super::Cli::try_parse_from(["tata", "config"].iter().chain(args).copied())?;
+        let super::Command::Config { action } = cli.command else {
+            unreachable!()
+        };
+        match action {
+            super::ConfigAction::Show { target, at } => Ok((at.level(target.as_deref())?, vec![])),
+            super::ConfigAction::Set { args, at } | super::ConfigAction::Reset { args, at } => {
+                let (target, rest) = super::split_target(&args);
+                Ok((at.level(target)?, rest.to_vec()))
+            }
+        }
+    }
+
+    #[test]
+    fn config_takes_the_target_like_every_other_command() {
+        use tata_service::SettingsLevel::{Assignment, Course, Workspace};
+        let a = Assignment {
+            course_id: 12345,
+            assignment_id: 67890,
+        };
+        assert_eq!(config(&["show", "12345/67890"]).unwrap().0, a);
+        assert_eq!(
+            config(&["show", "--assignment", "12345/67890"]).unwrap().0,
+            a
+        );
+        assert_eq!(
+            config(&["show", "12345"]).unwrap().0,
+            Course { course_id: 12345 }
+        );
+        assert_eq!(config(&["show"]).unwrap().0, Workspace);
+        assert_eq!(
+            config(&["set", "12345/67890", "grading.provider", "basalt"]).unwrap(),
+            (a, vec!["grading.provider".into(), "basalt".into()])
+        );
+        assert_eq!(
+            config(&["set", "grading.provider", "basalt"]).unwrap(),
+            (Workspace, vec!["grading.provider".into(), "basalt".into()])
+        );
+        assert_eq!(
+            config(&["set", "grading.provider", "basalt", "--course", "12345"])
+                .unwrap()
+                .0,
+            Course { course_id: 12345 }
+        );
+        assert_eq!(
+            config(&["reset", "12345/67890", "grading.provider"]).unwrap(),
+            (a, vec!["grading.provider".into()])
+        );
+        let both = config(&["show", "12345/67890", "--course", "12345"]).unwrap_err();
+        assert!(both.to_string().contains("once"), "{both}");
+        assert!(config(&["show", "lab-3"]).is_err());
     }
 
     #[test]
