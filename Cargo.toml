@@ -19,11 +19,11 @@ clap = "4.6.10"
 directories = "6"
 dotenvy = "0.15.7"
 # gpui comes from GPUI Kit 0.11; Ely is pinned by git rev (no stable API yet).
-ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "b1c64203be48be77df70c26ee89efeb66fbca043", default-features = false, features = [
+ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "c735f8213a879ed6a3d0add7f06de92991c09494", default-features = false, features = [
     "fonts",
     "runtime_shaders",
 ] }
-ely-documents = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "b1c64203be48be77df70c26ee89efeb66fbca043" }
+ely-documents = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "c735f8213a879ed6a3d0add7f06de92991c09494" }
 flate2 = "1.1.11"
 futures = "0.3.34"
 gpui-kit = "0.11"
