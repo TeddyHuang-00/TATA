@@ -894,6 +894,96 @@ async fn a_send_must_match_the_reviewed_dry_run() {
     );
 }
 
+/// Per-student backfill: review several plans, then send each. A later dry
+/// run with other options must not replace the review of an earlier one.
+#[tokio::test]
+async fn each_reviewed_plan_can_be_sent_after_other_dry_runs() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+        )
+        .mount(&canvas)
+        .await;
+    // Canvas already has these grades, so a send changes nothing.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 5.0,
+             "workflow_state": "graded",
+             "rubric_assessment": {
+                "_q": {"points": 3.0, "comments": "Nice."},
+                "_s": {"points": 2.0, "comments": "Clear names."}
+             }},
+            {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z", "late_policy_status": "missing"}
+        ])))
+        .mount(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let ada = PublishOptions {
+        student: Some(10),
+        overwrite: true,
+        no_rubric: true,
+        ..PublishOptions::default()
+    };
+    let others = PublishOptions {
+        overwrite: true,
+        no_rubric: true,
+        ..PublishOptions::default()
+    };
+    let reviewed = publisher.publish_grades(KEY, ada.clone()).await.unwrap();
+    publisher.publish_grades(KEY, others.clone()).await.unwrap();
+
+    let (last, _) = publisher.last_publish_plan(KEY).unwrap().unwrap();
+    assert_eq!(last, others, "the last dry run is still known");
+    let found = publisher
+        .reviewed_publish_plan(
+            KEY,
+            &PublishOptions {
+                confirm: true,
+                ..ada.clone()
+            },
+        )
+        .unwrap()
+        .expect("Ada's review survives the later dry run");
+    assert_eq!(found.plan_id, reviewed.plan_id);
+    assert!(
+        publisher
+            .reviewed_publish_plan(KEY, &PublishOptions::default())
+            .unwrap()
+            .is_none(),
+        "no review was made with the default options"
+    );
+
+    let sent = publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                plan_id: Some(found.plan_id),
+                ..ada
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!sent.dry_run);
+    assert_eq!(
+        sent.grades.iter().map(|g| g.student_id).collect::<Vec<_>>(),
+        [10]
+    );
+}
+
 #[tokio::test]
 async fn publishing_lists_students_it_has_no_current_grade_for() {
     use wiremock::matchers::method;

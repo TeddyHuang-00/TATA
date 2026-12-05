@@ -320,7 +320,7 @@ Things to know:
 | Option | CLI | MCP `publish_grades` | App (Publish tab) | What it does |
 |---|---|---|---|---|
 | Dry run | default | `confirm: false` (default) | opens with it; **Check again** | Reads Canvas, sends nothing, saves the plan. |
-| Send | `--yes` (sends the last dry run) | `confirm: true` + `plan_id` | **Send to Canvas…** → **Confirm** | Sends exactly the reviewed plan, then verifies. |
+| Send | `--yes` (sends the dry run with the same options) | `confirm: true` + `plan_id` | **Send to Canvas…** → **Confirm** | Sends exactly the reviewed plan, then verifies. |
 | Verify only | `--verify-only` | `verify_only` | (re-check after a send) | Compares Canvas with the plan; sends nothing. |
 | Only ungraded rows | `--ungraded-only` | `ungraded_only` | *Only students Canvas has not graded* | Leaves rows Canvas already graded or excused alone. |
 | One student | `--student UID` | `student_id` | Review → **Publish this student…** | Plans and sends one student only. |
@@ -358,8 +358,10 @@ flowchart TD
 **The plan id.** A dry run's id covers every score, criterion point and comment, what Canvas has for
 each row, who is marked missing, the rubric, and the options. A send must name it. If anything
 moved in between (a grade edited in TATA, someone grading in SpeedGrader, other options), nothing is
-sent and the error says what changed. The app then shows the new plan; the CLI's `--yes` always
-uses the last saved dry run (from any front end) and must be given the same options.
+sent and the error says what changed. The app then shows the new plan. `canvas/plan.json` keeps the
+last dry run for each set of options (from any front end), so the CLI's `--yes` sends the dry run
+made with the same options: several plans (one per `--student`, say) can be reviewed first and then
+each sent.
 
 ### Building the plan
 

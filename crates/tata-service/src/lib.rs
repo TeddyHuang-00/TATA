@@ -2613,7 +2613,26 @@ impl Service {
         key: AssignmentKey,
     ) -> Result<Option<(PublishOptions, PublishReport)>> {
         let path = self.assignment(key)?.dir.join("canvas").join(PLAN_FILE);
-        Ok(read_plan(&path).map(|saved| (saved.options, saved.report)))
+        Ok(read_plans(&path)
+            .pop()
+            .map(|saved| (saved.options, saved.report)))
+    }
+
+    /// The last dry run made with the same options as `options` (any front
+    /// end), so several plans (one per student, say) can be reviewed first
+    /// and then each sent.
+    pub fn reviewed_publish_plan(
+        &self,
+        key: AssignmentKey,
+        options: &PublishOptions,
+    ) -> Result<Option<PublishReport>> {
+        let path = self.assignment(key)?.dir.join("canvas").join(PLAN_FILE);
+        let wanted = plan_options(options);
+        Ok(read_plans(&path)
+            .into_iter()
+            .rev()
+            .find(|saved| plan_options(&saved.options) == wanted)
+            .map(|saved| saved.report))
     }
 
     /// The report shared by a plan, a send, and a verify.
@@ -3683,13 +3702,38 @@ fn match_criteria(
         .collect()
 }
 
-/// The last dry run, next to `publish.json`.
+/// The reviewed dry runs, next to `publish.json`: the last one for each set
+/// of options, oldest first.
 const PLAN_FILE: &str = "plan.json";
+
+/// How many option sets `plan.json` remembers; older ones are dropped.
+const PLANS_KEPT: usize = 64;
 
 #[derive(serde::Deserialize, serde::Serialize)]
 struct SavedPlan {
     options: PublishOptions,
     report: PublishReport,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum SavedPlans {
+    Many {
+        plans: Vec<SavedPlan>,
+    },
+    /// The single slot earlier versions wrote.
+    One(Box<SavedPlan>),
+}
+
+/// The options that define a plan: everything but whether and how it is
+/// sent.
+fn plan_options(options: &PublishOptions) -> PublishOptions {
+    PublishOptions {
+        confirm: false,
+        verify_only: false,
+        plan_id: None,
+        ..options.clone()
+    }
 }
 
 /// A digest of everything a confirmed run would send, and of the choices
@@ -3724,20 +3768,31 @@ fn plan_id(plan: &tata_canvas::publish::Plan, options: &PublishOptions) -> Strin
         .collect()
 }
 
-fn read_plan(path: &Path) -> Option<SavedPlan> {
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+fn read_plans(path: &Path) -> Vec<SavedPlan> {
+    let Some(saved) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+    else {
+        return Vec::new();
+    };
+    match saved {
+        SavedPlans::Many { plans } => plans,
+        SavedPlans::One(plan) => vec![*plan],
+    }
 }
 
+/// Records a dry run, replacing an earlier one made with the same options.
 fn save_plan(path: &Path, options: &PublishOptions, report: &PublishReport) -> Result<()> {
-    let saved = SavedPlan {
-        options: PublishOptions {
-            confirm: false,
-            plan_id: None,
-            ..options.clone()
-        },
+    let options = plan_options(options);
+    let mut plans = read_plans(path);
+    plans.retain(|saved| plan_options(&saved.options) != options);
+    plans.push(SavedPlan {
+        options,
         report: report.clone(),
-    };
-    let text = serde_json::to_string_pretty(&saved)
+    });
+    let excess = plans.len().saturating_sub(PLANS_KEPT);
+    plans.drain(..excess);
+    let text = serde_json::to_string_pretty(&SavedPlans::Many { plans })
         .map_err(|e| ServiceError::Invalid(format!("cannot encode the plan: {e}")))?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -3764,8 +3819,10 @@ fn check_plan_id(
     if reviewed == id {
         return Ok(());
     }
-    let changes = read_plan(saved)
-        .filter(|old| old.report.plan_id == reviewed)
+    let changes = read_plans(saved)
+        .into_iter()
+        .rev()
+        .find(|old| old.report.plan_id == reviewed)
         .map(|old| plan_changes(&old.options, &old.report, options, now))
         .filter(|changes| !changes.is_empty())
         .map_or_else(
@@ -3786,13 +3843,7 @@ fn plan_changes(
     new: &PublishReport,
 ) -> Vec<String> {
     let mut out = Vec::new();
-    let strip = |o: &PublishOptions| PublishOptions {
-        confirm: false,
-        verify_only: false,
-        plan_id: None,
-        ..o.clone()
-    };
-    if strip(old_options) != strip(options) {
+    if plan_options(old_options) != plan_options(options) {
         out.push("this send uses other options than the dry run".to_owned());
     }
     if old.criteria.len() != new.criteria.len()

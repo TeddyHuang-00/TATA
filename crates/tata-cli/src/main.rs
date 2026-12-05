@@ -1096,6 +1096,32 @@ fn read_late_csv(path: &Path) -> Result<Vec<StatusRequest>> {
     Ok(tata_service::parse_status_csv(&text)?)
 }
 
+/// The command-line flags that select a publish plan, e.g.
+/// ` --student 10 --overwrite`.
+fn publish_flags(options: &PublishOptions) -> String {
+    let mut flags: Vec<String> = options
+        .student
+        .map(|student| format!("--student {student}"))
+        .into_iter()
+        .collect();
+    for (on, flag) in [
+        (options.ungraded_only, "--ungraded-only"),
+        (options.no_rubric, "--no-rubric"),
+        (options.overwrite, "--overwrite"),
+        (options.no_mark_missing, "--no-mark-missing"),
+        (options.replace_rubric, "--replace-rubric"),
+    ] {
+        if on {
+            flags.push(flag.to_owned());
+        }
+    }
+    if flags.is_empty() {
+        String::new()
+    } else {
+        format!(" {}", flags.join(" "))
+    }
+}
+
 fn print_settings(view: &tata_service::SettingsView) {
     let Some(sections) = view.effective.as_object() else {
         return;
@@ -1589,34 +1615,32 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             for issue in service.settings_issues(target)? {
                 eprintln!("warning: {issue}");
             }
-            // A send goes out only as the dry run last reviewed (from any
-            // front end) showed it.
-            let plan_id = if yes {
-                let (_, last) = service.last_publish_plan(target)?.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "no dry run to send yet; run `tata publish {target}` and review it first"
-                    )
-                })?;
-                Some(last.plan_id)
-            } else {
-                None
+            let mut options = PublishOptions {
+                confirm: yes,
+                verify_only,
+                ungraded_only,
+                student,
+                no_rubric,
+                overwrite,
+                no_mark_missing,
+                replace_rubric,
+                plan_id: None,
             };
-            let report = service
-                .publish_grades(
-                    target,
-                    PublishOptions {
-                        confirm: yes,
-                        verify_only,
-                        ungraded_only,
-                        student,
-                        no_rubric,
-                        overwrite,
-                        no_mark_missing,
-                        replace_rubric,
-                        plan_id,
-                    },
-                )
-                .await?;
+            // A send goes out only as the dry run reviewed with these same
+            // options (from any front end) showed it.
+            if yes {
+                let reviewed = service
+                    .reviewed_publish_plan(target, &options)?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "no dry run with these options to send yet; run `tata publish \
+                             {target}{}` and review it first",
+                            publish_flags(&options)
+                        )
+                    })?;
+                options.plan_id = Some(reviewed.plan_id);
+            }
+            let report = service.publish_grades(target, options).await?;
             emit(json, &report, |r| {
                 println!(
                     "{} — {} grade(s) out of {} pts{}",
@@ -2086,6 +2110,24 @@ mod tests {
             content_score: None,
             final_score: None,
         }
+    }
+
+    #[test]
+    fn a_missing_review_names_the_dry_run_to_make() {
+        use tata_service::PublishOptions;
+        assert_eq!(super::publish_flags(&PublishOptions::default()), "");
+        let options = PublishOptions {
+            student: Some(10),
+            overwrite: true,
+            no_rubric: true,
+            confirm: true,
+            ..PublishOptions::default()
+        };
+        assert_eq!(
+            super::publish_flags(&options),
+            " --student 10 --no-rubric --overwrite",
+            "--yes is not part of the dry run"
+        );
     }
 
     #[test]
