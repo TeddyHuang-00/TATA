@@ -75,8 +75,9 @@ tata mcp                                  # the MCP server, over stdio
 runs goes to stderr, so stdout stays one JSON document; with `--json` progress is left out entirely.
 
 **Exit codes:** `0` success; `1` error (with `--json`, `{"error": "…"}` on stdout, or the command's
-own result shape, as when `tata rubric validate` reports `{"valid": false, "problems": […]}`); `2`
-usage error; `3` the run finished but some students failed. Running again retries only what failed
+own result shape, as when `tata rubric validate` reports `{"valid": false, "problems": […]}`, or
+`tata publish --yes` refuses a changed plan or sends nothing because its students were held back,
+with the reason on stderr); `2` usage error; `3` the run finished but some students failed. Running again retries only what failed
 or changed.
 
 ## The MCP server

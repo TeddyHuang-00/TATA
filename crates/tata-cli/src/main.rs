@@ -10,7 +10,9 @@
 //!
 //! `tata mcp` serves the same operations to MCP clients over stdio.
 //!
-//! Exit codes: 0 success, 1 error, 2 usage error, 3 some students failed.
+//! Exit codes: 0 success, 1 error (including a `publish --yes` that sent
+//! nothing because its students were held back), 2 usage error, 3 some
+//! students failed.
 
 mod mcp;
 
@@ -1096,6 +1098,35 @@ fn read_late_csv(path: &Path) -> Result<Vec<StatusRequest>> {
     Ok(tata_service::parse_status_csv(&text)?)
 }
 
+/// Why a confirmed send went out empty because the students it was meant
+/// for were held back (not gradeable, graded on Canvas by hand, or, for one
+/// named student, not markable as missing). `None` when something was sent,
+/// or nothing needed sending.
+fn refused_send(r: &tata_service::PublishReport, one_student: bool) -> Option<String> {
+    if r.dry_run || r.outcome.is_none() || !r.grades.is_empty() || !r.mark_missing.is_empty() {
+        return None;
+    }
+    let mut why: Vec<String> = r
+        .skipped
+        .iter()
+        .map(|(who, why)| format!("{who}: {why}"))
+        .collect();
+    why.extend(r.hand_graded.iter().map(|h| {
+        format!(
+            "{}: graded on Canvas by hand ({}); --overwrite replaces it",
+            h.name, h.canvas
+        )
+    }));
+    if one_student {
+        why.extend(
+            r.not_marked
+                .iter()
+                .map(|(who, why)| format!("{who}: not marked missing, {why}")),
+        );
+    }
+    (!why.is_empty()).then(|| format!("nothing was sent ({})", why.join("; ")))
+}
+
 /// The command-line flags that select a publish plan, e.g.
 /// ` --student 10 --overwrite`.
 fn publish_flags(options: &PublishOptions) -> String {
@@ -1763,6 +1794,10 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     }
                 }
             })?;
+            if let Some(why) = refused_send(&report, student.is_some()) {
+                eprintln!("error: {why}");
+                return Ok(ExitCode::FAILURE);
+            }
             if report
                 .outcome
                 .as_ref()
@@ -2110,6 +2145,62 @@ mod tests {
             content_score: None,
             final_score: None,
         }
+    }
+
+    fn sent(changes: &serde_json::Value) -> tata_service::PublishReport {
+        let mut report = serde_json::json!({
+            "key": {"course_id": 1, "assignment_id": 2},
+            "dry_run": false, "points_possible": 5.0, "no_rubric": true,
+            "criteria": [], "grades": [], "skipped": [], "already_graded": 0,
+            "mark_missing": [], "late_deductions": [],
+            "outcome": tata_service::PublishOutcome::nothing(None),
+        });
+        for (k, v) in changes.as_object().unwrap() {
+            report[k] = v.clone();
+        }
+        serde_json::from_value(report).unwrap()
+    }
+
+    #[test]
+    fn a_send_that_held_back_its_students_is_refused() {
+        use serde_json::json;
+
+        use super::refused_send;
+        let skipped = sent(&json!({"skipped": [["Ada", "submitted but not graded yet"]]}));
+        let why = refused_send(&skipped, true).unwrap();
+        assert!(why.contains("Ada: submitted but not graded yet"), "{why}");
+        assert!(
+            refused_send(&skipped, false).is_some(),
+            "the whole class too"
+        );
+
+        let by_hand = sent(&json!({"hand_graded": [
+            {"student_id": 10, "name": "Ada", "canvas": 4.0, "planned": 5.0}
+        ]}));
+        assert!(
+            refused_send(&by_hand, true)
+                .unwrap()
+                .contains("--overwrite")
+        );
+
+        let not_due = sent(&json!({"not_marked": [["Alan", "not due yet"]]}));
+        assert!(refused_send(&not_due, true).is_some(), "the named student");
+        assert!(
+            refused_send(&not_due, false).is_none(),
+            "a class send leaves students who are not due alone"
+        );
+
+        // Nothing held back, something posted, or only a dry run: no refusal.
+        assert!(refused_send(&sent(&json!({})), true).is_none());
+        let posted = sent(&json!({
+            "grades": [{"student_id": 11, "name": "Alan", "score": 5.0, "current": null,
+                        "changes": true}],
+            "skipped": [["Ada", "submitted but not graded yet"]],
+        }));
+        assert!(refused_send(&posted, false).is_none());
+        let dry = sent(&json!({"dry_run": true, "outcome": null,
+                               "skipped": [["Ada", "submitted but not graded yet"]]}));
+        assert!(refused_send(&dry, true).is_none());
     }
 
     #[test]
