@@ -123,6 +123,8 @@ Notes:
 ## Known limits
 
 - **Exam mode** (grading exams per question from a keys file) exists only in v1 (`prototype` tag).
+- **Discussion topics** have no entry point: TATA cannot list, fetch, or grade discussions (for
+  example `submission_types = none` discussion shells), only assignment submissions.
 - **Embedding similarity** (catching paraphrase) is not implemented; fingerprints and class-wide
   boilerplate cover the real data seen so far.
 - Local models are slow on large rubrics (minutes per student for a 27B model); keep parallelism
