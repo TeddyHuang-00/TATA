@@ -31,7 +31,8 @@ jobs:
             echo "No open automerge pull request for $BRANCH."
             exit 0
           fi
-          if gh api "repos/$REPO/pulls/$pr/files" --jq '.[].filename' | grep -q '^Formula/'; then
+          files=$(gh api "repos/$REPO/pulls/$pr/files" --jq '.[].filename')
+          if grep -q '^Formula/' <<< "$files"; then
             gh api -X POST "repos/$REPO/issues/$pr/labels" -f 'labels[]=pr-pull' > /dev/null
             echo "Labeled #$pr pr-pull."
           else
