@@ -125,6 +125,17 @@ struct RunParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct AssignmentsParams {
+    course_id: u64,
+    /// Only assignments in this module: its id, or part of its name.
+    #[serde(default)]
+    module: Option<String>,
+    /// Only assignments whose title contains this (any case).
+    #[serde(default)]
+    search: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct JobParams {
     job_id: u64,
 }
@@ -458,16 +469,20 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "List a Canvas course's assignments, marking those already imported.",
+        description = "List a Canvas course's assignments, marking those already imported. Optionally only one module's (module: id or part of its name) and/or those whose title contains search.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn list_canvas_assignments(
         &self,
-        Parameters(p): Parameters<CourseParams>,
+        Parameters(p): Parameters<AssignmentsParams>,
     ) -> ToolResult<Assignments> {
+        let filter = tata_service::AssignmentFilter {
+            module: p.module,
+            search: p.search,
+        };
         ok(self
             .service
-            .canvas_assignments(p.course_id)
+            .find_canvas_assignments(p.course_id, &filter)
             .await
             .map(|assignments| Assignments { assignments }))
     }

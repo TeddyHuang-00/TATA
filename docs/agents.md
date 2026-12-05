@@ -13,6 +13,8 @@ Assignments are written `<course id>/<assignment id>`; a student is their Canvas
 ```sh
 tata courses                              # your teaching courses on Canvas
 tata import 12345/67890                   # add an assignment to the workspace
+tata assignments 12345 --module "Module 15" --search lab   # a module (id or name) and/or title text
+tata import 12345 --search "Lab 15"       # import what matches (--yes when several do)
 tata setup 12345/67890 --rubric lab --provider ollama
 tata status 12345/67890                   # every student: stages, score, edits
 tata run 12345/67890                      # fetch, convert, grade, score (only what changed)

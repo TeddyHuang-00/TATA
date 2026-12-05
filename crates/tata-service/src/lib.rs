@@ -200,6 +200,74 @@ impl Service {
             .collect())
     }
 
+    /// A course's Canvas assignments in one module and/or whose title
+    /// contains some text.
+    pub async fn find_canvas_assignments(
+        &self,
+        course_id: u64,
+        filter: &AssignmentFilter,
+    ) -> Result<Vec<CanvasAssignment>> {
+        let in_module = match filter.module.as_deref().map(str::trim) {
+            Some(module) => {
+                let id = self.find_module(course_id, module).await?;
+                Some(self.canvas()?.module_assignment_ids(course_id, id).await?)
+            }
+            None => None,
+        };
+        let needle = filter
+            .search
+            .as_deref()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        Ok(self
+            .canvas_assignments(course_id)
+            .await?
+            .into_iter()
+            .filter(|a| in_module.as_ref().is_none_or(|ids| ids.contains(&a.id)))
+            .filter(|a| {
+                needle
+                    .as_ref()
+                    .is_none_or(|n| a.name.to_lowercase().contains(n))
+            })
+            .collect())
+    }
+
+    /// A module by id, else by a unique part of its name.
+    async fn find_module(&self, course_id: u64, module: &str) -> Result<u64> {
+        let modules = self.canvas()?.modules(course_id).await?;
+        if let Ok(id) = module.parse::<u64>()
+            && modules.iter().any(|m| m.id == id)
+        {
+            return Ok(id);
+        }
+        let wanted = module.to_lowercase();
+        let exact: Vec<_> = modules
+            .iter()
+            .filter(|m| m.name.trim().to_lowercase() == wanted)
+            .collect();
+        let found: Vec<_> = if exact.is_empty() {
+            modules
+                .iter()
+                .filter(|m| m.name.to_lowercase().contains(&wanted))
+                .collect()
+        } else {
+            exact
+        };
+        match found.as_slice() {
+            [only] => Ok(only.id),
+            [] => Err(ServiceError::NotFound(format!(
+                "no module '{module}' in course {course_id}"
+            ))),
+            many => Err(ServiceError::Invalid(format!(
+                "'{module}' matches several modules: {}; give its id or more of its name",
+                many.iter()
+                    .map(|m| format!("{} ({})", m.name, m.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
     /// Adds a Canvas assignment (and its course) to the workspace.
     pub async fn import_assignment(&self, key: AssignmentKey) -> Result<AssignmentInfo> {
         let canvas = self.canvas()?;

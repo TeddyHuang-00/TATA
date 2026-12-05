@@ -2152,6 +2152,78 @@ async fn replacing_a_model_keeps_its_key_unless_the_server_moves() {
     ));
 }
 
+/// Picking assignments out of a long course list by module or title.
+#[tokio::test]
+async fn canvas_assignments_can_be_found_by_module_or_title() {
+    use tata_service::AssignmentFilter;
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _) = fixture().await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 21, "name": "Lab 15: Trees"},
+            {"id": 22, "name": "Quiz 15"},
+            {"id": 23, "name": "Lab 16: Graphs"},
+            {"id": 24, "name": "Project"}
+        ])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/modules"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 515, "name": "Module 15"},
+            {"id": 516, "name": "Module 16"}
+        ])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/modules/515/items"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"type": "Page", "content_id": 21},
+            {"type": "Assignment", "content_id": 21},
+            {"type": "Quiz", "content_id": 23},
+            {"type": "Assignment", "content_id": 22}
+        ])))
+        .mount(&canvas)
+        .await;
+    let service = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let find = |module: Option<&str>, search: Option<&str>| {
+        let filter = AssignmentFilter {
+            module: module.map(Into::into),
+            search: search.map(Into::into),
+        };
+        let service = service.clone();
+        async move {
+            service
+                .find_canvas_assignments(1, &filter)
+                .await
+                .map(|list| list.into_iter().map(|a| a.id).collect::<Vec<_>>())
+                .map_err(|e| e.to_string())
+        }
+    };
+    assert_eq!(find(None, Some("lab")).await.unwrap(), [21, 23]);
+    assert_eq!(
+        find(Some("module 15"), None).await.unwrap(),
+        [21, 22],
+        "only Assignment items; a Quiz item's id is not an assignment id"
+    );
+    assert_eq!(find(Some("515"), Some("LAB")).await.unwrap(), [21]);
+    let err = find(Some("Module"), None).await.unwrap_err();
+    assert!(
+        err.contains("Module 15 (515)") && err.contains("Module 16 (516)"),
+        "{err}"
+    );
+    let err = find(Some("Module 99"), None).await.unwrap_err();
+    assert!(err.contains("no module"), "{err}");
+}
+
 /// Canvas with a rubric attached to assignment 2: one criterion with a
 /// description, one without.
 async fn canvas_with_rubric(dir: &std::path::Path) -> MockServer {

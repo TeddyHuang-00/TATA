@@ -102,12 +102,24 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// List a course's Canvas assignments.
-    Assignments { course: u64 },
-    /// Import Canvas assignments, given as <course id>/<assignment id>.
+    /// List a course's Canvas assignments (all, or one module's, or those
+    /// whose title contains some text).
+    Assignments {
+        course: u64,
+        #[command(flatten)]
+        filter: FilterArgs,
+    },
+    /// Import Canvas assignments: <course id>/<assignment id> pairs, or a
+    /// course id with --module and/or --search.
     Import {
-        #[arg(required = true)]
-        targets: Vec<AssignmentKey>,
+        /// <course>/<assignment> pairs, or one course id with a filter.
+        #[arg(required = true, value_name = "TARGET")]
+        targets: Vec<String>,
+        #[command(flatten)]
+        filter: FilterArgs,
+        /// Import every match when the filter finds more than one.
+        #[arg(long)]
+        yes: bool,
     },
     /// Show or change an assignment's rubric, model, prompts, and options.
     Setup {
@@ -432,6 +444,90 @@ enum LibraryAction {
     },
     /// Delete an item (refused while an assignment uses it).
     Delete { kind: KindArg, name: String },
+}
+
+/// Narrows a course's Canvas assignments.
+#[derive(clap::Args, Clone, Default)]
+struct FilterArgs {
+    /// Only assignments in this module (its id, or part of its name).
+    #[arg(long)]
+    module: Option<String>,
+    /// Only assignments whose title contains this (any case).
+    #[arg(long)]
+    search: Option<String>,
+}
+
+impl FilterArgs {
+    const fn is_set(&self) -> bool {
+        self.module.is_some() || self.search.is_some()
+    }
+
+    fn into_filter(self) -> tata_service::AssignmentFilter {
+        tata_service::AssignmentFilter {
+            module: self.module,
+            search: self.search,
+        }
+    }
+}
+
+/// What `tata import` was asked for.
+#[derive(Debug, PartialEq)]
+enum ImportRequest {
+    /// Explicit assignments.
+    Keys(Vec<AssignmentKey>),
+    /// The assignments of a course a filter finds.
+    Find(u64),
+}
+
+fn import_request(targets: &[String], filter: &FilterArgs) -> Result<ImportRequest> {
+    if let [only] = targets
+        && !only.contains('/')
+    {
+        let course = only
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("expected a course id, got '{only}'"))?;
+        anyhow::ensure!(
+            filter.is_set(),
+            "to import from course {course}, add --module or --search (or give \
+             <course>/<assignment> pairs)"
+        );
+        return Ok(ImportRequest::Find(course));
+    }
+    anyhow::ensure!(
+        !filter.is_set(),
+        "--module and --search take one course id, not <course>/<assignment> pairs"
+    );
+    targets
+        .iter()
+        .map(|t| t.parse().map_err(|e: String| anyhow::anyhow!(e)))
+        .collect::<Result<_>>()
+        .map(ImportRequest::Keys)
+}
+
+/// The assignments to import from what a filter found: refuses none, and
+/// more than one without `--yes`.
+fn import_matches(
+    course: u64,
+    found: &[tata_service::CanvasAssignment],
+    yes: bool,
+) -> Result<Vec<AssignmentKey>> {
+    match found {
+        [] => anyhow::bail!("no assignment in course {course} matches"),
+        [_] => {}
+        many if !yes => anyhow::bail!(
+            "{} assignments match; add --yes to import them all, or narrow the filter",
+            many.len()
+        ),
+        _ => {}
+    }
+    Ok(found
+        .iter()
+        .map(|a| AssignmentKey {
+            course_id: course,
+            assignment_id: a.id,
+        })
+        .collect())
 }
 
 /// Which settings file: the workspace's unless a course or assignment is
@@ -1442,8 +1538,15 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
             })?;
         }
-        Command::Assignments { course } => {
-            let list = open(&root, Source::Cli)?.canvas_assignments(course).await?;
+        Command::Assignments { course, filter } => {
+            let service = open(&root, Source::Cli)?;
+            let list = if filter.is_set() {
+                service
+                    .find_canvas_assignments(course, &filter.into_filter())
+                    .await?
+            } else {
+                service.canvas_assignments(course).await?
+            };
             emit(json, &list, |list| {
                 for a in list {
                     println!(
@@ -1456,8 +1559,26 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
             })?;
         }
-        Command::Import { targets } => {
+        Command::Import {
+            targets,
+            filter,
+            yes,
+        } => {
+            let request = import_request(&targets, &filter)?;
             let service = open(&root, Source::Cli)?;
+            let targets = match request {
+                ImportRequest::Keys(keys) => keys,
+                ImportRequest::Find(course) => {
+                    let found = service
+                        .find_canvas_assignments(course, &filter.into_filter())
+                        .await?;
+                    eprintln!("{} match(es):", found.len());
+                    for a in &found {
+                        eprintln!("  {course}/{}  {}", a.id, a.name);
+                    }
+                    import_matches(course, &found, yes)?
+                }
+            };
             let mut done = Vec::new();
             for key in targets {
                 done.push(service.import_assignment(key).await?);
@@ -2572,6 +2693,58 @@ mod tests {
             super::Cli::try_parse_from(["tata", "run", "1/2", "--unscored", "--force"]).is_err(),
             "--force regrades everyone; --unscored only the ungraded"
         );
+    }
+
+    #[test]
+    fn import_takes_pairs_or_a_course_with_a_filter() {
+        use super::{FilterArgs, ImportRequest, import_matches, import_request};
+        let key = |a| AssignmentKey {
+            course_id: 12345,
+            assignment_id: a,
+        };
+        let none = FilterArgs::default();
+        let search = FilterArgs {
+            search: Some("lab".into()),
+            ..FilterArgs::default()
+        };
+        let strings = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            import_request(&strings(&["12345/1", "12345/2"]), &none).unwrap(),
+            ImportRequest::Keys(vec![key(1), key(2)])
+        );
+        assert_eq!(
+            import_request(&strings(&["12345"]), &search).unwrap(),
+            ImportRequest::Find(12345)
+        );
+        assert!(
+            import_request(&strings(&["12345"]), &none).is_err(),
+            "a filter is needed"
+        );
+        assert!(import_request(&strings(&["12345/1"]), &search).is_err());
+        assert!(import_request(&strings(&["12345", "12345/1"]), &none).is_err());
+
+        let found = |ids: &[u64]| -> Vec<tata_service::CanvasAssignment> {
+            ids.iter()
+                .map(|id| tata_service::CanvasAssignment {
+                    id: *id,
+                    name: format!("Lab {id}"),
+                    due_at: None,
+                    points_possible: None,
+                    imported: false,
+                })
+                .collect()
+        };
+        assert_eq!(
+            import_matches(12345, &found(&[7]), false).unwrap(),
+            [key(7)]
+        );
+        let err = import_matches(12345, &found(&[7, 8]), false).unwrap_err();
+        assert!(err.to_string().contains("--yes"), "{err}");
+        assert_eq!(
+            import_matches(12345, &found(&[7, 8]), true).unwrap(),
+            [key(7), key(8)]
+        );
+        assert!(import_matches(12345, &[], true).is_err());
     }
 
     #[test]

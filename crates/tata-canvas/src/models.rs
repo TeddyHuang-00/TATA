@@ -42,6 +42,26 @@ impl Course {
     }
 }
 
+/// `GET /api/v1/courses/:id/modules`
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct Module {
+    pub id: u64,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// `GET /api/v1/courses/:id/modules/:module_id/items`
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct ModuleItem {
+    /// `Assignment`, `Quiz`, `Discussion`, `Page`, `File`, …
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    /// The assignment id for an `Assignment` item (other kinds point at
+    /// their own objects).
+    #[serde(default)]
+    pub content_id: Option<u64>,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct Enrollment {
     /// `ta`, `teacher`, `student`, `observer`, or `designer`.

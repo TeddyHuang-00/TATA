@@ -91,6 +91,16 @@ pub struct CanvasAssignment {
     pub imported: bool,
 }
 
+/// Narrows a course's Canvas assignments; absent fields match everything.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(default)]
+pub struct AssignmentFilter {
+    /// A module: its id, or part of its name (e.g. `Module 15`).
+    pub module: Option<String>,
+    /// Part of the assignment's title, any case.
+    pub search: Option<String>,
+}
+
 /// Grading configuration of an assignment, after layering.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct GradingSetup {

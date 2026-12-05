@@ -9,7 +9,7 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use crate::{
-    models::{Assignment, Course, Profile, Rubric, Submission},
+    models::{Assignment, Course, Module, ModuleItem, Profile, Rubric, Submission},
     params::SubmissionParams,
 };
 
@@ -127,6 +127,31 @@ impl CanvasClient {
             &[("order_by", "due_at")],
         )
         .await
+    }
+
+    /// A course's modules, in course order.
+    pub async fn modules(&self, course_id: u64) -> Result<Vec<Module>, CanvasError> {
+        self.get_all(&format!("courses/{course_id}/modules"), &[])
+            .await
+    }
+
+    /// The ids of the assignments a module lists, in module order.
+    pub async fn module_assignment_ids(
+        &self,
+        course_id: u64,
+        module_id: u64,
+    ) -> Result<Vec<u64>, CanvasError> {
+        let items: Vec<ModuleItem> = self
+            .get_all(
+                &format!("courses/{course_id}/modules/{module_id}/items"),
+                &[],
+            )
+            .await?;
+        Ok(items
+            .into_iter()
+            .filter(|i| i.kind == "Assignment")
+            .filter_map(|i| i.content_id)
+            .collect())
     }
 
     pub async fn assignment(
