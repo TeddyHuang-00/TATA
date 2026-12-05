@@ -19,7 +19,7 @@ tata run 12345/67890                      # fetch, convert, grade, score (only w
 tata run 12345/67890 -s convert,grade     # chosen stages
 tata submission 12345/67890 4242          # the text the model grades
 tata grade 12345/67890 4242               # one student's criteria
-tata scores 12345/67890
+tata scores 12345/67890 [--by-uid]        # score, student id, name; sorted by name
 tata override 12345/67890 4242 style --rating correct
 tata override 12345/67890 4242 style --feedback "Name the variables."
 tata override 12345/67890 4242 style --clear      # back to the model's verdict

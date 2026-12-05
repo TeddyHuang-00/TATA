@@ -191,8 +191,13 @@ enum Command {
         #[arg(long, conflicts_with_all = ["rating", "feedback"])]
         clear: bool,
     },
-    /// Each student's score for an assignment.
-    Scores { target: AssignmentKey },
+    /// Each student's score for an assignment, by name (or --by-uid).
+    Scores {
+        target: AssignmentKey,
+        /// Order by student id instead of name.
+        #[arg(long)]
+        by_uid: bool,
+    },
     /// Inspect, check, or save library rubrics.
     Rubric {
         #[command(subcommand)]
@@ -895,6 +900,37 @@ async fn migrate(
         }
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Students with a score, by name (ties by id), or by id.
+fn scored_in_order(
+    students: &[tata_service::StudentStatus],
+    by_uid: bool,
+) -> Vec<&tata_service::StudentStatus> {
+    let mut scored: Vec<_> = students.iter().filter(|s| s.score.is_some()).collect();
+    if by_uid {
+        scored.sort_by_key(|s| s.student_id);
+    } else {
+        scored.sort_by_cached_key(|s| (s.name.to_lowercase(), s.student_id));
+    }
+    scored
+}
+
+/// `   7.0 / 10.0          10  Alan Turing  (edited)`: score and points as
+/// before, then the student id, then the name.
+fn score_line(s: &tata_service::StudentStatus) -> String {
+    format!(
+        "{:>6.1} / {:<6.1} {:>9}  {}{}",
+        s.score.unwrap_or_default(),
+        s.max_score.unwrap_or_default(),
+        s.student_id,
+        s.name,
+        if s.edited.is_empty() {
+            ""
+        } else {
+            "  (edited)"
+        }
+    )
 }
 
 /// `token from the keyring`, `token from the environment`, or `token
@@ -1732,13 +1768,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 println!("{} — now {:.1} / {:.1}", g.name, g.total, g.max);
             })?;
         }
-        Command::Scores { target } => {
+        Command::Scores { target, by_uid } => {
             let status = open(&root, Source::Cli)?.assignment_status(target)?;
-            let scored: Vec<_> = status
-                .students
-                .iter()
-                .filter(|s| s.score.is_some())
-                .collect();
+            let scored = scored_in_order(&status.students, by_uid);
             let rows: Vec<_> = scored
                 .iter()
                 .map(|s| {
@@ -1750,17 +1782,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 .collect();
             emit(json, &rows, |_| {
                 for s in &scored {
-                    println!(
-                        "{:>6.1} / {:<6.1} {}{}",
-                        s.score.unwrap_or_default(),
-                        s.max_score.unwrap_or_default(),
-                        s.name,
-                        if s.edited.is_empty() {
-                            ""
-                        } else {
-                            "  (edited)"
-                        }
-                    );
+                    println!("{}", score_line(s));
                 }
             })?;
         }
@@ -2465,6 +2487,48 @@ mod tests {
         };
         assert!(
             super::reset_line("grading.provider", true, &workspace).ends_with("(the default).")
+        );
+    }
+
+    #[test]
+    fn scores_come_in_a_stable_order() {
+        let student = |id: u64, name: &str, score: Option<f64>| tata_service::StudentStatus {
+            student_id: id,
+            name: name.into(),
+            submitted: true,
+            late: false,
+            missing: false,
+            converted: StageState::Pending,
+            graded: StageState::Pending,
+            score,
+            max_score: Some(10.0),
+            edited: vec![],
+        };
+        let students = [
+            student(30, "grace Hopper", Some(9.0)),
+            student(10, "Alan Turing", Some(7.0)),
+            student(20, "Ada Lovelace", None),
+            student(5, "Alan Turing", Some(8.0)),
+        ];
+        let ids = |by_uid| -> Vec<u64> {
+            super::scored_in_order(&students, by_uid)
+                .iter()
+                .map(|s| s.student_id)
+                .collect()
+        };
+        assert_eq!(ids(false), [5, 10, 30], "by name, any case; ties by id");
+        assert_eq!(
+            super::score_line(&students[1]),
+            "   7.0 / 10.0          10  Alan Turing"
+        );
+        assert_eq!(ids(true), [5, 10, 30]);
+        let students = [student(30, "Ada", Some(1.0)), student(10, "Bea", Some(1.0))];
+        assert_eq!(
+            super::scored_in_order(&students, true)
+                .iter()
+                .map(|s| s.student_id)
+                .collect::<Vec<_>>(),
+            [10, 30]
         );
     }
 
