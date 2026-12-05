@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.6.1] - 2026-12-05
+
+### 🐛 Bug Fixes
+
+- *(app)* Open at 100 % zoom instead of 50 %
+- *(macos)* App icon drawn black
+- *(convert)* Refuse .xlsb/.ods disguised as .xlsx before calamine
+
+### ⚙️ Miscellaneous Tasks
+
+- *(renovate)* Group gpui-kit and Ely into one "GPUI stack" PR
+
 ## [2.6.0] - 2026-12-03
 
 ### 🚀 Features
