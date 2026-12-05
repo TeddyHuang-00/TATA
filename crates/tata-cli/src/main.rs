@@ -1239,6 +1239,43 @@ fn publish_flags(options: &PublishOptions) -> String {
     }
 }
 
+/// `assignment 12345/67890`, `course 12345`, or `the workspace`.
+fn level_name(level: SettingsLevel) -> String {
+    match level {
+        SettingsLevel::Workspace => "the workspace".to_owned(),
+        SettingsLevel::Course { course_id } => format!("course {course_id}"),
+        SettingsLevel::Assignment {
+            course_id,
+            assignment_id,
+        } => format!("assignment {course_id}/{assignment_id}"),
+    }
+}
+
+/// One line for `config reset`: what was removed where, and what applies
+/// now.
+fn reset_line(field: &str, was_set: bool, view: &tata_service::SettingsView) -> String {
+    let now = field
+        .split_once('.')
+        .and_then(|(section, key)| view.effective.get(section)?.get(key))
+        .map_or_else(|| "nothing".to_owned(), ToString::to_string);
+    if was_set {
+        let from = if view.level == SettingsLevel::Workspace {
+            "the default"
+        } else {
+            "from the level above"
+        };
+        format!(
+            "Removed {field} from {}; now {now} ({from}).",
+            level_name(view.level)
+        )
+    } else {
+        format!(
+            "{field} was not set at {}; it stays {now}.",
+            level_name(view.level)
+        )
+    }
+}
+
 fn print_settings(view: &tata_service::SettingsView) {
     let Some(sections) = view.effective.as_object() else {
         return;
@@ -1567,6 +1604,8 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
         Command::Config { action } => {
             let service = open(&root, Source::Cli)?;
+            // Reset confirms in one line; `config show` prints everything.
+            let mut removed: Option<(String, bool)> = None;
             let view = match action {
                 ConfigAction::Show { target, at } => {
                     service.settings_at(at.level(target.as_deref())?)?
@@ -1592,10 +1631,25 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                                        12345/67890 grading.provider`"
                         );
                     };
-                    service.set_setting(at.level(target)?, field, None)?
+                    let level = at.level(target)?;
+                    let was_set = service
+                        .settings_at(level)?
+                        .set_here
+                        .iter()
+                        .any(|name| name == field.trim());
+                    removed = Some((field.trim().to_owned(), was_set));
+                    service.set_setting(level, field, None)?
                 }
             };
-            emit(json, &view, print_settings)?;
+            match removed {
+                Some((field, was_set)) => emit(json, &view, |v| {
+                    println!("{}", reset_line(&field, was_set, v));
+                    for issue in &v.issues {
+                        println!("warning: {issue}");
+                    }
+                })?,
+                None => emit(json, &view, print_settings)?,
+            }
         }
         Command::Log { target } => {
             let lines = open(&root, Source::Cli)?.submission_changes(target)?;
@@ -2358,6 +2412,39 @@ mod tests {
         let both = config(&["show", "12345/67890", "--course", "12345"]).unwrap_err();
         assert!(both.to_string().contains("once"), "{both}");
         assert!(config(&["show", "lab-3"]).is_err());
+    }
+
+    #[test]
+    fn a_reset_says_what_was_removed_in_one_line() {
+        let view = tata_service::SettingsView {
+            level: tata_service::SettingsLevel::Assignment {
+                course_id: 12345,
+                assignment_id: 67890,
+            },
+            effective: serde_json::json!({
+                "grading": {"provider": "deepseek", "max_parallel": 4},
+                "plagiarism": {"display_threshold": 0.8},
+            }),
+            set_here: vec![],
+            issues: vec![],
+        };
+        assert_eq!(
+            super::reset_line("grading.provider", true, &view),
+            "Removed grading.provider from assignment 12345/67890; now \"deepseek\" (from the \
+             level above)."
+        );
+        assert_eq!(
+            super::reset_line("plagiarism.display_threshold", false, &view),
+            "plagiarism.display_threshold was not set at assignment 12345/67890; it stays 0.8."
+        );
+        assert!(!super::reset_line("grading.provider", true, &view).contains('\n'));
+        let workspace = tata_service::SettingsView {
+            level: tata_service::SettingsLevel::Workspace,
+            ..view
+        };
+        assert!(
+            super::reset_line("grading.provider", true, &workspace).ends_with("(the default).")
+        );
     }
 
     #[test]
