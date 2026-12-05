@@ -18,7 +18,8 @@ blake3 = { version = "1.8.9", features = ["mmap"] }
 clap = "4.6.10"
 directories = "6"
 dotenvy = "0.15.7"
-# gpui comes from GPUI Kit 0.11; Ely is pinned by git rev (no stable API yet).
+# gpui comes from GPUI Kit; Ely is pinned by git rev (no stable API yet). Both pin
+# gpui-pre exactly, so Renovate bumps them together (the "GPUI stack" group).
 ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "b1c64203be48be77df70c26ee89efeb66fbca043", default-features = false, features = [
     "fonts",
     "runtime_shaders",

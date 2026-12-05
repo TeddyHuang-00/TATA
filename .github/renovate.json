@@ -28,10 +28,10 @@
       "groupName": "GitHub actions"
     },
     {
-      "description": "Both Ely crates share one rev pin",
-      "matchDatasources": ["git-refs"],
-      "matchPackageNames": ["https://github.com/ELY-Open-Source/Ely-GPUI-Components"],
-      "groupName": "Ely GPUI components",
+      "description": "GPUI Kit and the Ely crates each pin gpui-pre exactly, so they only resolve when bumped together",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["gpui-kit", "https://github.com/ELY-Open-Source/Ely-GPUI-Components"],
+      "groupName": "GPUI stack",
       "schedule": ["before 3am on monday"]
     }
   ]
