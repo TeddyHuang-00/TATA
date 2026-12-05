@@ -315,6 +315,31 @@ Things to know:
 
 ## Publishing grades
 
+### Keep grades hidden until they are reviewed
+
+Course rule: no grade TATA posts may be visible to students before the professor has reviewed it.
+
+1. **Mute the assignment in Canvas first** (Grades → the assignment's menu → hide grades / set
+   posting to manual). TATA cannot do this: Canvas's `muted` flag is response-only and ignores
+   writes to it (checked 2026-12-05), so muting is always a teacher's step in the Canvas UI.
+2. **Publish.** Every dry run, plan and `tata status <target>` prints one line:
+   `visibility: hidden (students cannot see grades)` or
+   `visibility: VISIBLE — students will see these grades immediately`. A dry run on a visible
+   assignment lists it under *Cannot send yet*; `--yes` refuses it (exit 1, "mute the assignment
+   in Canvas first, or pass --allow-unmuted"). `--verify-only` only reports it.
+3. **Check what reached students.** After the grade PUTs TATA re-reads every posted row and
+   requires `posted_at` to be null. A row that comes back with a `posted_at` was released to the
+   student: the send fails loudly with the affected students (the grades are still recorded in
+   `canvas/publish.json`). `posted_at` is the only proof a grade reached a student; the assignment
+   flag says what *will* happen, `posted_at` what *did*.
+4. **Review, then release** the hidden grades by unmuting the assignment (or posting its grades)
+   in Canvas. The send's summary says how many rows were posted, how many are hidden, and that
+   those are yours to release.
+
+`--allow-unmuted` (MCP `allow_unmuted`; app: *Send even though students will see the grades
+immediately*) sends into a visible assignment anyway. It is for a deliberate exception only;
+grades then reach students at once and the summary lists them as visible.
+
 ### The options
 
 | Option | CLI | MCP `publish_grades` | App (Publish tab) | What it does |
@@ -328,6 +353,7 @@ Things to know:
 | Replace rubric | `--replace-rubric` | `replace_rubric` | *Replace the Canvas rubric* / **Replace the Canvas rubric** | Attaches this rubric in place of a mismatched one (the old one stays in the course). |
 | Overwrite hand grades | `--overwrite` | `overwrite` | *Replace grades entered on Canvas by hand* | Also replaces grades someone entered on Canvas. |
 | No missing marks | `--no-mark-missing` | `no_mark_missing` | *Mark students missing…* off | Leaves non-submitters as they are. |
+| Send while visible | `--allow-unmuted` | `allow_unmuted` | *Send even though students will see the grades immediately* | Sends into an assignment that is not muted (refused otherwise). Not part of the plan: a dry run without it can be sent with it. |
 
 `--verify-only` cannot be combined with `--yes`. `--missing-only` still works as another name for
 `--ungraded-only`.
@@ -340,7 +366,7 @@ flowchart TD
     R -- no --> X1[Refused: no rubric is chosen]
     R -- yes --> G[Collect effective grades:<br/>model verdicts + your edits]
     G --> P[Build the plan: reads Canvas only<br/>see 'Building the plan']
-    P --> BL[Blockers: rubric mismatch,<br/>a different rubric than publish.json records,<br/>another front end running]
+    P --> BL[Blockers: rubric mismatch,<br/>a different rubric than publish.json records,<br/>another front end running,<br/>assignment not muted without --allow-unmuted]
     BL --> F[Apply filters: --student, then --ungraded-only]
     F --> W{Mode}
     W -- dry run --> D[Report the plan, its plan id,<br/>blockers and notes;<br/>save canvas/plan.json]
@@ -437,6 +463,9 @@ sequenceDiagram
     end
     T->>C: read every submission back
     T-->>T: verified, or list each difference per student
+    alt a posted row has posted_at set (without --allow-unmuted)
+        T-->>T: fail: these students can see their grades
+    end
 ```
 
 - The rubric is created **once**; later publishes reuse it and must match it. If you change the

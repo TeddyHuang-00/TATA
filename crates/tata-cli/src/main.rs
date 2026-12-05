@@ -253,6 +253,10 @@ enum Command {
         /// Attach this rubric in place of a mismatched one on Canvas.
         #[arg(long, conflicts_with = "no_rubric")]
         replace_rubric: bool,
+        /// Send even though the Canvas assignment is not muted, so students
+        /// see the grades immediately. Mute it in Canvas instead.
+        #[arg(long, conflicts_with = "verify_only")]
+        allow_unmuted: bool,
     },
     /// Pairs of students whose submissions overlap (--check to recompute).
     Similarity {
@@ -1190,6 +1194,10 @@ fn print_assignment(s: &tata_service::AssignmentStatus) {
     if let Some(who) = &s.running_in {
         println!("running now in: {who}");
     }
+    match s.grades_hidden {
+        Some(hidden) => println!("{}", visibility_line(hidden)),
+        None => println!("visibility: unknown (Canvas could not be read)"),
+    }
     let mark = |x: &StageState| match x {
         StageState::Pending => "·",
         StageState::Done { .. } => "✓",
@@ -1371,6 +1379,46 @@ fn refused_send(r: &tata_service::PublishReport, one_student: bool) -> Option<St
     (!why.is_empty()).then(|| format!("nothing was sent ({})", why.join("; ")))
 }
 
+/// After a send: how many posted rows students can and cannot see, and
+/// what the operator still has to do in Canvas.
+fn print_released(r: &tata_service::PublishReport, o: &tata_service::PublishOutcome) {
+    println!(
+        "visibility: {} posted, {} hidden from students, {} visible to students",
+        o.posted,
+        o.hidden,
+        o.visible_ids.len()
+    );
+    if o.hidden > 0 {
+        println!(
+            "release the {} hidden grade(s) in Canvas after review (unmute the assignment \
+             or post its grades)",
+            o.hidden
+        );
+    }
+    if !o.visible_ids.is_empty() {
+        let names: Vec<String> = o
+            .visible_ids
+            .iter()
+            .map(|id| {
+                r.grades
+                    .iter()
+                    .find(|g| g.student_id == *id)
+                    .map_or_else(|| id.to_string(), |g| format!("{} ({id})", g.name))
+            })
+            .collect();
+        println!("students can already see: {}", names.join(", "));
+    }
+}
+
+/// The one line that says whether students can see an assignment's grades.
+const fn visibility_line(hidden: bool) -> &'static str {
+    if hidden {
+        "visibility: hidden (students cannot see grades)"
+    } else {
+        "visibility: VISIBLE — students will see these grades immediately"
+    }
+}
+
 /// The command-line flags that select a publish plan, e.g.
 /// ` --student 10 --overwrite`.
 fn publish_flags(options: &PublishOptions) -> String {
@@ -1526,7 +1574,14 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             for issue in service.settings_issues(target)? {
                 eprintln!("warning: {issue}");
             }
-            let status = service.assignment_status(target)?;
+            let mut status = service.assignment_status(target)?;
+            status.grades_hidden = match service.grades_hidden(target).await {
+                Ok(hidden) => Some(hidden),
+                Err(e) => {
+                    eprintln!("warning: cannot read grade visibility from Canvas: {e}");
+                    None
+                }
+            };
             emit(json, &status, print_assignment)?;
         }
         Command::Courses { all } => {
@@ -1976,6 +2031,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             overwrite,
             no_mark_missing,
             replace_rubric,
+            allow_unmuted,
         } => {
             let service = open(&root, Source::Cli)?;
             for issue in service.settings_issues(target)? {
@@ -1990,6 +2046,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 overwrite,
                 no_mark_missing,
                 replace_rubric,
+                allow_unmuted,
                 plan_id: None,
             };
             // A send goes out only as the dry run reviewed with these same
@@ -2021,6 +2078,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         ""
                     }
                 );
+                println!("{}", visibility_line(r.grades_hidden));
                 let nothing_to_post = r.grades.is_empty() && r.mark_missing.is_empty();
                 if r.no_rubric {
                     println!("rubric: none (scores only)");
@@ -2111,10 +2169,16 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                                 println!("  {m}");
                             }
                         }
+                        println!(
+                            "{} of {} row(s) already released to students (posted_at set)",
+                            o.visible_ids.len(),
+                            r.grades.len()
+                        );
                     }
                     Some(o) if o.verified => {
                         println!("\nPosted {} grade(s); Canvas verified.", o.posted);
                         println!("skipped {} unchanged", o.unchanged);
+                        print_released(r, o);
                     }
                     Some(o) => {
                         println!(
@@ -2126,6 +2190,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         for m in &o.mismatches {
                             println!("  {m}");
                         }
+                        print_released(r, o);
                     }
                 }
             })?;

@@ -590,6 +590,7 @@ impl Service {
             running_in: store
                 .run_lock(assignment.id)?
                 .map(|l| l.source.as_str().to_owned()),
+            grades_hidden: None,
             students,
         })
     }
@@ -2574,6 +2575,9 @@ impl Service {
         // touches ungraded rows or one student.
         let all_grades = plan.grades.clone();
         let already_graded = narrow_plan(&mut plan, options)?;
+        if let Some(why) = unmuted_refusal(&plan, options) {
+            blockers.push(why);
+        }
         Ok(Prepared {
             assignment,
             client,
@@ -2644,6 +2648,13 @@ impl Service {
                 Some(PublishOutcome::nothing(plan.existing_rubric)),
             ));
         }
+        // Grades go only into an assignment students cannot see yet, read
+        // from Canvas just now, unless the operator explicitly accepts it.
+        if options.confirm
+            && let Some(why) = unmuted_refusal(plan, &options)
+        {
+            return Err(ServiceError::Invalid(why));
+        }
         let outcome = if options.verify_only {
             let done = tata_canvas::publish::verify(client, plan)
                 .await
@@ -2670,6 +2681,23 @@ impl Service {
                     .or_else(|| self.sibling_owner(assignment, &name));
                 record_link(assignment, &name, owner, plan, &done, used)?;
             }
+            // The grades are on Canvas and recorded; now prove students
+            // cannot see them.
+            if !options.allow_unmuted && !done.visible.is_empty() {
+                let who: Vec<String> = done
+                    .visible
+                    .iter()
+                    .map(|id| format!("{} ({id})", self.student_name(key.course_id, *id)))
+                    .collect();
+                return Err(ServiceError::Invalid(format!(
+                    "posted {} grade(s), but Canvas released {} to students (posted_at is \
+                     set): {}. Students can see these grades now; hide them in Canvas and \
+                     check the assignment is muted",
+                    done.posted.len(),
+                    who.len(),
+                    who.join(", ")
+                )));
+            }
             Some(publish_outcome(done))
         } else {
             let dry = report(true, None);
@@ -2677,6 +2705,17 @@ impl Service {
             return Ok(dry);
         };
         Ok(report(!options.confirm, outcome))
+    }
+
+    /// Whether the Canvas assignment is muted, so students cannot see its
+    /// grades (read from Canvas now; false when Canvas does not say).
+    pub async fn grades_hidden(&self, key: AssignmentKey) -> Result<bool> {
+        self.assignment(key)?;
+        let assignment = self
+            .canvas()?
+            .assignment(key.course_id, key.assignment_id)
+            .await?;
+        Ok(assignment.muted == Some(true))
     }
 
     /// The last dry run of an assignment (any front end), with the options
@@ -2775,6 +2814,7 @@ impl Service {
                 .map(|(id, why)| (name(*id), why.clone()))
                 .collect(),
             late_deductions: plan.late_deductions.iter().map(|id| name(*id)).collect(),
+            grades_hidden: plan.hidden,
             blockers: Vec::new(),
             notes: Vec::new(),
             outcome,
@@ -3839,6 +3879,7 @@ fn plan_options(options: &PublishOptions) -> PublishOptions {
     PublishOptions {
         confirm: false,
         verify_only: false,
+        allow_unmuted: false,
         plan_id: None,
         ..options.clone()
     }
@@ -4021,8 +4062,25 @@ fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {
     }
 }
 
+/// Why sending this plan would show grades to students before review, when
+/// it would and the operator has not accepted that.
+fn unmuted_refusal(plan: &tata_canvas::publish::Plan, options: &PublishOptions) -> Option<String> {
+    let sends = !plan.grades.is_empty() || !plan.mark_missing.is_empty();
+    (sends && !plan.hidden && !options.allow_unmuted).then(|| {
+        "the Canvas assignment is not muted, so students would see these grades immediately; \
+         mute the assignment in Canvas first, or pass --allow-unmuted"
+            .to_owned()
+    })
+}
+
 fn publish_outcome(done: tata_canvas::publish::Outcome) -> PublishOutcome {
     PublishOutcome {
+        hidden: done
+            .posted
+            .iter()
+            .filter(|id| !done.visible.contains(id))
+            .count(),
+        visible_ids: done.visible,
         rubric_id: done.rubric_id,
         created_rubric: done.created_rubric,
         posted: done.posted.len(),

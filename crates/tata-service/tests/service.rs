@@ -643,8 +643,9 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 5}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -772,7 +773,7 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+            "id": 2, "name": "Lab", "muted": true, "points_possible": 5, "rubric_settings": {"id": 9}
         })))
         .with_priority(1)
         .mount(&canvas)
@@ -834,8 +835,9 @@ async fn a_send_must_match_the_reviewed_dry_run() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 5}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -912,8 +914,9 @@ async fn each_reviewed_plan_can_be_sent_after_other_dry_runs() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 5}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -1020,8 +1023,9 @@ async fn publishing_lists_students_it_has_no_current_grade_for() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 12})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 12}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -1059,7 +1063,7 @@ async fn mismatched_rubric_canvas() -> MockServer {
     Mock::given(wiremock::matchers::method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 2, "name": "Lab", "points_possible": 4,
+            "id": 2, "name": "Lab", "muted": true, "points_possible": 4,
             "rubric_settings": {"id": 255_862}
         })))
         .mount(&canvas)
@@ -1231,7 +1235,7 @@ async fn ungraded_only_skips_rows_canvas_already_graded() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+            "id": 2, "name": "Lab", "muted": true, "points_possible": 5, "rubric_settings": {"id": 9}
         })))
         .mount(&canvas)
         .await;
@@ -1332,7 +1336,7 @@ async fn ungraded_only_never_regrades_an_excused_row() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+            "id": 2, "name": "Lab", "muted": true, "points_possible": 5, "rubric_settings": {"id": 9}
         })))
         .mount(&canvas)
         .await;
@@ -1405,8 +1409,9 @@ async fn submissions_report_scores_on_the_canvas_scale() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 8})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 8}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -1532,8 +1537,9 @@ async fn submissions_match_the_scores_publish_would_send() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 10})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 10}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -1617,7 +1623,7 @@ async fn publishing_one_student_leaves_everyone_else_alone() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+            "id": 2, "name": "Lab", "muted": true, "points_possible": 5, "rubric_settings": {"id": 9}
         })))
         .mount(&canvas)
         .await;
@@ -1718,8 +1724,9 @@ async fn publishing_an_unknown_student_is_an_error_even_for_a_verify() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 5}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -1767,8 +1774,9 @@ async fn publishing_a_missing_student_posts_no_grade() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 5}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -1849,8 +1857,9 @@ async fn publishing_a_student_with_nothing_to_post_sends_nothing() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 5})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 5}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -1915,7 +1924,7 @@ async fn a_manifest_for_another_rubric_or_broken_json_refuses_before_sending() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 2, "name": "Lab", "points_possible": 5, "rubric_settings": {"id": 9}
+            "id": 2, "name": "Lab", "muted": true, "points_possible": 5, "rubric_settings": {"id": 9}
         })))
         .mount(&canvas)
         .await;
@@ -2237,7 +2246,7 @@ async fn canvas_with_rubric(dir: &std::path::Path) -> MockServer {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 2, "name": "Lab", "points_possible": 10,
+            "id": 2, "name": "Lab", "muted": true, "points_possible": 10,
             "description": "<p>Load data.csv and plot the yearly trend.</p>",
             "rubric_settings": {"id": 77, "title": "Lab: rubric!", "points_possible": 10},
             "rubric": [
@@ -2842,7 +2851,7 @@ async fn a_pull_carries_renamed_criteria_to_other_assignments_links() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 2, "name": "Lab", "points_possible": 10,
+            "id": 2, "name": "Lab", "muted": true, "points_possible": 10,
             "rubric_settings": {"id": 77, "title": "Lab: rubric!", "points_possible": 10},
             "rubric": renamed["data"].clone()
         })))
@@ -3252,8 +3261,9 @@ async fn status_canvas_then(after: serde_json::Value) -> (tempfile::TempDir, Moc
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 10})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 10}),
+            ),
         )
         .mount(&canvas)
         .await;
@@ -3465,4 +3475,217 @@ async fn cached_rows_match_the_fresh_read_and_skip_canvas() {
         .filter(|request| request.url.path().ends_with("/submissions"))
         .count();
     assert_eq!(hits, 1, "the cached read must not call Canvas");
+}
+
+/// Answers one body until a grade PUT arrives, another after (as Canvas
+/// would once a grade is posted).
+struct BeforeAfterPut {
+    put: Arc<std::sync::atomic::AtomicBool>,
+    before: serde_json::Value,
+    after: serde_json::Value,
+}
+
+impl wiremock::Respond for BeforeAfterPut {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        let body = if self.put.load(std::sync::atomic::Ordering::SeqCst) {
+            &self.after
+        } else {
+            &self.before
+        };
+        ResponseTemplate::new(200).set_body_json(body)
+    }
+}
+
+/// Records that a grade PUT arrived.
+struct RecordPut(Arc<std::sync::atomic::AtomicBool>);
+
+impl wiremock::Respond for RecordPut {
+    fn respond(&self, _: &wiremock::Request) -> ResponseTemplate {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        ResponseTemplate::new(200).set_body_json(json!({}))
+    }
+}
+
+/// A graded workspace and a Canvas assignment with the given `muted` flag
+/// whose one ungraded row reads back after the PUT as graded 5, with
+/// `posted_at` (`None` = hidden from the student). Scores only, no missing
+/// marks, so the PUT for student 10 is the only write.
+async fn visibility_canvas(
+    muted: bool,
+    posted_at: Option<&str>,
+) -> (tempfile::TempDir, MockServer, Service) {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": 2, "name": "Lab", "points_possible": 5, "muted": muted
+        })))
+        .mount(&canvas)
+        .await;
+    let put = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(BeforeAfterPut {
+            put: put.clone(),
+            before: json!([
+                {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z",
+                 "workflow_state": "submitted", "posted_at": null}
+            ]),
+            after: json!([
+                {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z",
+                 "workflow_state": "graded", "entered_score": 5.0, "posted_at": posted_at}
+            ]),
+        })
+        .mount(&canvas)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions/10"))
+        .respond_with(RecordPut(put))
+        .mount(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp).unwrap();
+    (dir, canvas, publisher)
+}
+
+fn scores_only() -> PublishOptions {
+    PublishOptions {
+        no_rubric: true,
+        no_mark_missing: true,
+        ..PublishOptions::default()
+    }
+}
+
+/// Sends `plan` with `options` plus `confirm` and its plan id.
+async fn send(
+    publisher: &Service,
+    plan: &PublishReport,
+    options: PublishOptions,
+) -> tata_service::Result<PublishReport> {
+    publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                plan_id: Some(plan.plan_id.clone()),
+                ..options
+            },
+        )
+        .await
+}
+
+async fn writes(canvas: &MockServer) -> usize {
+    canvas
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.method.as_str() != "GET")
+        .count()
+}
+
+#[tokio::test]
+async fn a_dry_run_on_an_unmuted_assignment_warns_and_sends_nothing() {
+    let (_dir, canvas, publisher) = visibility_canvas(false, None).await;
+
+    let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
+
+    assert!(plan.dry_run && plan.outcome.is_none());
+    assert!(!plan.grades_hidden, "Canvas says students can see grades");
+    assert!(
+        plan.blockers
+            .iter()
+            .any(|b| b.contains("mute the assignment in Canvas first, or pass --allow-unmuted")),
+        "{:?}",
+        plan.blockers
+    );
+    assert_eq!(writes(&canvas).await, 0);
+}
+
+#[tokio::test]
+async fn sending_into_an_unmuted_assignment_is_refused_and_sends_nothing() {
+    let (dir, canvas, publisher) = visibility_canvas(false, None).await;
+    let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
+
+    let err = send(&publisher, &plan, scores_only()).await.unwrap_err();
+
+    assert!(
+        err.to_string()
+            .contains("mute the assignment in Canvas first, or pass --allow-unmuted"),
+        "{err}"
+    );
+    assert_eq!(writes(&canvas).await, 0);
+    assert!(!dir.path().join("courses/1/2/canvas/publish.json").exists());
+}
+
+#[tokio::test]
+async fn allow_unmuted_sends_into_a_visible_assignment() {
+    let (_dir, canvas, publisher) = visibility_canvas(false, Some("2026-12-05T12:00:00Z")).await;
+    // The dry run's options need not carry the switch; it only permits the
+    // send.
+    let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
+
+    let done = send(
+        &publisher,
+        &plan,
+        PublishOptions {
+            allow_unmuted: true,
+            ..scores_only()
+        },
+    )
+    .await
+    .unwrap();
+
+    let outcome = done.outcome.unwrap();
+    assert_eq!(outcome.posted_ids, [10]);
+    assert_eq!((outcome.hidden, outcome.visible_ids), (0, vec![10]));
+    assert!(!done.grades_hidden);
+    assert_eq!(writes(&canvas).await, 1);
+}
+
+#[tokio::test]
+async fn sending_into_a_muted_assignment_posts_and_checks_grades_stay_hidden() {
+    let (dir, canvas, publisher) = visibility_canvas(true, None).await;
+    let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
+    assert!(plan.grades_hidden);
+    assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
+
+    let done = send(&publisher, &plan, scores_only()).await.unwrap();
+
+    let outcome = done.outcome.unwrap();
+    assert_eq!(outcome.posted_ids, [10]);
+    assert!(outcome.mismatches.is_empty(), "{:?}", outcome.mismatches);
+    assert_eq!(outcome.hidden, 1, "posted_at stayed null");
+    assert_eq!(outcome.visible_ids, Vec::<u64>::new());
+    assert_eq!(writes(&canvas).await, 1);
+    assert!(dir.path().join("courses/1/2/canvas/publish.json").exists());
+}
+
+#[tokio::test]
+async fn a_posted_grade_that_reached_the_student_fails_the_send() {
+    // Muted when planned, yet Canvas released the grade (say the teacher
+    // unmuted it mid-send).
+    let (dir, canvas, publisher) = visibility_canvas(true, Some("2026-12-05T12:00:00Z")).await;
+    let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
+
+    let err = send(&publisher, &plan, scores_only())
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert!(err.contains("released 1 to students"), "{err}");
+    assert!(err.contains("Ada Lovelace (10)"), "{err}");
+    assert_eq!(writes(&canvas).await, 1, "the grade itself was sent");
+    assert!(
+        dir.path().join("courses/1/2/canvas/publish.json").exists(),
+        "what was posted is still recorded"
+    );
 }

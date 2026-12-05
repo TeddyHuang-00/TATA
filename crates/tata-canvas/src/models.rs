@@ -91,6 +91,11 @@ pub struct Assignment {
     /// gradebook.
     #[serde(default)]
     pub post_manually: Option<bool>,
+    /// Students cannot see grades or feedback, and get no grade
+    /// notifications, while this is true. Response-only: Canvas ignores
+    /// writes to it, so only a teacher can mute in the Canvas UI.
+    #[serde(default)]
+    pub muted: Option<bool>,
     /// The attached rubric's criteria, with their rating ids.
     #[serde(default)]
     pub rubric: Option<Vec<RubricCriterion>>,
@@ -187,6 +192,10 @@ pub struct Submission {
     pub seconds_late: Option<i64>,
     #[serde(default)]
     pub excused: Option<bool>,
+    /// When the grade was released to the student; `None` while it is
+    /// hidden. The only proof a grade reached the student.
+    #[serde(default)]
+    pub posted_at: Option<String>,
     /// Criterion id → assessed points and comment (with
     /// `include[]=rubric_assessment`).
     #[serde(default)]

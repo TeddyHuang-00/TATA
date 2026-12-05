@@ -30,7 +30,9 @@ enum Phase {
     Armed(Box<PublishReport>),
     Sending(Box<PublishReport>),
     Sent(Box<PublishReport>),
-    Failed(String),
+    /// The error, and whether it came from a send (which may have written
+    /// to Canvas before failing).
+    Failed(String, bool),
 }
 
 pub struct PublishView {
@@ -103,7 +105,7 @@ impl PublishView {
                 view.checked_at = Some(Instant::now());
                 view.phase = match result {
                     Ok(report) => Phase::Planned(Box::new(report)),
-                    Err(e) => Phase::Failed(e),
+                    Err(e) => Phase::Failed(e, false),
                 };
                 cx.notify();
             },
@@ -149,7 +151,7 @@ impl PublishView {
                         view.notice = Some(e);
                         view.plan(cx);
                     }
-                    Err(e) => view.phase = Phase::Failed(e),
+                    Err(e) => view.phase = Phase::Failed(e, true),
                 }
                 cx.notify();
             },
@@ -255,7 +257,7 @@ impl Render for PublishView {
             Phase::Idle | Phase::Planning => {
                 Caption::new("Comparing with Canvas…").into_any_element()
             }
-            Phase::Failed(e) => div()
+            Phase::Failed(e, sent) => div()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -272,7 +274,16 @@ impl Render for PublishView {
                             cx,
                         )),
                 )
-                .child(label(IconName::Shield, "Nothing was sent to Canvas.", cx))
+                .child(if *sent {
+                    label(
+                        IconName::RefreshCw,
+                        "The send stopped; check again to see what Canvas has now.",
+                        cx,
+                    )
+                    .into_any_element()
+                } else {
+                    label(IconName::Shield, "Nothing was sent to Canvas.", cx).into_any_element()
+                })
                 .into_any_element(),
             Phase::Planned(report)
             | Phase::Armed(report)
@@ -410,6 +421,8 @@ fn report_view(
                 ))
         });
     }
+
+    column = column.child(visibility_view(report, cx));
 
     if report.outcome.is_none() && !report.blockers.is_empty() {
         let mut blocked = div()
@@ -740,6 +753,52 @@ fn report_view(
     column.into_any_element()
 }
 
+/// Whether students can see this assignment's grades, and after a send how
+/// many posted grades are still hidden.
+fn visibility_view(report: &PublishReport, cx: &Context<PublishView>) -> impl IntoElement {
+    let theme = cx.theme();
+    let (text, icon, color, bg) = if report.grades_hidden {
+        (
+            "Visibility: hidden (students cannot see grades)",
+            IconName::EyeOff,
+            theme.colors.success,
+            theme.colors.success_subtle,
+        )
+    } else {
+        (
+            "Visibility: VISIBLE — students will see these grades immediately. Mute the \
+             assignment in Canvas before sending.",
+            IconName::Eye,
+            theme.colors.danger,
+            theme.colors.danger_subtle,
+        )
+    };
+    let mut block = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded(theme.radius(Radius::Lg))
+        .bg(bg)
+        .text_size(theme.text_size(TextSize::Sm))
+        .child(message_block(text, icon, color, cx));
+    if let Some(o) = report.outcome.as_ref().filter(|_| !report.dry_run) {
+        block = block.child(Caption::new(format!(
+            "{} posted · {} hidden from students · {} visible to students",
+            o.posted,
+            o.hidden,
+            o.visible_ids.len()
+        )));
+        if o.hidden > 0 {
+            block = block.child(Caption::new(format!(
+                "Release the {} hidden grade(s) in Canvas after review.",
+                o.hidden
+            )));
+        }
+    }
+    block
+}
+
 /// The publishing choices, each re-planning when changed.
 fn options_view(
     report: &PublishReport,
@@ -803,6 +862,18 @@ fn options_view(
             ))
             .child(help(
                 "The old rubric stays in the course; only this assignment changes.",
+            ));
+    }
+    if !report.grades_hidden || options.allow_unmuted {
+        card = card
+            .child(switch(
+                "publish-opt-unmuted",
+                "Send even though students will see the grades immediately",
+                options.allow_unmuted,
+                |o, on| o.allow_unmuted = on,
+            ))
+            .child(help(
+                "Leave this off and mute the assignment in Canvas, then check again.",
             ));
     }
     if !report.hand_graded.is_empty() || options.overwrite {

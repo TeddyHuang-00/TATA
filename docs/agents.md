@@ -40,6 +40,7 @@ tata publish 12345/67890 --no-rubric      # scores only
 tata publish 12345/67890 --replace-rubric # attach this rubric over a mismatched one
 tata publish 12345/67890 --overwrite      # also replace grades entered on Canvas by hand
 tata publish 12345/67890 --no-mark-missing
+tata publish 12345/67890 --yes --allow-unmuted   # send although the assignment is not muted
 tata submissions 12345/67890              # Canvas status, lateness, score per student
 tata late set 12345/67890 4242 late --days 2   # preview; add --yes to send
 tata late apply 12345/67890 late.csv      # uid,status[,days] lines; preview, then --yes

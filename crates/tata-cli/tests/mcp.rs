@@ -180,6 +180,7 @@ fn mcp_server_lists_and_calls_tools() {
         "replace_rubric",
         "overwrite",
         "no_mark_missing",
+        "allow_unmuted",
     ] {
         assert!(
             publish["inputSchema"]["properties"][option].is_object(),

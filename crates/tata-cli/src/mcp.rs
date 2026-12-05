@@ -213,6 +213,12 @@ struct PublishParams {
     /// Leave students who never submitted as they are.
     #[serde(default)]
     no_mark_missing: bool,
+    /// Send even though the Canvas assignment is not muted
+    /// (`grades_hidden` false in the plan), so students see the grades
+    /// immediately. Only when the instructor explicitly asks for it; the
+    /// right fix is muting the assignment in Canvas.
+    #[serde(default)]
+    allow_unmuted: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -547,14 +553,19 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Every student of an assignment: submission state (late/missing), convert and grade state with errors, score, and hand edits with their source.",
+        description = "Every student of an assignment: submission state (late/missing), convert and grade state with errors, score, and hand edits with their source. grades_hidden: whether the Canvas assignment is muted (null when Canvas could not be read).",
         annotations(read_only_hint = true)
     )]
     async fn assignment_status(
         &self,
         Parameters(t): Parameters<Target>,
     ) -> ToolResult<AssignmentStatus> {
-        ok(self.service.assignment_status(t.key()))
+        let mut status = match self.service.assignment_status(t.key()) {
+            Ok(status) => status,
+            Err(e) => return ok(Err(e)),
+        };
+        status.grades_hidden = self.service.grades_hidden(t.key()).await.ok();
+        ok(Ok(status))
     }
 
     #[tool(
@@ -987,7 +998,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters past their due date marked missing). With confirm=false (default) nothing is sent: review the returned plan (blockers stop a send; hand_graded students are kept), then call again with the same options plus confirm=true and its plan_id. A confirmed call verifies by re-reading Canvas. When rubric_mismatch is set, choose replace_rubric or no_rubric.",
+        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters past their due date marked missing). With confirm=false (default) nothing is sent: review the returned plan (blockers stop a send; hand_graded students are kept), then call again with the same options plus confirm=true and its plan_id. A confirmed call verifies by re-reading Canvas. When rubric_mismatch is set, choose replace_rubric or no_rubric. grades_hidden says whether the Canvas assignment is muted: a send into an unmuted one is refused (the instructor mutes it in Canvas; allow_unmuted only on their explicit request), and a send fails if Canvas released any posted grade to students (posted_at set). Posted grades stay hidden until the instructor releases them in Canvas after review.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,
@@ -1015,6 +1026,7 @@ impl TataMcp {
                     overwrite: p.overwrite,
                     no_mark_missing: p.no_mark_missing,
                     replace_rubric: p.replace_rubric,
+                    allow_unmuted: p.allow_unmuted,
                     plan_id: p.plan_id,
                 },
             )

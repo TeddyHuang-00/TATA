@@ -465,6 +465,10 @@ pub struct PlannedGrade {
 }
 
 /// Exactly what publishing would do.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts read from Canvas, not a state machine"
+)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     pub course_id: u64,
@@ -497,6 +501,10 @@ pub struct Plan {
     pub late_deductions: Vec<u64>,
     /// Canvas hides grades from students until they are posted by hand.
     pub posts_manually: bool,
+    /// The assignment is muted: students cannot see its grades until a
+    /// teacher releases them. `false` when Canvas says otherwise or does not
+    /// say, so an unknown state is treated as visible.
+    pub hidden: bool,
     /// A Canvas rubric already used by another assignment of the course,
     /// attached on send instead of creating a copy.
     pub reuse_rubric: Option<u64>,
@@ -797,6 +805,7 @@ pub async fn plan(
         not_marked,
         late_deductions,
         posts_manually: assignment.post_manually.unwrap_or(false),
+        hidden: assignment.muted == Some(true),
         reuse_rubric,
         link: options.link.clone(),
         notes,
@@ -861,6 +870,9 @@ pub struct Outcome {
     pub marked_missing: usize,
     /// Student ids that still differ when Canvas is read back.
     pub failed: Vec<u64>,
+    /// Checked rows Canvas has released to students (`posted_at` set): the
+    /// rows posted by [`execute`], or every planned row for [`verify`].
+    pub visible: Vec<u64>,
     /// The Canvas rubric's criterion ids, in plan order.
     pub criterion_ids: Vec<String>,
     /// Differences found when reading Canvas back (empty = verified).
@@ -999,11 +1011,14 @@ fn row_mismatches(
 
 /// Re-reads every planned submission and diffs it against the plan, including
 /// the `late_policy_status` of rows that should be marked missing.
+///
+/// Also returns which of `released` students can see now (`posted_at` set).
 async fn verify_rows(
     client: &CanvasClient,
     plan: &Plan,
     ids: &[String],
-) -> Result<(Vec<u64>, Vec<String>), PublishError> {
+    released: &[u64],
+) -> Result<Checked, PublishError> {
     let after: HashMap<u64, models::Submission> = client
         .submissions_with_assessments(plan.course_id, plan.assignment_id)
         .await?
@@ -1038,7 +1053,23 @@ async fn verify_rows(
             ));
         }
     }
-    Ok((failed, mismatches))
+    let visible = released
+        .iter()
+        .copied()
+        .filter(|id| after.get(id).is_some_and(|s| s.posted_at.is_some()))
+        .collect();
+    Ok(Checked {
+        failed,
+        mismatches,
+        visible,
+    })
+}
+
+/// What re-reading Canvas found.
+struct Checked {
+    failed: Vec<u64>,
+    mismatches: Vec<String>,
+    visible: Vec<u64>,
 }
 
 /// Refuses to write when a planned row's grade or workflow changed on Canvas
@@ -1144,7 +1175,9 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
             .await?;
     }
 
-    let (failed, mismatches) = verify_rows(client, plan, ids).await?;
+    // Every posted row is re-read: a `posted_at` means the grade reached
+    // the student.
+    let checked = verify_rows(client, plan, ids, &posted).await?;
     Ok(Outcome {
         rubric_id: rubric.as_ref().map(|r| r.id),
         rubric,
@@ -1152,9 +1185,10 @@ pub async fn execute(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publ
         posted,
         unchanged,
         marked_missing: plan.mark_missing.len(),
-        failed,
+        failed: checked.failed,
+        visible: checked.visible,
         criterion_ids: map.criterion_ids,
-        mismatches,
+        mismatches: checked.mismatches,
     })
 }
 
@@ -1211,7 +1245,8 @@ pub async fn verify(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publi
     // Verify-only sends nothing, so it cannot expect missing marks to exist.
     let mut checked = plan.clone();
     checked.mark_missing.clear();
-    let (failed, mismatches) = verify_rows(client, &checked, &ids).await?;
+    let planned: Vec<u64> = plan.grades.iter().map(|g| g.student_id).collect();
+    let found = verify_rows(client, &checked, &ids, &planned).await?;
     Ok(Outcome {
         rubric_id,
         rubric: None,
@@ -1219,9 +1254,10 @@ pub async fn verify(client: &CanvasClient, plan: &Plan) -> Result<Outcome, Publi
         posted: Vec::new(),
         unchanged: Vec::new(),
         marked_missing: 0,
-        failed,
+        failed: found.failed,
+        visible: found.visible,
         criterion_ids: ids,
-        mismatches,
+        mismatches: found.mismatches,
     })
 }
 
@@ -2034,6 +2070,7 @@ mod tests {
             not_marked: Vec::new(),
             late_deductions: Vec::new(),
             posts_manually: false,
+            hidden: true,
             reuse_rubric: None,
             link: None,
             notes: Vec::new(),

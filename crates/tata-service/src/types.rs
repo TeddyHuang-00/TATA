@@ -360,6 +360,10 @@ pub struct AssignmentStatus {
     pub grading: GradingSetup,
     /// Front end currently running this assignment, if any.
     pub running_in: Option<String>,
+    /// Whether the Canvas assignment is muted (students cannot see grades);
+    /// `None` until read from Canvas with [`Service::grades_hidden`].
+    #[serde(default)]
+    pub grades_hidden: Option<bool>,
     pub students: Vec<StudentStatus>,
 }
 
@@ -776,6 +780,16 @@ pub struct PublishOutcome {
     /// Student ids that still differ when Canvas is re-read; empty with
     /// `verified` means Canvas matched.
     pub failed: Vec<u64>,
+    /// Rows students can see now (Canvas set `posted_at`): of the rows
+    /// posted by a send, or of every planned row when verifying. After a
+    /// send without `allow_unmuted` any id here means grades reached
+    /// students before review.
+    #[serde(default)]
+    pub visible_ids: Vec<u64>,
+    /// Rows posted by a send that students still cannot see; a teacher
+    /// releases them in Canvas after review.
+    #[serde(default)]
+    pub hidden: usize,
     /// Rows that differ when Canvas is re-read afterwards; empty with
     /// `verified` means Canvas matched.
     pub mismatches: Vec<String>,
@@ -794,6 +808,8 @@ impl PublishOutcome {
             marked_missing: 0,
             verified: false,
             failed: Vec::new(),
+            visible_ids: Vec::new(),
+            hidden: 0,
             mismatches: Vec::new(),
         }
     }
@@ -833,6 +849,11 @@ pub struct PublishOptions {
     /// Canvas (the old rubric stays in the course).
     #[serde(default)]
     pub replace_rubric: bool,
+    /// With `confirm`: send even though the Canvas assignment is not muted,
+    /// so students see the grades at once. Without it such a send is
+    /// refused.
+    #[serde(default)]
+    pub allow_unmuted: bool,
     /// With `confirm`: the `plan_id` of the dry run that was reviewed. The
     /// send is refused if the plan has changed since.
     #[serde(default)]
@@ -892,6 +913,11 @@ pub struct PublishReport {
     pub not_marked: Vec<(String, String)>,
     /// Students with an existing late deduction on Canvas (kept on re-post).
     pub late_deductions: Vec<String>,
+    /// The Canvas assignment is muted, so students cannot see its grades
+    /// until a teacher releases them. False when it is visible or Canvas
+    /// did not say.
+    #[serde(default)]
+    pub grades_hidden: bool,
     /// What stops this plan from being sent right now; a confirmed publish
     /// is refused while any remain.
     #[serde(default)]
