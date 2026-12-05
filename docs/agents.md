@@ -17,6 +17,8 @@ tata setup 12345/67890 --rubric lab --provider ollama
 tata status 12345/67890                   # every student: stages, score, edits
 tata run 12345/67890                      # fetch, convert, grade, score (only what changed)
 tata run 12345/67890 -s convert,grade     # chosen stages
+tata run 12345/67890 -s grade --unscored  # only students with no grade yet (e.g. after a model change)
+tata run 12345/67890 -s grade --student 4242,4243   # these students again
 tata submission 12345/67890 4242          # the text the model grades
 tata grade 12345/67890 4242               # one student's criteria
 tata scores 12345/67890 [--by-uid]        # score, student id, name; sorted by name

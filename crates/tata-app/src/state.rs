@@ -1403,7 +1403,8 @@ impl AppState {
     ) {
         let scope = tata_pipeline::GradeScope {
             force: student.is_none(),
-            student,
+            students: student.into_iter().collect(),
+            unscored: false,
         };
         self.run_scoped(assignment, vec![Stage::Grade, Stage::Score], scope, cx);
     }

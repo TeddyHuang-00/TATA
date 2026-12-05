@@ -68,13 +68,17 @@ pub enum ItemStatus {
     Failed(String),
 }
 
-/// Grades to redo regardless of the cached input hash.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+/// Which students a grade run covers, and which it redoes regardless of the
+/// cached input hash.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct GradeScope {
     /// Re-grade every student, cached or not.
     pub force: bool,
-    /// Re-grade only this student (never cached).
-    pub student: Option<u64>,
+    /// Re-grade only these students (never cached); empty means everyone.
+    pub students: Vec<u64>,
+    /// Grade only students without a successful grade yet (first-time
+    /// grading), whatever their input hashes say.
+    pub unscored: bool,
 }
 
 /// Progress reported while a stage runs.
@@ -337,7 +341,8 @@ impl Pipeline {
             .await
     }
 
-    /// [`Self::run_stages`] with grades forced or narrowed to one student.
+    /// [`Self::run_stages`] with grades forced or narrowed (see
+    /// [`GradeScope`]).
     pub async fn run_stages_with(
         &self,
         stages: &[Stage],
@@ -350,7 +355,7 @@ impl Pipeline {
         let mut out = Vec::new();
         for &stage in stages {
             let summary = self
-                .run_unlocked(stage, assignment, grade, cancel, sink)
+                .run_unlocked(stage, assignment, grade.clone(), cancel, sink)
                 .await?;
             out.push((stage, summary));
             if summary.cancelled {

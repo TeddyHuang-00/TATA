@@ -549,13 +549,33 @@ pub struct StageSummary {
 }
 
 /// Which grades a run should redo.
-#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(default)]
 pub struct RunOptions {
     /// Re-grade every student even when inputs are unchanged.
     pub force: bool,
     /// Re-grade only this student (never cached).
     pub student: Option<u64>,
+    /// Re-grade only these students (never cached), with `student`.
+    pub students: Vec<u64>,
+    /// Grade only students without a successful grade yet (first-time
+    /// grading), whatever their input hashes say; with `student(s)`, only
+    /// those of them.
+    pub unscored: bool,
+}
+
+impl RunOptions {
+    /// Every student named, in order, without repeats.
+    #[must_use]
+    pub fn named_students(&self) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::new();
+        for id in self.student.iter().chain(&self.students) {
+            if !out.contains(id) {
+                out.push(*id);
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

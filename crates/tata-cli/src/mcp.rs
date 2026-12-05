@@ -115,6 +115,13 @@ struct RunParams {
     force: bool,
     /// Grade only this student again (implies not cached).
     student_id: Option<u64>,
+    /// Grade only these students again (implies not cached).
+    #[serde(default)]
+    student_ids: Vec<u64>,
+    /// Grade only students with no successful grade yet (first-time
+    /// grading), whatever changed; with student ids, only those of them.
+    #[serde(default)]
+    unscored: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -596,6 +603,8 @@ impl TataMcp {
             RunOptions {
                 force: p.force,
                 student: p.student_id,
+                students: p.student_ids,
+                unscored: p.unscored,
             },
         ))
     }

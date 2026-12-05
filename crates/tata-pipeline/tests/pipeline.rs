@@ -221,7 +221,7 @@ async fn forced_grades_ignore_the_cache_and_one_student_can_be_targeted() {
             &f.assignment,
             GradeScope {
                 force: true,
-                student: None,
+                ..GradeScope::default()
             },
             &CancellationToken::new(),
             &f.sink,
@@ -241,8 +241,8 @@ async fn forced_grades_ignore_the_cache_and_one_student_can_be_targeted() {
             &[Stage::Grade],
             &f.assignment,
             GradeScope {
-                force: false,
-                student: Some(11),
+                students: vec![11],
+                ..GradeScope::default()
             },
             &CancellationToken::new(),
             &f.sink,
@@ -261,6 +261,116 @@ async fn forced_grades_ignore_the_cache_and_one_student_can_be_targeted() {
     assert_eq!(*f.calls.lock().unwrap(), before + 1);
 }
 
+impl Fixture {
+    /// Runs the grade stage with `scope`; the students it offered, and its
+    /// summary.
+    async fn grade(&self, scope: GradeScope) -> Result<(usize, Summary), String> {
+        let out = self
+            .pipeline
+            .run_stages_with(
+                &[Stage::Grade],
+                &self.assignment,
+                scope,
+                &CancellationToken::new(),
+                &self.sink,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let offered = self
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                Event::StageStarted {
+                    stage: Stage::Grade,
+                    total,
+                } => Some(*total),
+                _ => None,
+            })
+            .unwrap();
+        Ok((offered, out[0].1))
+    }
+}
+
+#[tokio::test]
+async fn several_students_can_be_targeted_at_once() {
+    let f = fixture().await;
+    f.run(&[Stage::Convert, Stage::Grade]).await;
+    let before = *f.calls.lock().unwrap();
+    let (offered, summary) = f
+        .grade(GradeScope {
+            students: vec![10, 11],
+            ..GradeScope::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!((offered, summary.done, summary.cached), (2, 2, 0));
+    assert_eq!(*f.calls.lock().unwrap(), before + 2, "both are forced");
+
+    let err = f
+        .grade(GradeScope {
+            students: vec![10, 99],
+            ..GradeScope::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err, "student 99 has no converted submission; run fetch and convert first",
+        "every id is checked, not only the first"
+    );
+}
+
+/// After a model change every hash is stale, but only students never graded
+/// successfully should reach the model.
+#[tokio::test]
+async fn unscored_grades_only_students_without_a_grade() {
+    use tata_core::store::Stage as StoreStage;
+
+    let f = fixture().await;
+    f.run(&[Stage::Convert, Stage::Grade]).await;
+    // 10 is graded, 11 has no result at all, 12 failed.
+    f.pipeline
+        .store
+        .invalidate(f.assignment.id, StoreStage::Grade, Some(11))
+        .unwrap();
+    let before = *f.calls.lock().unwrap();
+    let (offered, summary) = f
+        .grade(GradeScope {
+            unscored: true,
+            ..GradeScope::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(offered, 2, "10 keeps its grade and is not offered");
+    assert_eq!((summary.done, summary.failed), (1, 1));
+    assert_eq!(*f.calls.lock().unwrap(), before + 2);
+
+    // With ids: only those of them without a grade; unknown ids still fail.
+    let (offered, _) = f
+        .grade(GradeScope {
+            unscored: true,
+            students: vec![10, 12],
+            ..GradeScope::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(offered, 1, "only 12, which failed");
+    let err = f
+        .grade(GradeScope {
+            unscored: true,
+            students: vec![99],
+            ..GradeScope::default()
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        err.starts_with("student 99 has no converted submission"),
+        "{err}"
+    );
+}
+
 #[tokio::test]
 async fn targeting_a_student_without_a_converted_submission_fails_clearly() {
     let f = fixture().await;
@@ -270,8 +380,8 @@ async fn targeting_a_student_without_a_converted_submission_fails_clearly() {
             &[Stage::Grade],
             &f.assignment,
             GradeScope {
-                force: false,
-                student: Some(99),
+                students: vec![99],
+                ..GradeScope::default()
             },
             &CancellationToken::new(),
             &f.sink,

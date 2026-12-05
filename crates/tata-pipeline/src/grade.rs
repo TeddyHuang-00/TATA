@@ -52,11 +52,25 @@ pub(crate) async fn run(
     sink: &Sink,
 ) -> Result<Summary, PipelineError> {
     let mut students = processed_files(assignment);
-    if let Some(student) = scope.student {
-        students.retain(|(id, _)| *id == student);
-        if students.is_empty() {
-            return Err(PipelineError::NoSubmission(student));
-        }
+    if let Some(unknown) = scope
+        .students
+        .iter()
+        .find(|id| !students.iter().any(|(s, _)| s == *id))
+    {
+        return Err(PipelineError::NoSubmission(*unknown));
+    }
+    if !scope.students.is_empty() {
+        students.retain(|(id, _)| scope.students.contains(id));
+    }
+    if scope.unscored {
+        let graded: std::collections::HashSet<u64> = pipeline
+            .store
+            .stage_results(assignment.id, StoreStage::Grade)?
+            .into_iter()
+            .filter(|r| r.outcome.is_ok())
+            .map(|r| r.student_id)
+            .collect();
+        students.retain(|(id, _)| !graded.contains(id));
     }
     let settings = pipeline.workspace.settings(assignment)?;
     let job = Arc::new(prepare(pipeline, assignment, &settings)?);
@@ -77,7 +91,7 @@ pub(crate) async fn run(
     let mut results = futures::stream::iter(students)
         .map(|(student_id, path)| {
             let job = Arc::clone(&job);
-            let force = scope.force || scope.student == Some(student_id);
+            let force = scope.force || scope.students.contains(&student_id);
             async move {
                 if cancel.is_cancelled() {
                     return None;

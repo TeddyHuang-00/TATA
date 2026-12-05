@@ -152,11 +152,16 @@ enum Command {
         #[arg(long, short, value_delimiter = ',')]
         stages: Vec<StageArg>,
         /// Grade every student again, even when nothing changed.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "unscored")]
         force: bool,
-        /// Grade only this student again (implies --force for them).
-        #[arg(long, value_name = "UID")]
-        student: Option<u64>,
+        /// Grade only these students again, comma separated (implies --force
+        /// for them).
+        #[arg(long, value_name = "UID", value_delimiter = ',')]
+        student: Vec<u64>,
+        /// Grade only students with no grade yet (first-time grading), even
+        /// when the model or rubric changed for everyone else.
+        #[arg(long)]
+        unscored: bool,
     },
     /// Print a student's converted submission.
     Submission { target: AssignmentKey, student: u64 },
@@ -1529,22 +1534,31 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             stages,
             force,
             student,
+            unscored,
         } => {
             let service = open(&root, Source::Cli)?;
             let stages: Vec<StageName> = stages.into_iter().map(Into::into).collect();
             for issue in service.settings_issues(target)? {
                 eprintln!("warning: {issue}");
             }
-            if force && !(stages.is_empty() || stages.contains(&StageName::Grade)) {
+            if (force || unscored || !student.is_empty())
+                && !(stages.is_empty() || stages.contains(&StageName::Grade))
+            {
                 eprintln!(
-                    "warning: --force only applies to the grade stage, which is not in this run"
+                    "warning: --force, --student, and --unscored only apply to the grade stage, \
+                     which is not in this run"
                 );
             }
             let summaries = run(
                 &service,
                 target,
                 &stages,
-                RunOptions { force, student },
+                RunOptions {
+                    force,
+                    students: student,
+                    unscored,
+                    ..RunOptions::default()
+                },
                 json,
             )
             .await?;
@@ -1741,6 +1755,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     RunOptions {
                         force: true,
                         student: Some(student),
+                        ..RunOptions::default()
                     },
                     json,
                 )
@@ -2529,6 +2544,33 @@ mod tests {
                 .map(|s| s.student_id)
                 .collect::<Vec<_>>(),
             [10, 30]
+        );
+    }
+
+    #[test]
+    fn run_takes_a_list_of_students_and_unscored() {
+        use clap::Parser as _;
+        let cli = super::Cli::try_parse_from([
+            "tata",
+            "run",
+            "1/2",
+            "-s",
+            "grade",
+            "--student",
+            "10,11",
+            "--unscored",
+        ])
+        .unwrap();
+        let super::Command::Run {
+            student, unscored, ..
+        } = cli.command
+        else {
+            unreachable!()
+        };
+        assert_eq!((student, unscored), (vec![10, 11], true));
+        assert!(
+            super::Cli::try_parse_from(["tata", "run", "1/2", "--unscored", "--force"]).is_err(),
+            "--force regrades everyone; --unscored only the ungraded"
         );
     }
 

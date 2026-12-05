@@ -1603,6 +1603,7 @@ async fn publishing_one_student_leaves_everyone_else_alone() {
             RunOptions {
                 force: true,
                 student: Some(11),
+                ..RunOptions::default()
             },
         )
         .unwrap();

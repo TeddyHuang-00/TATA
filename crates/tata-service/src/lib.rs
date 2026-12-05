@@ -3128,7 +3128,8 @@ impl Service {
         };
         let grade = tata_pipeline::GradeScope {
             force: options.force,
-            student: options.student,
+            students: options.named_students(),
+            unscored: options.unscored,
         };
         Ok(self
             .pipeline
