@@ -11,6 +11,11 @@ ignore = [
     # signature to anytomd and catches panics, so the CFB parser is unreachable.
     # Remove once anytomd depends on calamine >= 0.38.
     { id = "RUSTSEC-2026-0436", reason = "OLE2 input rejected before calamine; see crates/tata-convert/src/office.rs" },
+    # Same root cause in calamine's .xls/.xlsb/.ods record parsers (fixed in
+    # 0.39). Only .xlsx reaches calamine; OLE2 is refused as above, and ZIPs
+    # with .xlsb/.ods parts are refused so format sniffing cannot fall back to
+    # those readers. Remove once anytomd depends on calamine >= 0.39.
+    { id = "RUSTSEC-2026-0628", reason = "xls/xlsb/ods input rejected before calamine; see crates/tata-convert/src/office.rs" },
 ]
 
 [licenses]
