@@ -61,7 +61,7 @@ tata rename 12345/67890 "Lab 1"           # a local name (Canvas keeps its own)
 tata model presets deepseek               # provider presets
 tata model available deepseek             # models the server offers
 tata model test deepseek                  # a one-word request
-tata model add deepseek --preset deepseek --model deepseek-chat
+tata model add deepseek --preset deepseek --model deepseek-chat  # again: keeps its key (same server)
 tata model default deepseek
 tata migrate path/to/v1/data              # move a TATA v1 folder in
 tata update [--check]

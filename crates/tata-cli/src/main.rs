@@ -281,7 +281,8 @@ enum ModelAction {
     Test { name: String },
     /// Download the current model catalog (presets work offline without it).
     Refresh,
-    /// Add a model to the library (or replace one of that name).
+    /// Add a model to the library (or replace one of that name, keeping its
+    /// key and temperature while it stays on the same server).
     Add {
         /// Library name for it, e.g. `deepseek`.
         name: String,
@@ -601,6 +602,8 @@ async fn model(root: &std::path::Path, action: ModelAction, json: bool) -> Resul
             mode,
             key_env,
         } => {
+            let before = service.pipeline().workspace.provider(&name).ok();
+            let new_key = key_env.is_some();
             let added = service.add_model(&tata_service::NewModel {
                 name,
                 preset,
@@ -610,6 +613,9 @@ async fn model(root: &std::path::Path, action: ModelAction, json: bool) -> Resul
                 key_env,
                 temperature: None,
             })?;
+            if !new_key && let Some(old) = before {
+                warn_moved_key(&service, &old, &added);
+            }
             emit(json, &added, |m| {
                 println!(
                     "Saved {} ({} at {}, {}).",
@@ -641,6 +647,31 @@ async fn model(root: &std::path::Path, action: ModelAction, json: bool) -> Resul
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Says on stderr what happened to a model's key when re-adding it moved
+/// it to another server.
+fn warn_moved_key(
+    service: &Service,
+    old: &tata_core::provider::Provider,
+    added: &tata_service::ModelView,
+) {
+    if tata_service::same_server(&old.base_url, &added.base_url) {
+        return;
+    }
+    if old.api_key.is_some() {
+        eprintln!(
+            "warning: {} moved from {} to another server, so its key setting was not kept; \
+             pass --key-env or run `tata secret set {}`",
+            added.name, old.base_url, added.name
+        );
+    } else if service.pipeline().secrets.provider_key(old).is_some() {
+        eprintln!(
+            "warning: the key saved for {} will now be sent to {}; run `tata secret clear {}` \
+             if it belongs to {}",
+            added.name, added.base_url, added.name, old.base_url
+        );
+    }
 }
 
 fn secret(root: &std::path::Path, action: SecretAction, json: bool) -> Result<ExitCode> {

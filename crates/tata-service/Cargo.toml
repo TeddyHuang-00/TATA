@@ -20,6 +20,7 @@ tata-plagiarism.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 pretty_assertions.workspace = true

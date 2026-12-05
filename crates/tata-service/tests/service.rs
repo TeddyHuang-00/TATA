@@ -2082,6 +2082,74 @@ async fn models_are_added_from_a_preset_or_an_address() {
     assert!(err.contains("still used"), "a model in use stays: {err}");
 }
 
+/// Re-adding a model (to change its id or mode) must not leave a keyed
+/// server without its key.
+#[tokio::test]
+async fn replacing_a_model_keeps_its_key_unless_the_server_moves() {
+    let (dir, _llm, service) = fixture().await;
+    let file = dir.path().join("library/providers/local.toml");
+    std::fs::write(
+        &file,
+        "base_url = 'http://localhost:8080/v1'\nmodel = 'old'\nmode = 'json'\n\
+         api_key = 'local-secret'\ntemperature = 0.0\n",
+    )
+    .unwrap();
+    let readd = |base_url: &str, key_env: Option<&str>| tata_service::NewModel {
+        name: "local".into(),
+        base_url: Some(base_url.into()),
+        model: "new".into(),
+        mode: Some("tool_call".into()),
+        key_env: key_env.map(Into::into),
+        ..Default::default()
+    };
+    let added = service
+        .add_model(&readd("http://localhost:8080/v1", None))
+        .unwrap();
+    assert_eq!(added.key.as_deref(), Some("in the model's file"));
+    let saved = service.pipeline().workspace.provider("local").unwrap();
+    assert_eq!(
+        (
+            saved.model.as_str(),
+            saved.api_key.as_deref(),
+            saved.temperature
+        ),
+        ("new", Some("local-secret"), Some(0.0)),
+        "the key and temperature already in the file are kept"
+    );
+
+    // A new path on the same server keeps a `${VAR}` reference too.
+    service
+        .add_model(&readd("http://localhost:8080/v1", Some("LOCAL_KEY")))
+        .unwrap();
+    let added = service
+        .add_model(&readd("http://localhost:8080/openai/v1", None))
+        .unwrap();
+    assert_eq!(added.key.as_deref(), Some("${LOCAL_KEY}"));
+
+    // Another server: the key is not sent there.
+    let added = service
+        .add_model(&readd("https://elsewhere.example/v1", None))
+        .unwrap();
+    assert_eq!(added.key, None);
+    assert_eq!(
+        service
+            .pipeline()
+            .workspace
+            .provider("local")
+            .unwrap()
+            .api_key,
+        None
+    );
+    assert!(tata_service::same_server(
+        "http://LOCALHOST:8080/v1",
+        "http://localhost:8080/v2"
+    ));
+    assert!(!tata_service::same_server(
+        "http://localhost:8080/v1",
+        "http://localhost:8081/v1"
+    ));
+}
+
 /// Canvas with a rubric attached to assignment 2: one criterion with a
 /// description, one without.
 async fn canvas_with_rubric(dir: &std::path::Path) -> MockServer {

@@ -2848,8 +2848,18 @@ impl Service {
         if !problems.is_empty() {
             return Err(ServiceError::Invalid(problems.join("; ")));
         }
+        // Keys go in the keyring, not the file: only a `${VAR}` reference
+        // is written, or a literal key the file already held (so editing a
+        // hand-written model does not leave it without its key).
+        let on_disk = self
+            .workspace()
+            .provider(&provider.name)
+            .ok()
+            .and_then(|p| p.api_key);
         let mut saved = provider.clone();
-        saved.api_key = saved.api_key.filter(|k| k.starts_with("${"));
+        saved.api_key = saved
+            .api_key
+            .filter(|k| k.starts_with("${") || on_disk.as_ref() == Some(k));
         let text = saved.to_toml();
         let path = self
             .workspace()
@@ -3011,13 +3021,27 @@ impl Service {
                 })
                 .map_or_else(Default::default, |m| m.mode),
         };
+        // Replacing a model keeps its key and temperature unless the request
+        // gives new ones; a key never follows the model to another server.
+        let existing = self.workspace().provider(&request.name).ok();
+        let api_key = request.key_env.as_ref().map_or_else(
+            || {
+                existing
+                    .as_ref()
+                    .filter(|old| same_server(&old.base_url, &base_url))
+                    .and_then(|old| old.api_key.clone())
+            },
+            |var| Some(format!("${{{var}}}")),
+        );
         let provider = tata_core::provider::Provider {
             name: request.name.clone(),
             base_url,
             model: request.model.clone(),
             mode,
-            api_key: request.key_env.as_ref().map(|var| format!("${{{var}}}")),
-            temperature: request.temperature,
+            api_key,
+            temperature: request
+                .temperature
+                .or_else(|| existing.and_then(|old| old.temperature)),
         };
         self.save_provider(&provider)?;
         self.model(&provider.name)
@@ -3700,6 +3724,16 @@ fn match_criteria(
                 })
         })
         .collect()
+}
+
+/// Whether two model addresses reach the same server (scheme, host, and
+/// port), so a key for one may be sent to the other.
+#[must_use]
+pub fn same_server(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a.trim()), url::Url::parse(b.trim())) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => a.trim() == b.trim(),
+    }
 }
 
 /// The reviewed dry runs, next to `publish.json`: the last one for each set
