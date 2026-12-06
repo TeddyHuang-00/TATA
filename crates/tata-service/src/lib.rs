@@ -246,13 +246,21 @@ impl Service {
             .iter()
             .filter(|m| m.name.trim().to_lowercase() == wanted)
             .collect();
-        let found: Vec<_> = if exact.is_empty() {
+        // Exact name, then the text as whole words ("Module 1" is not
+        // "Module 15"), then any part of the name.
+        let words: Vec<_> = modules
+            .iter()
+            .filter(|m| contains_words(&m.name.to_lowercase(), &wanted))
+            .collect();
+        let found: Vec<_> = if !exact.is_empty() {
+            exact
+        } else if !words.is_empty() {
+            words
+        } else {
             modules
                 .iter()
                 .filter(|m| m.name.to_lowercase().contains(&wanted))
                 .collect()
-        } else {
-            exact
         };
         match found.as_slice() {
             [only] => Ok(only.id),
@@ -4308,6 +4316,17 @@ fn rubric_view(name: &str, toml: String, rubric: &tata_core::rubric::Rubric) -> 
             .collect(),
         toml,
     }
+}
+
+/// Whether `needle` occurs in `haystack` with no letter or digit right before
+/// or after it.
+fn contains_words(haystack: &str, needle: &str) -> bool {
+    !needle.is_empty()
+        && haystack.match_indices(needle).any(|(at, _)| {
+            let before = haystack[..at].chars().next_back();
+            let after = haystack[at + needle.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
 }
 
 #[cfg(test)]

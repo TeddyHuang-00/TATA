@@ -2187,8 +2187,16 @@ async fn canvas_assignments_can_be_found_by_module_or_title() {
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/modules"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 501, "name": "Module 1 — Basics"},
             {"id": 515, "name": "Module 15"},
             {"id": 516, "name": "Module 16"}
+        ])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/modules/501/items"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"type": "Assignment", "content_id": 24}
         ])))
         .mount(&canvas)
         .await;
@@ -2228,6 +2236,11 @@ async fn canvas_assignments_can_be_found_by_module_or_title() {
     assert!(
         err.contains("Module 15 (515)") && err.contains("Module 16 (516)"),
         "{err}"
+    );
+    assert_eq!(
+        find(Some("Module 1"), None).await.unwrap(),
+        [24],
+        "whole words: Module 1 is not Module 15 or 16"
     );
     let err = find(Some("Module 99"), None).await.unwrap_err();
     assert!(err.contains("no module"), "{err}");
