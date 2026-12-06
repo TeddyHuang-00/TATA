@@ -3523,8 +3523,11 @@ impl wiremock::Respond for RecordPut {
 /// whose one ungraded row reads back after the PUT as graded 5, with
 /// `posted_at` (`None` = hidden from the student). Scores only, no missing
 /// marks, so the PUT for student 10 is the only write.
+/// Canvas with one submitted student. Like real Canvas, the assignment reads
+/// as muted whatever its posting policy (no grade is posted yet).
 async fn visibility_canvas(
-    muted: bool,
+    post_manually: bool,
+    posted_before: Option<&str>,
     posted_at: Option<&str>,
 ) -> (tempfile::TempDir, MockServer, Service) {
     use wiremock::matchers::method;
@@ -3540,7 +3543,8 @@ async fn visibility_canvas(
     Mock::given(method("GET"))
         .and(path("/api/v1/courses/1/assignments/2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id": 2, "name": "Lab", "points_possible": 5, "muted": muted
+            "id": 2, "name": "Lab", "points_possible": 5, "muted": true,
+            "post_manually": post_manually
         })))
         .mount(&canvas)
         .await;
@@ -3551,7 +3555,7 @@ async fn visibility_canvas(
             put: put.clone(),
             before: json!([
                 {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z",
-                 "workflow_state": "submitted", "posted_at": null}
+                 "workflow_state": "submitted", "posted_at": posted_before}
             ]),
             after: json!([
                 {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z",
@@ -3606,17 +3610,20 @@ async fn writes(canvas: &MockServer) -> usize {
 }
 
 #[tokio::test]
-async fn a_dry_run_on_an_unmuted_assignment_warns_and_sends_nothing() {
-    let (_dir, canvas, publisher) = visibility_canvas(false, None).await;
+async fn a_dry_run_on_an_automatic_assignment_warns_and_sends_nothing() {
+    let (_dir, canvas, publisher) = visibility_canvas(false, None, None).await;
 
     let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
 
     assert!(plan.dry_run && plan.outcome.is_none());
-    assert!(!plan.grades_hidden, "Canvas says students can see grades");
+    assert!(
+        !plan.grades_hidden,
+        "grades post automatically, though Canvas reads the assignment as muted"
+    );
     assert!(
         plan.blockers
             .iter()
-            .any(|b| b.contains("mute the assignment in Canvas first, or pass --allow-unmuted")),
+            .any(|b| b.contains("Grade Posting Policy → Manually), or pass --allow-unmuted")),
         "{:?}",
         plan.blockers
     );
@@ -3624,15 +3631,15 @@ async fn a_dry_run_on_an_unmuted_assignment_warns_and_sends_nothing() {
 }
 
 #[tokio::test]
-async fn sending_into_an_unmuted_assignment_is_refused_and_sends_nothing() {
-    let (dir, canvas, publisher) = visibility_canvas(false, None).await;
+async fn sending_into_an_automatic_assignment_is_refused_and_sends_nothing() {
+    let (dir, canvas, publisher) = visibility_canvas(false, None, None).await;
     let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
 
     let err = send(&publisher, &plan, scores_only()).await.unwrap_err();
 
     assert!(
         err.to_string()
-            .contains("mute the assignment in Canvas first, or pass --allow-unmuted"),
+            .contains("Grade Posting Policy → Manually), or pass --allow-unmuted"),
         "{err}"
     );
     assert_eq!(writes(&canvas).await, 0);
@@ -3640,8 +3647,30 @@ async fn sending_into_an_unmuted_assignment_is_refused_and_sends_nothing() {
 }
 
 #[tokio::test]
+async fn changing_a_grade_the_student_can_already_see_is_refused() {
+    // Manual posting does not hide a row that was posted before: a new
+    // grade there shows at once.
+    let posted = Some("2026-11-02T00:00:00Z");
+    let (_dir, canvas, publisher) = visibility_canvas(true, posted, posted).await;
+    let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
+    assert!(plan.grades_hidden);
+    assert!(
+        plan.blockers
+            .iter()
+            .any(|b| b.contains("Ada Lovelace (10) can already see their grade")),
+        "{:?}",
+        plan.blockers
+    );
+
+    let err = send(&publisher, &plan, scores_only()).await.unwrap_err();
+    assert!(err.to_string().contains("Hide grades"), "{err}");
+    assert_eq!(writes(&canvas).await, 0);
+}
+
+#[tokio::test]
 async fn allow_unmuted_sends_into_a_visible_assignment() {
-    let (_dir, canvas, publisher) = visibility_canvas(false, Some("2026-12-05T12:00:00Z")).await;
+    let (_dir, canvas, publisher) =
+        visibility_canvas(false, None, Some("2026-12-05T12:00:00Z")).await;
     // The dry run's options need not carry the switch; it only permits the
     // send.
     let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
@@ -3666,7 +3695,7 @@ async fn allow_unmuted_sends_into_a_visible_assignment() {
 
 #[tokio::test]
 async fn sending_into_a_muted_assignment_posts_and_checks_grades_stay_hidden() {
-    let (dir, canvas, publisher) = visibility_canvas(true, None).await;
+    let (dir, canvas, publisher) = visibility_canvas(true, None, None).await;
     let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
     assert!(plan.grades_hidden);
     assert!(plan.blockers.is_empty(), "{:?}", plan.blockers);
@@ -3686,7 +3715,8 @@ async fn sending_into_a_muted_assignment_posts_and_checks_grades_stay_hidden() {
 async fn a_posted_grade_that_reached_the_student_fails_the_send() {
     // Muted when planned, yet Canvas released the grade (say the teacher
     // unmuted it mid-send).
-    let (dir, canvas, publisher) = visibility_canvas(true, Some("2026-12-05T12:00:00Z")).await;
+    let (dir, canvas, publisher) =
+        visibility_canvas(true, None, Some("2026-12-05T12:00:00Z")).await;
     let plan = publisher.publish_grades(KEY, scores_only()).await.unwrap();
 
     let err = send(&publisher, &plan, scores_only())

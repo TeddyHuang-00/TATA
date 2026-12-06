@@ -360,7 +360,8 @@ pub struct AssignmentStatus {
     pub grading: GradingSetup,
     /// Front end currently running this assignment, if any.
     pub running_in: Option<String>,
-    /// Whether the Canvas assignment is muted (students cannot see grades);
+    /// Whether new grades stay hidden until someone posts them (the grade
+    /// posting policy is Manual);
     /// `None` until read from Canvas with [`Service::grades_hidden`].
     #[serde(default)]
     pub grades_hidden: Option<bool>,
@@ -849,9 +850,9 @@ pub struct PublishOptions {
     /// Canvas (the old rubric stays in the course).
     #[serde(default)]
     pub replace_rubric: bool,
-    /// With `confirm`: send even though the Canvas assignment is not muted,
-    /// so students see the grades at once. Without it such a send is
-    /// refused.
+    /// With `confirm`: send even though students see the grades at once
+    /// (automatic posting, or a grade already posted). Without it such a
+    /// send is refused.
     #[serde(default)]
     pub allow_unmuted: bool,
     /// With `confirm`: the `plan_id` of the dry run that was reviewed. The
@@ -913,9 +914,9 @@ pub struct PublishReport {
     pub not_marked: Vec<(String, String)>,
     /// Students with an existing late deduction on Canvas (kept on re-post).
     pub late_deductions: Vec<String>,
-    /// The Canvas assignment is muted, so students cannot see its grades
-    /// until a teacher releases them. False when it is visible or Canvas
-    /// did not say.
+    /// New grades stay hidden until a teacher posts them: the grade posting
+    /// policy is Manual. False when grades post automatically or Canvas did
+    /// not say.
     #[serde(default)]
     pub grades_hidden: bool,
     /// What stops this plan from being sent right now; a confirmed publish

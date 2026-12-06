@@ -427,6 +427,9 @@ pub struct CanvasRow {
     pub excused: bool,
     /// Criterion id → points and comment.
     pub assessed: HashMap<String, models::AssessedCriterion>,
+    /// The student can already see this row's grade (`posted_at` set), so a
+    /// new grade shows at once, whatever the posting policy.
+    pub posted: bool,
 }
 
 impl CanvasRow {
@@ -444,6 +447,7 @@ impl From<&models::Submission> for CanvasRow {
             entered_score: sub.entered_score,
             excused: sub.excused.unwrap_or(false),
             assessed: sub.rubric_assessment.clone().unwrap_or_default(),
+            posted: sub.posted_at.is_some(),
         }
     }
 }
@@ -499,11 +503,11 @@ pub struct Plan {
     pub not_marked: Vec<(u64, String)>,
     /// Already carry a late deduction on Canvas (kept on re-post).
     pub late_deductions: Vec<u64>,
-    /// Canvas hides grades from students until they are posted by hand.
-    pub posts_manually: bool,
-    /// The assignment is muted: students cannot see its grades until a
-    /// teacher releases them. `false` when Canvas says otherwise or does not
-    /// say, so an unknown state is treated as visible.
+    /// New grades stay hidden from students until a teacher posts them
+    /// (the posting policy is Manual; see
+    /// [`models::Assignment::grades_hidden`]). `false` when Canvas does not
+    /// say, so an unknown state is treated as visible. Rows already posted show
+    /// a change at once regardless: see [`CanvasRow::posted`].
     pub hidden: bool,
     /// A Canvas rubric already used by another assignment of the course,
     /// attached on send instead of creating a copy.
@@ -788,6 +792,7 @@ pub async fn plan(
         .map(|s| s.user_id)
         .collect();
     late_deductions.sort_unstable();
+    let hidden = assignment.grades_hidden();
     Ok(Plan {
         course_id,
         assignment_id,
@@ -804,8 +809,7 @@ pub async fn plan(
         mark_missing,
         not_marked,
         late_deductions,
-        posts_manually: assignment.post_manually.unwrap_or(false),
-        hidden: assignment.muted == Some(true),
+        hidden,
         reuse_rubric,
         link: options.link.clone(),
         notes,
@@ -2069,7 +2073,6 @@ mod tests {
             mark_missing: Vec::new(),
             not_marked: Vec::new(),
             late_deductions: Vec::new(),
-            posts_manually: false,
             hidden: true,
             reuse_rubric: None,
             link: None,

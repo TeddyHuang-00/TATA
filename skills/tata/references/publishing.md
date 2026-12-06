@@ -9,8 +9,9 @@ Publishing is the only step students can see, so it has the most rules. The full
   and no stale grades. A rubric changed after grading means those students are held back.
 - The TA has reviewed the grades, or said they will review them in Canvas while the grades are
   hidden.
-- The assignment is **muted** in Canvas. Only the TA can do this, in the Canvas UI: Canvas
-  ignores API writes to `muted`.
+- The assignment's **grade posting policy is Manual** in Canvas (Gradebook → the assignment's
+  menu → Grade Posting Policy → Manually). The TA sets it; TATA does not. Canvas's `muted` state
+  is not enough: an automatic assignment reads as muted until its first grade posts.
 
 ## The dry run
 
@@ -20,8 +21,9 @@ nothing, and saves the plan under its options. Read these parts of it:
 | Part | What it means | What you do |
 |---|---|---|
 | `visibility: hidden` | Students cannot see grades until the TA releases them | Good |
-| `visibility: VISIBLE …` | Students would see grades at once. This is also a blocker. | Ask the TA to mute the assignment, then run the dry run again |
-| Cannot send yet (`blockers`) | For example a rubric mismatch, another front end running, or not muted | Explain each one. The TA picks the fix. |
+| `visibility: VISIBLE …` | Grades post automatically, so students would see them at once. This is also a blocker. | Ask the TA to set the posting policy to Manual, then run the dry run again |
+| "students … can already see their grade" | Their grades are posted, so a change shows at once, even under Manual | The TA hides grades in Canvas, or leaves those students out with `--student` |
+| Cannot send yet (`blockers`) | For example a rubric mismatch, another front end running, or automatic posting | Explain each one. The TA picks the fix. |
 | Grades to post (`grades`) | Score, points per criterion, comments. Rows already matching Canvas are marked. | Summarise: how many, the range, and anything odd |
 | Held back (`skipped`) | Not on the roster, excused, no submission, not graded yet, or the rubric changed | List them with their reasons |
 | Graded by hand (`hand_graded`) | Canvas has a score that TATA did not post | Kept. Mention them. Use `--overwrite` only on request. |
@@ -52,6 +54,6 @@ stronger options on your own.
 
 - `tata publish T --verify-only` compares Canvas with the plan at any time.
 - The summary counts rows posted, hidden, and visible. **Releasing hidden grades is the TA's step
-  in Canvas** (unmute, or post the grades) after their review. Say so when you report back.
+  in Canvas** (post the grades in the gradebook) after their review. Say so when you report back.
 - Changing a grade later: override it in TATA, then dry-run and send again. Rows that already
   match are not sent again.

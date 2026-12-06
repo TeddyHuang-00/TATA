@@ -319,25 +319,31 @@ Things to know:
 
 Course rule: no grade TATA posts may be visible to students before the professor has reviewed it.
 
-1. **Mute the assignment in Canvas first** (Grades → the assignment's menu → hide grades / set
-   posting to manual). TATA cannot do this: Canvas's `muted` flag is response-only and ignores
-   writes to it (checked 2026-12-05), so muting is always a teacher's step in the Canvas UI.
+1. **Set the assignment's grade posting policy to Manual in Canvas first** (Gradebook → the
+   assignment's menu → Grade Posting Policy → Manually). TATA does not change it.
+   - The policy, not the `muted` flag, decides what students see. Canvas reports `muted: true`
+     for an assignment that posts automatically for as long as none of its grades is posted.
+     The first grade sent there posts at once, and `muted` turns false (checked 2026-12-05).
+     TATA reads `post_manually`, and falls back to `muted` only when Canvas gives no policy.
+   - A grade the student can already see (`posted_at` set) shows a change at once, even under
+     Manual posting. Hide those first (the assignment's menu → Hide grades), or leave those
+     students out with `--student`.
 2. **Publish.** Every dry run, plan and `tata status <target>` prints one line:
-   `visibility: hidden (students cannot see grades)` or
-   `visibility: VISIBLE — students will see these grades immediately`. A dry run on a visible
-   assignment lists it under *Cannot send yet*; `--yes` refuses it (exit 1, "mute the assignment
-   in Canvas first, or pass --allow-unmuted"). `--verify-only` only reports it.
+   `visibility: hidden (grades post manually: students see them once you post them)` or
+   `visibility: VISIBLE — grades post automatically: students will see them immediately`. A dry
+   run lists an automatic assignment, or a change to an already posted grade, under *Cannot send
+   yet*. `--yes` refuses either one (exit 1, naming the fix, or "pass --allow-unmuted").
+   `--verify-only` only reports it.
 3. **Check what reached students.** After the grade PUTs TATA re-reads every posted row and
    requires `posted_at` to be null. A row that comes back with a `posted_at` was released to the
    student: the send fails loudly with the affected students (the grades are still recorded in
    `canvas/publish.json`). `posted_at` is the only proof a grade reached a student; the assignment
    flag says what *will* happen, `posted_at` what *did*.
-4. **Review, then release** the hidden grades by unmuting the assignment (or posting its grades)
-   in Canvas. The send's summary says how many rows were posted, how many are hidden, and that
+4. **Review, then release** the hidden grades by posting them in the Canvas gradebook. The send's summary says how many rows were posted, how many are hidden, and that
    those are yours to release.
 
 `--allow-unmuted` (MCP `allow_unmuted`; app: *Send even though students will see the grades
-immediately*) sends into a visible assignment anyway. It is for a deliberate exception only;
+immediately*) sends into an automatic assignment, or changes posted grades, anyway. It is for a deliberate exception only;
 grades then reach students at once and the summary lists them as visible.
 
 ### The options
@@ -366,7 +372,7 @@ flowchart TD
     R -- no --> X1[Refused: no rubric is chosen]
     R -- yes --> G[Collect effective grades:<br/>model verdicts + your edits]
     G --> P[Build the plan: reads Canvas only<br/>see 'Building the plan']
-    P --> BL[Blockers: rubric mismatch,<br/>a different rubric than publish.json records,<br/>another front end running,<br/>assignment not muted without --allow-unmuted]
+    P --> BL[Blockers: rubric mismatch,<br/>a different rubric than publish.json records,<br/>another front end running,<br/>grades post automatically, or a changing grade<br/>is already posted, without --allow-unmuted]
     BL --> F[Apply filters: --student, then --ungraded-only]
     F --> W{Mode}
     W -- dry run --> D[Report the plan, its plan id,<br/>blockers and notes;<br/>save canvas/plan.json]
@@ -431,8 +437,8 @@ Notes on the buckets:
   yet due, or on an assignment without a due date, are listed instead.
 - **Late deductions** already on Canvas are listed and kept; TATA posts the content score and
   Canvas subtracts the deduction.
-- **Notes** that do not stop a send: when Canvas posts grades for the assignment manually,
-  students see them only after you post them in the gradebook.
+- **Notes** do not stop a send: for example, that a rubric is attached rather than created.
+  Whether grades stay hidden is the visibility line, not a note.
 
 ### Sending
 

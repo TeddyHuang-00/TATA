@@ -759,15 +759,16 @@ fn visibility_view(report: &PublishReport, cx: &Context<PublishView>) -> impl In
     let theme = cx.theme();
     let (text, icon, color, bg) = if report.grades_hidden {
         (
-            "Visibility: hidden (students cannot see grades)",
+            "Visibility: hidden (grades post manually: students see them once you post them)",
             IconName::EyeOff,
             theme.colors.success,
             theme.colors.success_subtle,
         )
     } else {
         (
-            "Visibility: VISIBLE — students will see these grades immediately. Mute the \
-             assignment in Canvas before sending.",
+            "Visibility: VISIBLE — grades post automatically, so students will see them \
+             immediately. Set the assignment's grade posting policy to Manual in Canvas before \
+             sending.",
             IconName::Eye,
             theme.colors.danger,
             theme.colors.danger_subtle,
@@ -873,7 +874,8 @@ fn options_view(
                 |o, on| o.allow_unmuted = on,
             ))
             .child(help(
-                "Leave this off and mute the assignment in Canvas, then check again.",
+                "Leave this off: set the grade posting policy to Manual in Canvas (or hide grades \
+                 already posted), then check again.",
             ));
     }
     if !report.hand_graded.is_empty() || options.overwrite {

@@ -255,8 +255,9 @@ enum Command {
         /// Attach this rubric in place of a mismatched one on Canvas.
         #[arg(long, conflicts_with = "no_rubric")]
         replace_rubric: bool,
-        /// Send even though the Canvas assignment is not muted, so students
-        /// see the grades immediately. Mute it in Canvas instead.
+        /// Send even though students will see the grades immediately (the
+        /// assignment posts grades automatically, or a grade is already
+        /// posted). Set its grade posting policy to Manual in Canvas instead.
         #[arg(long, conflicts_with = "verify_only")]
         allow_unmuted: bool,
     },
@@ -1429,8 +1430,8 @@ fn print_released(r: &tata_service::PublishReport, o: &tata_service::PublishOutc
     );
     if o.hidden > 0 {
         println!(
-            "release the {} hidden grade(s) in Canvas after review (unmute the assignment \
-             or post its grades)",
+            "release the {} hidden grade(s) in Canvas after review (post the assignment's \
+             grades in the gradebook)",
             o.hidden
         );
     }
@@ -1452,9 +1453,9 @@ fn print_released(r: &tata_service::PublishReport, o: &tata_service::PublishOutc
 /// The one line that says whether students can see an assignment's grades.
 const fn visibility_line(hidden: bool) -> &'static str {
     if hidden {
-        "visibility: hidden (students cannot see grades)"
+        "visibility: hidden (grades post manually: students see them once you post them)"
     } else {
-        "visibility: VISIBLE — students will see these grades immediately"
+        "visibility: VISIBLE — grades post automatically: students will see them immediately"
     }
 }
 

@@ -40,7 +40,7 @@ tata publish 12345/67890 --no-rubric      # scores only
 tata publish 12345/67890 --replace-rubric # attach this rubric over a mismatched one
 tata publish 12345/67890 --overwrite      # also replace grades entered on Canvas by hand
 tata publish 12345/67890 --no-mark-missing
-tata publish 12345/67890 --yes --allow-unmuted   # send although the assignment is not muted
+tata publish 12345/67890 --yes --allow-unmuted   # send although students will see the grades at once
 tata submissions 12345/67890              # Canvas status, lateness, score per student
 tata late set 12345/67890 4242 late --days 2   # preview; add --yes to send
 tata late apply 12345/67890 late.csv      # uid,status[,days] lines; preview, then --yes
@@ -143,7 +143,7 @@ case by case, is in [canvas.md](canvas.md).
 ## The agent skill
 
 `skills/tata/` is an [Agent Skill](https://agentskills.io): `SKILL.md` covers the workflow, the
-ground rules (Canvas writes only after the TA's yes, muted assignments, no secrets in chat, no
+ground rules (Canvas writes only after the TA's yes, grades posted manually, no secrets in chat, no
 bulk overrides), and what to do when something goes wrong. Its `references/` hold the command and
 tool map and the publishing details. The `tata` binary carries a copy that matches its version:
 

@@ -47,7 +47,8 @@ Rules the TA expects:
 - Canvas writes (publish_grades, set_submission_statuses, push_rubric_to_canvas with confirm=true) \
 need the TA's yes to that preview. A changed plan, other students, or other options need a new yes.
 - Grades must stay hidden until the TA reviews them. Publish only when the dry run says \
-visibility hidden; if not, ask the TA to mute the assignment in Canvas. Use allow_unmuted, \
+visibility hidden (Canvas grade posting policy Manual); if not, ask the TA to set it in Canvas, \
+or to hide grades already posted when a blocker names them. Use allow_unmuted, \
 overwrite, or replace_rubric only when the TA asks.
 - Never ask for the Canvas token or API keys; the TA runs `tata secret set` themselves.
 - The model drafts and the TA decides: correct with set_override and a reason, report what you \
@@ -225,10 +226,11 @@ struct PublishParams {
     /// Leave students who never submitted as they are.
     #[serde(default)]
     no_mark_missing: bool,
-    /// Send even though the Canvas assignment is not muted
-    /// (`grades_hidden` false in the plan), so students see the grades
-    /// immediately. Only when the instructor explicitly asks for it; the
-    /// right fix is muting the assignment in Canvas.
+    /// Send even though students would see the grades immediately: the
+    /// assignment posts grades automatically (`grades_hidden` false in the
+    /// plan), or a changing grade is already posted. Only when the
+    /// instructor explicitly asks for it; the right fix is a Manual grade
+    /// posting policy (or hiding posted grades) in Canvas.
     #[serde(default)]
     allow_unmuted: bool,
 }
@@ -565,7 +567,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Every student of an assignment: submission state (late/missing), convert and grade state with errors, score, and hand edits with their source. grades_hidden: whether the Canvas assignment is muted (null when Canvas could not be read).",
+        description = "Every student of an assignment: submission state (late/missing), convert and grade state with errors, score, and hand edits with their source. grades_hidden: whether new grades stay hidden until posted, i.e. the Canvas grade posting policy is Manual (null when Canvas could not be read).",
         annotations(read_only_hint = true)
     )]
     async fn assignment_status(
@@ -1010,7 +1012,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters past their due date marked missing). With confirm=false (default) nothing is sent: review the returned plan (blockers stop a send; hand_graded students are kept), then call again with the same options plus confirm=true and its plan_id. A confirmed call verifies by re-reading Canvas. When rubric_mismatch is set, choose replace_rubric or no_rubric. grades_hidden says whether the Canvas assignment is muted: a send into an unmuted one is refused (the instructor mutes it in Canvas; allow_unmuted only on their explicit request), and a send fails if Canvas released any posted grade to students (posted_at set). Posted grades stay hidden until the instructor releases them in Canvas after review.",
+        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters past their due date marked missing). With confirm=false (default) nothing is sent: review the returned plan (blockers stop a send; hand_graded students are kept), then call again with the same options plus confirm=true and its plan_id. A confirmed call verifies by re-reading Canvas. When rubric_mismatch is set, choose replace_rubric or no_rubric. grades_hidden says whether the assignment's grade posting policy is Manual: a send into an automatic one, or a change to a grade the student can already see, is refused (the instructor sets the policy or hides grades in Canvas; allow_unmuted only on their explicit request), and a send fails if Canvas released any posted grade to students (posted_at set). Posted grades stay hidden until the instructor releases them in Canvas after review.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,

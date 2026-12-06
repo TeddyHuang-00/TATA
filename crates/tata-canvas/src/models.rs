@@ -91,14 +91,27 @@ pub struct Assignment {
     /// gradebook.
     #[serde(default)]
     pub post_manually: Option<bool>,
-    /// Students cannot see grades or feedback, and get no grade
-    /// notifications, while this is true. Response-only: Canvas ignores
-    /// writes to it, so only a teacher can mute in the Canvas UI.
+    /// True while some of the assignment's grades are hidden from students.
+    /// Not a promise about new grades: an assignment that posts grades
+    /// automatically reads as muted until its first grade is posted. See
+    /// [`Assignment::grades_hidden`]. Response-only: Canvas ignores writes.
     #[serde(default)]
     pub muted: Option<bool>,
     /// The attached rubric's criteria, with their rating ids.
     #[serde(default)]
     pub rubric: Option<Vec<RubricCriterion>>,
+}
+
+impl Assignment {
+    /// Whether grades entered now stay hidden from students until someone
+    /// posts them: the grade posting policy is Manual. `muted` only says
+    /// whether some grades are hidden right now (an automatic assignment
+    /// with ungraded work reads as muted), so it decides only when Canvas
+    /// gives no posting policy.
+    pub fn grades_hidden(&self) -> bool {
+        self.post_manually
+            .unwrap_or_else(|| self.muted == Some(true))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -271,6 +284,21 @@ impl Submission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_posting_policy_decides_whether_grades_stay_hidden() {
+        let assignment = |manual: Option<bool>, muted: Option<bool>| Assignment {
+            post_manually: manual,
+            muted,
+            ..serde_json::from_value(serde_json::json!({"id": 1, "name": "Lab"})).unwrap()
+        };
+        // Canvas reads an automatic assignment as muted until a grade posts.
+        assert!(!assignment(Some(false), Some(true)).grades_hidden());
+        assert!(assignment(Some(true), Some(false)).grades_hidden());
+        // No posting policy given: the muted flag is all there is.
+        assert!(assignment(None, Some(true)).grades_hidden());
+        assert!(!assignment(None, None).grades_hidden());
+    }
 
     #[test]
     fn teaching_roles() {

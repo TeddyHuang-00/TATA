@@ -2579,12 +2579,14 @@ impl Service {
         if let Some(lock) = &lock {
             blockers.push(tata_core::store::StoreError::Locked(lock.clone()).to_string());
         }
-        let notes = publish_notes(&plan);
+        let notes = plan.notes.clone();
         // The manifest keeps every planned score, even when this run only
         // touches ungraded rows or one student.
         let all_grades = plan.grades.clone();
         let already_graded = narrow_plan(&mut plan, options)?;
-        if let Some(why) = unmuted_refusal(&plan, options) {
+        if let Some(why) =
+            unmuted_refusal(&plan, options, |id| self.student_name(plan.course_id, id))
+        {
             blockers.push(why);
         }
         Ok(Prepared {
@@ -2660,7 +2662,8 @@ impl Service {
         // Grades go only into an assignment students cannot see yet, read
         // from Canvas just now, unless the operator explicitly accepts it.
         if options.confirm
-            && let Some(why) = unmuted_refusal(plan, &options)
+            && let Some(why) =
+                unmuted_refusal(plan, &options, |id| self.student_name(plan.course_id, id))
         {
             return Err(ServiceError::Invalid(why));
         }
@@ -2701,7 +2704,7 @@ impl Service {
                 return Err(ServiceError::Invalid(format!(
                     "posted {} grade(s), but Canvas released {} to students (posted_at is \
                      set): {}. Students can see these grades now; hide them in Canvas and \
-                     check the assignment is muted",
+                     check the grade posting policy is Manual",
                     done.posted.len(),
                     who.len(),
                     who.join(", ")
@@ -2716,15 +2719,15 @@ impl Service {
         Ok(report(!options.confirm, outcome))
     }
 
-    /// Whether the Canvas assignment is muted, so students cannot see its
-    /// grades (read from Canvas now; false when Canvas does not say).
+    /// Whether new grades stay hidden from students until someone posts
+    /// them in Canvas (read from Canvas now; false when Canvas does not say).
     pub async fn grades_hidden(&self, key: AssignmentKey) -> Result<bool> {
         self.assignment(key)?;
         let assignment = self
             .canvas()?
             .assignment(key.course_id, key.assignment_id)
             .await?;
-        Ok(assignment.muted == Some(true))
+        Ok(assignment.grades_hidden())
     }
 
     /// The last dry run of an assignment (any front end), with the options
@@ -4052,18 +4055,6 @@ struct Prepared {
 }
 
 /// What a TA should know about a plan that does not stop it.
-fn publish_notes(plan: &tata_canvas::publish::Plan) -> Vec<String> {
-    let mut notes = plan.notes.clone();
-    if plan.posts_manually {
-        notes.push(
-            "Canvas posts grades for this assignment manually: students see them only after \
-             you post them in the Canvas gradebook"
-                .to_owned(),
-        );
-    }
-    notes
-}
-
 fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {
     match e {
         tata_canvas::publish::PublishError::Canvas(c) => ServiceError::Canvas(c),
@@ -4072,13 +4063,46 @@ fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {
 }
 
 /// Why sending this plan would show grades to students before review, when
-/// it would and the operator has not accepted that.
-fn unmuted_refusal(plan: &tata_canvas::publish::Plan, options: &PublishOptions) -> Option<String> {
-    let sends = !plan.grades.is_empty() || !plan.mark_missing.is_empty();
-    (sends && !plan.hidden && !options.allow_unmuted).then(|| {
-        "the Canvas assignment is not muted, so students would see these grades immediately; \
-         mute the assignment in Canvas first, or pass --allow-unmuted"
-            .to_owned()
+/// it would and the operator has not accepted that: the assignment posts
+/// grades automatically, or a changing row's grade is already posted.
+fn unmuted_refusal(
+    plan: &tata_canvas::publish::Plan,
+    options: &PublishOptions,
+    name: impl Fn(u64) -> String,
+) -> Option<String> {
+    if options.allow_unmuted {
+        return None;
+    }
+    // Rows that already match Canvas are not sent, so they show nothing new.
+    let sends = plan.grades.iter().any(|g| g.differs) || !plan.mark_missing.is_empty();
+    if sends && !plan.hidden {
+        return Some(
+            "the Canvas assignment posts grades automatically, so students would see these \
+             grades immediately; set its grade posting policy to Manual in Canvas first \
+             (Gradebook → the assignment's menu → Grade Posting Policy → Manually), or pass \
+             --allow-unmuted"
+                .to_owned(),
+        );
+    }
+    let posted: Vec<String> = plan
+        .grades
+        .iter()
+        .filter(|g| g.differs && g.current.posted)
+        .map(|g| format!("{} ({})", name(g.student_id), g.student_id))
+        .collect();
+    (!posted.is_empty()).then(|| {
+        format!(
+            "{} can already see {} grade on Canvas, so a change shows at once; hide the \
+             assignment's grades in Canvas first (Gradebook → the assignment's menu → Hide \
+             grades), publish the other students one at a time with --student, or pass \
+             --allow-unmuted",
+            posted.join(", "),
+            if posted.len() == 1 {
+                "their"
+            } else {
+                "each one's"
+            }
+        )
     })
 }
 
