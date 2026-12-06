@@ -2,6 +2,41 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.7.0] - 2026-12-06
+
+### 🚀 Features
+
+- *(cli)* Tata skill prints or installs the agent skill
+- *(mcp)* State the TA's ground rules in the server instructions
+
+### 🐛 Bug Fixes
+
+- *(cli)* Send the publish plan reviewed with the same options
+- *(cli)* Exit non-zero when publish --yes sends nothing
+- *(cli)* Keep a model's key when model add replaces it
+- *(cli)* Take the config target as a positional like other commands
+- *(cli)* Confirm config reset in one line
+- *(cli)* Say where the Canvas token comes from
+- *(cli)* Sort scores and show each student's id
+- *(cli)* Grade only ungraded students, or a list of them
+- *(cli)* Import and list assignments by module or title
+- *(publish)* Never post grades students can see before review
+- *(secrets)* Say the keyring is locked instead of the token missing
+- *(service)* A module name picks that module even when longer names contain it
+- *(cli)* Confirm config set in one line, like reset
+- *(publish)* Judge visibility by the grade posting policy, not muted
+- *(skill)* Keep the embedded skill LF on Windows checkouts
+
+### 📚 Documentation
+
+- List discussion topics as a known gap
+- Add the tata agent skill, installable as a Claude Code plugin
+
+### ⚙️ Miscellaneous Tasks
+
+- *(homebrew)* Avoid grep -q pipe race in tap automerge (SC2337)
+- Keep the Rust caches within the 10 GB budget
+
 ## [2.6.1] - 2026-12-05
 
 ### 🐛 Bug Fixes
