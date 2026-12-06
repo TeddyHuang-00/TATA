@@ -1,0 +1,13 @@
+{
+  "name": "tata",
+  "description": "Grade Canvas assignments with TATA: the agent skill for the tata CLI and MCP server, and the MCP server itself (needs the tata program on PATH).",
+  "author": { "name": "TeddyHuang-00" },
+  "homepage": "https://github.com/TeddyHuang-00/TATA",
+  "repository": "https://github.com/TeddyHuang-00/TATA",
+  "license": "MIT",
+  "keywords": ["grading", "canvas", "teaching-assistant", "rubric", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": {
+    "tata": { "command": "tata", "args": ["mcp"] }
+  }
+}

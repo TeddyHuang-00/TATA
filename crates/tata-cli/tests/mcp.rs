@@ -209,3 +209,73 @@ fn mcp_server_lists_and_calls_tools() {
             .contains("no course with id 1")
     );
 }
+
+/// Tool names in the skill's command table (the second column, leaving out
+/// parameters in parentheses).
+fn tools_in_skill() -> Vec<String> {
+    let table = include_str!("../../../skills/tata/references/commands.md");
+    let mut names = Vec::new();
+    for row in table.lines().filter(|l| l.starts_with("| `tata")) {
+        // Split on the pipes outside code spans (`a|b` is one cell).
+        let mut cells = vec![String::new()];
+        let mut code = false;
+        for c in row.chars() {
+            match c {
+                '`' => code = !code,
+                '|' if !code => {
+                    cells.push(String::new());
+                    continue;
+                }
+                _ => {}
+            }
+            cells.last_mut().unwrap().push(c);
+        }
+        let Some(cell) = cells.get(2) else {
+            continue;
+        };
+        let mut depth = 0;
+        let outside: String = cell
+            .chars()
+            .filter(|c| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => return depth == 0,
+                }
+                false
+            })
+            .collect();
+        names.extend(outside.split('`').skip(1).step_by(2).map(str::to_owned));
+    }
+    names
+}
+
+#[test]
+fn the_skill_names_every_tool_and_only_real_ones() {
+    let dir = workspace();
+    let mut client = Client::start(dir.path());
+    client.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let tools = client.request("tools/list", json!({}));
+    let served: Vec<String> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    let documented = tools_in_skill();
+    let unknown: Vec<_> = documented.iter().filter(|n| !served.contains(n)).collect();
+    assert!(
+        unknown.is_empty(),
+        "the skill names tools that do not exist: {unknown:?}"
+    );
+    let missing: Vec<_> = served.iter().filter(|n| !documented.contains(n)).collect();
+    assert!(
+        missing.is_empty(),
+        "skills/tata/references/commands.md leaves out: {missing:?}"
+    );
+}

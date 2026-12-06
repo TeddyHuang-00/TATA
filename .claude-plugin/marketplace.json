@@ -1,0 +1,11 @@
+{
+  "name": "tata",
+  "owner": { "name": "TeddyHuang-00" },
+  "plugins": [
+    {
+      "name": "tata",
+      "source": "./",
+      "description": "Grade Canvas assignments with TATA from an agent: the tata skill and MCP server."
+    }
+  ]
+}

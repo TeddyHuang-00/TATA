@@ -1,0 +1,80 @@
+# CLI commands and MCP tools
+
+Each row is one operation. `T` is `<course id>/<assignment id>`, `UID` a Canvas user id. Every
+command takes `--json` and `--workspace DIR`. In MCP an assignment is `course_id` +
+`assignment_id`, and a student is `student_id`. **W** marks a write to Canvas: it always needs a
+confirmation, and that comes from the TA (see SKILL.md, rule 1).
+
+## Workspace, Canvas, import
+
+| CLI | MCP | Notes |
+|---|---|---|
+| `tata init [--canvas URL]` | — | Creates a workspace. Run it only when the TA asks for a new one. |
+| `tata status` | `workspace_status` | Canvas address, where the token comes from, the library, what is imported |
+| `tata secret status` | — | Which secrets are set, and from where. Never shows values. |
+| `tata secret set canvas` / `set MODEL` / `clear NAME` | — | **The TA runs these themselves.** Never pipe a secret in for them. |
+| `tata courses [--all]` | `list_canvas_courses` | Teaching courses by default |
+| `tata assignments COURSE [--module M] [--search TEXT]` | `list_canvas_assignments` (`module`, `search`) | M is a module id or a unique part of its name |
+| `tata import T [T…]` / `tata import COURSE --search TEXT [--module M] [--yes]` | `import_assignment` | Local only. `--yes` is needed when a filter matches several assignments. |
+| `tata rename T|COURSE "Name"` | `rename` | The name in TATA only. Canvas keeps its own. |
+
+## Setup, library, models, settings
+
+| CLI | MCP | Notes |
+|---|---|---|
+| `tata setup T [--rubric R] [--provider P] [--prompts a,b] [--max-parallel N] [--visual true|false]` | `get_grading_setup`, `set_grading_setup` | Without flags, shows the setup |
+| `tata rubric show|validate|save` | `get_rubric`, `validate_rubric`, `save_rubric` | Library rubrics (TOML) |
+| `tata rubric draft T [--save-as NAME]` | `draft_rubric` | Calls the model |
+| `tata rubric canvas T` | `get_canvas_rubric` | What Canvas has, and what TATA suggests doing |
+| `tata rubric import T` | `import_canvas_rubric` | Grade with the Canvas rubric. The model writes the missing notes. |
+| `tata rubric link T` | `link_canvas_rubric` | The local rubric already matches the Canvas one |
+| `tata rubric fill T` | `fill_rubric_notes` | Notes for criteria that have none |
+| `tata rubric sync T` / `pull T` | `rubric_sync_status`, `pull_canvas_rubric` | Pull keeps local notes |
+| `tata rubric push T [--yes]` **W** | `push_rubric_to_canvas` (`confirm`) | A dry run unless confirmed. Notes go only with `publish.sync_descriptions`. |
+| `tata prompt show|save` | `get_prompt`, `save_prompt` | |
+| `tata library list|rename|delete` | `rename_library_item`, `delete_library_item` | Delete is refused while an item is in use |
+| `tata model presets|available|test|add|default` | `list_model_presets`, `list_catalog_models`, `list_available_models`, `test_model`, `save_model` | Keys are never accepted. Give `--key-env VAR`, or ask the TA to run `tata secret set`. Re-adding a model keeps its key. |
+| `tata config show|set|reset [COURSE[/ASSIGNMENT]] key [value]` | `get_settings`, `set_setting` (`value: null` resets) | Levels: workspace < course < assignment |
+
+## Grading and review
+
+| CLI | MCP | Notes |
+|---|---|---|
+| `tata run T [-s fetch,convert,grade,score] [--unscored] [--student a,b] [--force]` | `run_stages` (`student_ids`, `unscored`, `force`) → `job_status`, `list_jobs`, `cancel_job` | Incremental. In MCP, poll `job_status` until it is no longer `running`. Exit 3 means some students failed. |
+| `tata status T` | `assignment_status` | Per student: stages, errors, late/missing, score, edits. Also the publish visibility. |
+| `tata scores T [--by-uid]` | `assignment_status` | Score, id, and name, sorted by name |
+| `tata grade T UID` | `get_grade` | Per criterion: levels, model and effective rating, feedback, reasoning |
+| `tata submission T UID` | `get_submission` | The Markdown the model graded |
+| `tata override T UID CRIT --rating L [--feedback "…"]` / `--clear` | `set_override` | Recorded as an edit from the CLI or MCP |
+| `tata analyze T` | `analyze_assignment` (`write`) | Class statistics, per criterion |
+| `tata export T` | `export_grades` | JSON under `export/` |
+
+## Integrity
+
+| CLI | MCP | Notes |
+|---|---|---|
+| `tata similarity T [--check] [--template FILE | --no-template]` | `check_similarity`, `list_similar_pairs`, `set_similarity_template` | Starter code passed as the template never counts |
+| `tata compare T A B` | `compare_pair` | Shared passages |
+| `tata integrity COURSE [--check]` | `check_course_similarity`, `course_similarity` | Repeat overlap across a course |
+
+## Canvas statuses and publishing
+
+| CLI | MCP | Notes |
+|---|---|---|
+| `tata submissions T` | `list_submissions` | Canvas status, lateness, deduction, and publishable score |
+| `tata late set T UID STATUS [--days N] [--yes]` **W** | `set_submission_statuses` (`confirm`) | STATUS: none, late, missing, extended, or excused. A preview without yes. |
+| `tata late apply T FILE.csv [--yes]` **W** | `set_submission_statuses` | `uid,status[,days]` lines |
+| `tata log T` | `submission_status_log` | Status changes made from TATA |
+| `tata publish T [options]` | `publish_grades` (`confirm: false`) | A dry run, saved as the plan for these options |
+| `tata publish T --yes [same options]` **W** | `publish_grades` (`confirm: true`, `plan_id`) | Sends exactly the reviewed plan, then reads it back |
+| `tata publish T --verify-only` | `publish_grades` (`verify_only`) | Compares Canvas with the plan. Sends nothing. |
+
+Publish options (the MCP fields have the same names in snake_case): `--student UID`,
+`--ungraded-only`, `--no-rubric`, `--no-mark-missing`, `--replace-rubric`, `--overwrite`,
+`--allow-unmuted`. The last three are the TA's call (SKILL.md, rules 2 and 3).
+
+## Not available to agents
+
+- No MCP tool for secrets, `update`, `migrate`, or `init`. Use the CLI, and for secrets let the TA
+  do it.
+- Discussion topics cannot be listed, fetched, or graded. Only assignment submissions can.
