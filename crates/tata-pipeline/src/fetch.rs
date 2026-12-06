@@ -19,10 +19,12 @@ pub(crate) fn client(pipeline: &Pipeline) -> Result<CanvasClient, PipelineError>
         .canvas()?
         .base_url
         .ok_or_else(|| PipelineError::CanvasSetup("add your Canvas address".to_owned()))?;
-    let token = pipeline
-        .secrets
-        .canvas_token()
-        .ok_or_else(|| PipelineError::CanvasSetup("add your Canvas access token".to_owned()))?;
+    let token = pipeline.secrets.canvas_token().ok_or_else(|| {
+        PipelineError::CanvasSetup(crate::missing_canvas_token(
+            pipeline.secrets.as_ref(),
+            "add your Canvas access token",
+        ))
+    })?;
     CanvasClient::new(&base, &token).map_err(|e| PipelineError::CanvasSetup(e.to_string()))
 }
 

@@ -852,7 +852,7 @@ fn warn_moved_key(
 fn secret(root: &std::path::Path, action: SecretAction, json: bool) -> Result<ExitCode> {
     use std::io::{IsTerminal, Read};
 
-    use tata_pipeline::Secrets;
+    use tata_pipeline::{SecretSource, Secrets};
     use tata_secrets::KeyringSecrets;
     // Like every other command, see the workspace's .env too.
     let _ = dotenvy::from_path(root.join(".env"));
@@ -895,14 +895,22 @@ fn secret(root: &std::path::Path, action: SecretAction, json: bool) -> Result<Ex
             // JSON stays `name: set?`; the text says where each one is.
             let map: std::collections::BTreeMap<_, _> = status
                 .iter()
-                .map(|(name, source)| (name.clone(), source.is_some()))
+                .map(|(name, source)| (name.clone(), source.is_some_and(SecretSource::readable)))
                 .collect();
             emit(json, &map, |_| {
+                let mut locked = false;
                 for (name, source) in &status {
                     match source {
+                        Some(SecretSource::LockedKeyring) => {
+                            locked = true;
+                            println!("{name:20} saved, but the keyring is locked");
+                        }
                         Some(source) => println!("{name:20} set ({})", source.as_str()),
                         None => println!("{name:20} not set"),
                     }
+                }
+                if locked {
+                    eprintln!("Note: {}.", tata_pipeline::KEYRING_LOCKED);
                 }
             })?;
         }
@@ -1070,6 +1078,9 @@ fn score_line(s: &tata_service::StudentStatus) -> String {
 /// missing`.
 fn token_note(source: Option<&str>, set: bool) -> String {
     match (source, set) {
+        (Some(source), false) if source == tata_pipeline::SecretSource::LockedKeyring.as_str() => {
+            "token saved, but the keyring is locked".to_owned()
+        }
         (Some(source), _) => format!("token from the {source}"),
         (None, true) => "token set".to_owned(),
         (None, false) => "token missing".to_owned(),

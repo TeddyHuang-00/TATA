@@ -131,6 +131,7 @@ status → import → setup → run → review (grade/override) → [similarity]
 | Symptom | What to do |
 |---|---|
 | `token missing` / "no Canvas access token" | Ask the TA to run `tata secret set canvas` themselves. |
+| "saved, but the keyring is locked" | The token exists, so don't ask for a new one. The TA unlocks their keyring (by logging in to the desktop, or with their keyring manager), or sets `CANVAS_ACCESS_TOKEN` themselves. Never run unlock commands that need their password. |
 | "Canvas rejected the access token" (401) | The token expired or was revoked. The TA makes a new one in Canvas settings and sets it again. |
 | "not among your active courses" | The course is not one the TA teaches, or the id is wrong. Check `tata courses --all`. |
 | Run exits 3 | `tata status <target>` shows the per-student errors. Fix the cause (model down, file type), then run again. |

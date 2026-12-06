@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use tata_canvas::{CanvasClient, models};
 use tata_core::{edit::TomlFile, workspace::LibraryKind};
-use tata_pipeline::Secrets;
+use tata_pipeline::{SecretSource, Secrets};
 use tata_secrets::KeyringSecrets;
 
 use crate::{
@@ -91,6 +91,8 @@ impl SetupView {
             .and_then(|c| c.base_url)
             .unwrap_or_default();
         let has_token = KeyringSecrets.canvas_token().is_some();
+        let token_locked =
+            !has_token && KeyringSecrets.canvas_token_source() == Some(SecretSource::LockedKeyring);
         let url = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
                 .label("Canvas address")
@@ -103,6 +105,8 @@ impl SetupView {
                 .label("Access token")
                 .placeholder(if has_token {
                     "Saved — paste a new one to replace it"
+                } else if token_locked {
+                    "Saved, but the system keyring is locked — unlock it, then reopen TATA"
                 } else {
                     "Canvas → Account → Settings → New Access Token"
                 })
@@ -144,9 +148,15 @@ impl SetupView {
 
     fn client(&self, cx: &App) -> Result<CanvasClient, String> {
         let url = self.url.read(cx).text().trim().to_owned();
-        let token = KeyringSecrets
-            .canvas_token()
-            .ok_or_else(|| "Paste your access token.".to_owned())?;
+        let token = KeyringSecrets.canvas_token().ok_or_else(|| {
+            if KeyringSecrets.canvas_token_source() == Some(SecretSource::LockedKeyring) {
+                "Your saved token cannot be read: the system keyring is locked. Unlock it, then \
+                 try again."
+                    .to_owned()
+            } else {
+                "Paste your access token.".to_owned()
+            }
+        })?;
         CanvasClient::new(&url, &token).map_err(|e| e.to_string())
     }
 

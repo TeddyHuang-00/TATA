@@ -182,6 +182,12 @@ tata secret status          # which are set, and from the keyring or the environ
 tata secret clear deepseek
 ```
 
+A secret saved in a **locked** keyring is not missing: `secret status` says "saved, but the
+keyring is locked", `status` says "token saved, but the keyring is locked", and Canvas commands
+fail with that reason rather than "no Canvas access token is saved". Unlock the keyring (log in to
+the desktop session, or open the keyring manager), or put the secret in the environment or the
+workspace `.env`.
+
 ## Two front ends at once
 
 Only one front end runs an assignment's pipeline at a time. A second attempt is refused ("MCP is

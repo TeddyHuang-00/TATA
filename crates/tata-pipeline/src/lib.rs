@@ -135,6 +135,9 @@ pub enum SecretSource {
     Keyring,
     /// An environment variable (including a workspace `.env` the CLI loads).
     Environment,
+    /// Saved in the keyring, which is locked: it cannot be read until someone
+    /// unlocks the keyring.
+    LockedKeyring,
 }
 
 impl SecretSource {
@@ -143,7 +146,30 @@ impl SecretSource {
         match self {
             Self::Keyring => "keyring",
             Self::Environment => "environment",
+            Self::LockedKeyring => "locked keyring",
         }
+    }
+
+    /// Whether the secret can be used now.
+    #[must_use]
+    pub const fn readable(self) -> bool {
+        !matches!(self, Self::LockedKeyring)
+    }
+}
+
+/// What to do about a locked keyring, for messages.
+pub const KEYRING_LOCKED: &str = "the system keyring is locked: unlock it (log in to your desktop \
+                                  session, or open your keyring manager) and try again, or set \
+                                  the secret in the environment or the workspace .env instead";
+
+/// Why there is no Canvas token, for errors: a locked keyring, or else
+/// `none_saved`.
+#[must_use]
+pub fn missing_canvas_token(secrets: &dyn Secrets, none_saved: &str) -> String {
+    if secrets.canvas_token_source() == Some(SecretSource::LockedKeyring) {
+        format!("the Canvas access token is saved, but {KEYRING_LOCKED}")
+    } else {
+        none_saved.to_owned()
     }
 }
 
@@ -417,4 +443,36 @@ pub(crate) fn report(
         student_id,
         status,
     });
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    /// A keyring that holds a Canvas token it cannot read.
+    struct Locked;
+
+    impl Secrets for Locked {
+        fn canvas_token(&self) -> Option<String> {
+            None
+        }
+
+        fn provider_key(&self, _: &Provider) -> Option<String> {
+            None
+        }
+
+        fn canvas_token_source(&self) -> Option<SecretSource> {
+            Some(SecretSource::LockedKeyring)
+        }
+    }
+
+    #[test]
+    fn a_locked_keyring_is_not_reported_as_a_missing_token() {
+        let locked = missing_canvas_token(&Locked, "add your Canvas access token");
+        assert!(locked.contains("keyring is locked"), "{locked}");
+        assert_eq!(
+            missing_canvas_token(&EnvSecrets, "add your Canvas access token"),
+            "add your Canvas access token"
+        );
+    }
 }

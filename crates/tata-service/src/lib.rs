@@ -113,11 +113,12 @@ impl Service {
             .canvas()?
             .base_url
             .ok_or_else(|| ServiceError::Invalid("the Canvas address is not set".into()))?;
-        let token = self
-            .pipeline
-            .secrets
-            .canvas_token()
-            .ok_or_else(|| ServiceError::Invalid("no Canvas access token is saved".into()))?;
+        let token = self.pipeline.secrets.canvas_token().ok_or_else(|| {
+            ServiceError::Invalid(tata_pipeline::missing_canvas_token(
+                self.pipeline.secrets.as_ref(),
+                "no Canvas access token is saved",
+            ))
+        })?;
         Ok(CanvasClient::new(&url, &token)?)
     }
 
