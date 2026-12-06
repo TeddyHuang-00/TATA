@@ -10,6 +10,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Dependency debug info made each runner's cache 2-3 GB (PDBs on Windows),
+  # and five of them overflow GitHub's 10 GB cache budget.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -79,3 +82,27 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run tests
         run: cargo test --workspace --locked
+
+  # rust-cache saves a new cache whenever Cargo.lock or the toolchain changes
+  # and leaves the old one, which crowds out other runners' caches. Keep only
+  # the newest cache for each runner.
+  prune-caches:
+    name: prune superseded caches
+    needs: test
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Delete all but the newest cache per runner
+        run: |
+          gh cache list --ref refs/heads/main --key v0-rust- --sort created_at --order desc \
+            --limit 100 --json id,key \
+            --jq '[.[] | .prefix = (.key | split("-") | .[:-2] | join("-"))]
+                  | group_by(.prefix) | map(sort_by(.id) | reverse | .[1:][]) | .[].id' |
+          while read -r id; do
+            gh cache delete "$id"
+          done
