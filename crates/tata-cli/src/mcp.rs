@@ -41,7 +41,19 @@ Stages: fetch (download from Canvas), convert (to Markdown), grade (LLM), score 
 overrides). Stages skip students whose inputs are unchanged, so rerunning is cheap and resumes \
 after interruptions. Grading with a local model can take minutes per student.
 
-Assignments are identified by course_id + assignment_id (Canvas ids); students by student_id.";
+Assignments are identified by course_id + assignment_id (Canvas ids); students by student_id.
+
+Rules the TA expects:
+- Canvas writes (publish_grades, set_submission_statuses, push_rubric_to_canvas with confirm=true) \
+need the TA's yes to that preview. A changed plan, other students, or other options need a new yes.
+- Grades must stay hidden until the TA reviews them. Publish only when the dry run says \
+visibility hidden; if not, ask the TA to mute the assignment in Canvas. Use allow_unmuted, \
+overwrite, or replace_rubric only when the TA asks.
+- Never ask for the Canvas token or API keys; the TA runs `tata secret set` themselves.
+- The model drafts and the TA decides: correct with set_override and a reason, report what you \
+changed, and never mass-override toward a target.
+- Prefer incremental runs (unscored, student_ids) over force.
+The command `tata skill` prints the full agent guide.";
 
 /// An imported assignment.
 #[derive(Debug, Deserialize, JsonSchema)]
