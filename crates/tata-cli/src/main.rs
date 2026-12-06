@@ -1498,11 +1498,15 @@ fn level_name(level: SettingsLevel) -> String {
 
 /// One line for `config reset`: what was removed where, and what applies
 /// now.
-fn reset_line(field: &str, was_set: bool, view: &tata_service::SettingsView) -> String {
+/// One line confirming `config set` (`was_set` is `None`) or `config reset`.
+fn change_line(field: &str, was_set: Option<bool>, view: &tata_service::SettingsView) -> String {
     let now = field
         .split_once('.')
         .and_then(|(section, key)| view.effective.get(section)?.get(key))
         .map_or_else(|| "nothing".to_owned(), ToString::to_string);
+    let Some(was_set) = was_set else {
+        return format!("Set {field} = {now} at {}.", level_name(view.level));
+    };
     if was_set {
         let from = if view.level == SettingsLevel::Workspace {
             "the default"
@@ -1891,8 +1895,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
         Command::Config { action } => {
             let service = open(&root, Source::Cli)?;
-            // Reset confirms in one line; `config show` prints everything.
-            let mut removed: Option<(String, bool)> = None;
+            // Set and reset confirm in one line; `config show` prints
+            // everything.
+            let mut changed: Option<(String, Option<bool>)> = None;
             let view = match action {
                 ConfigAction::Show { target, at } => {
                     service.settings_at(at.level(target.as_deref())?)?
@@ -1908,6 +1913,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     // Text that is not JSON (e.g. `coding`) is a string.
                     let value = serde_json::from_str(value)
                         .unwrap_or_else(|_| serde_json::Value::String(value.clone()));
+                    changed = Some((field.trim().to_owned(), None));
                     service.set_setting(at.level(target)?, field, Some(&value))?
                 }
                 ConfigAction::Reset { args, at } => {
@@ -1924,13 +1930,13 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         .set_here
                         .iter()
                         .any(|name| name == field.trim());
-                    removed = Some((field.trim().to_owned(), was_set));
+                    changed = Some((field.trim().to_owned(), Some(was_set)));
                     service.set_setting(level, field, None)?
                 }
             };
-            match removed {
+            match changed {
                 Some((field, was_set)) => emit(json, &view, |v| {
-                    println!("{}", reset_line(&field, was_set, v));
+                    println!("{}", change_line(&field, was_set, v));
                     for issue in &v.issues {
                         println!("warning: {issue}");
                     }
@@ -2699,7 +2705,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_says_what_was_removed_in_one_line() {
+    fn set_and_reset_confirm_in_one_line() {
         let view = tata_service::SettingsView {
             level: tata_service::SettingsLevel::Assignment {
                 course_id: 12345,
@@ -2713,21 +2719,26 @@ mod tests {
             issues: vec![],
         };
         assert_eq!(
-            super::reset_line("grading.provider", true, &view),
+            super::change_line("grading.provider", Some(true), &view),
             "Removed grading.provider from assignment 12345/67890; now \"deepseek\" (from the \
              level above)."
         );
         assert_eq!(
-            super::reset_line("plagiarism.display_threshold", false, &view),
+            super::change_line("plagiarism.display_threshold", Some(false), &view),
             "plagiarism.display_threshold was not set at assignment 12345/67890; it stays 0.8."
         );
-        assert!(!super::reset_line("grading.provider", true, &view).contains('\n'));
+        assert!(!super::change_line("grading.provider", Some(true), &view).contains('\n'));
+        assert_eq!(
+            super::change_line("grading.max_parallel", None, &view),
+            "Set grading.max_parallel = 4 at assignment 12345/67890."
+        );
         let workspace = tata_service::SettingsView {
             level: tata_service::SettingsLevel::Workspace,
             ..view
         };
         assert!(
-            super::reset_line("grading.provider", true, &workspace).ends_with("(the default).")
+            super::change_line("grading.provider", Some(true), &workspace)
+                .ends_with("(the default).")
         );
     }
 

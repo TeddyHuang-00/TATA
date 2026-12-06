@@ -47,7 +47,7 @@ tata late apply 12345/67890 late.csv      # uid,status[,days] lines; preview, th
 tata log 12345/67890                      # status changes made from TATA
 tata config show 12345/67890              # settings in effect (or a course, or none: the workspace)
 tata config set publish.labels coding     # at the workspace
-tata config set 12345/67890 grading.provider deepseek   # at an assignment (also --assignment)
+tata config set 12345/67890 grading.provider deepseek   # at an assignment (also --assignment); prints one line
 tata config reset 12345 plagiarism.display_threshold    # at a course (also --course); prints one line
 tata export 12345/67890                   # every grade as JSON under export/
 tata rubric canvas 12345/67890           # the rubric on Canvas and what to do with it
