@@ -76,3 +76,59 @@ fn the_token_s_source_is_named_wherever_it_comes_from() {
     let json: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(json["canvas"], false, "JSON keeps its `name: set?` shape");
 }
+
+#[test]
+fn the_skill_prints_and_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = stdout(tata(dir.path()).arg("skill"));
+    assert!(text.starts_with("---\nname: tata\n"), "{text}");
+    assert!(text.contains("<!-- tata/references/publishing.md -->"));
+
+    let skills = dir.path().join("skills");
+    stdout(tata(dir.path()).args(["skill", "--install", skills.to_str().unwrap()]));
+    let installed = std::fs::read_to_string(skills.join("tata/SKILL.md")).unwrap();
+    assert_eq!(installed, include_str!("../../../skills/tata/SKILL.md"));
+    assert!(skills.join("tata/references/commands.md").is_file());
+}
+
+/// Every `tata <command> [<subcommand>]` the skill mentions is one the CLI
+/// accepts, so the skill cannot drift from the commands.
+#[test]
+fn the_skill_only_names_real_commands() {
+    let dir = workspace();
+    let files = [
+        include_str!("../../../skills/tata/SKILL.md"),
+        include_str!("../../../skills/tata/references/commands.md"),
+        include_str!("../../../skills/tata/references/publishing.md"),
+    ];
+    let word = |w: &str| !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c == '-');
+    let mut seen = std::collections::BTreeSet::new();
+    for text in files {
+        for (i, _) in text.match_indices("`tata ") {
+            let rest = &text[i + 6..];
+            let span = &rest[..rest.find('`').unwrap_or(rest.len())];
+            let mut words = span
+                .split([' ', '|', '['])
+                .take(2)
+                .take_while(|w| word(w))
+                .map(str::to_owned);
+            let command: Vec<String> = words.by_ref().collect();
+            if !command.is_empty() {
+                seen.insert(command);
+            }
+        }
+    }
+    assert!(seen.len() > 30, "{seen:?}");
+    for command in seen {
+        let out = tata(dir.path())
+            .args(&command)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "the skill names `tata {}`: {out:?}",
+            command.join(" ")
+        );
+    }
+}

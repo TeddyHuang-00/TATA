@@ -193,6 +193,18 @@ tata mcp                                # MCP server over stdio
 See [docs/agents.md](docs/agents.md) for the command line, the MCP tools, and the JSON contract.
 Every change records whether it came from the app, the CLI, or MCP.
 
+**Teach your agent TATA.** The [`tata` agent skill](skills/tata/SKILL.md) explains the workflow
+and the rules an agent must follow: Canvas writes only after your yes, grades hidden until you
+review them, and secrets never in chat. You can give it to an agent in three ways:
+
+- **In one sentence**, to any agent with a shell: *"Run `tata skill` and follow it."* The skill
+  printed this way matches the installed version of TATA.
+- **As a Claude Code plugin** (the skill plus the MCP server):
+  `/plugin install tata --marketplace TeddyHuang-00/TATA`
+  (or `/plugin marketplace add TeddyHuang-00/TATA`, then `/plugin install tata@tata`).
+- **As a skill folder** for any agent that reads skills: `npx skills add TeddyHuang-00/TATA`, or
+  `tata skill --install ~/.claude/skills` (or another agent's skills folder).
+
 ## 🗂️ Your workspace
 
 Everything lives in one folder (default `~/TATA`, or `TATA_WORKSPACE`):

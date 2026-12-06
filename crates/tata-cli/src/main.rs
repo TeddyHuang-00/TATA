@@ -8,13 +8,15 @@
 //! `CANVAS_ACCESS_TOKEN`, and provider keys via `${VAR}` placeholders or
 //! `TATA_<PROVIDER>_API_KEY`.
 //!
-//! `tata mcp` serves the same operations to MCP clients over stdio.
+//! `tata mcp` serves the same operations to MCP clients over stdio, and
+//! `tata skill` prints the agent skill that explains how to use both.
 //!
 //! Exit codes: 0 success, 1 error (including a `publish --yes` that sent
 //! nothing because its students were held back), 2 usage error, 3 some
 //! students failed.
 
 mod mcp;
+mod skill;
 
 use std::{
     collections::HashMap,
@@ -292,6 +294,14 @@ enum Command {
     },
     /// Serve TATA's operations to an MCP client (e.g. Claude Code) over stdio.
     Mcp,
+    /// Print the agent skill: how an AI agent should use this CLI and the MCP
+    /// server, and what the TA expects of it. Or install it as a skill.
+    Skill {
+        /// Write it into this skills folder as `tata/` (e.g. ~/.claude/skills)
+        /// instead of printing it.
+        #[arg(long, value_name = "DIR")]
+        install: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -896,6 +906,24 @@ fn secret(root: &std::path::Path, action: SecretAction, json: bool) -> Result<Ex
                 }
             })?;
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn skill_command(install: Option<&Path>, json: bool) -> Result<ExitCode> {
+    if let Some(dir) = install {
+        let root = skill::install(dir)?;
+        let files: Vec<_> = skill::FILES.iter().map(|(path, _)| *path).collect();
+        emit(
+            json,
+            &serde_json::json!({ "installed": root.display().to_string(), "files": files }),
+            |_| println!("Skill installed at {}", root.display()),
+        )?;
+    } else {
+        let text = skill::text();
+        emit(json, &serde_json::json!({ "skill": text }), |_| {
+            print!("{text}");
+        })?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1545,6 +1573,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             })?;
         }
         Command::Update { check } => return update(check, json).await,
+        Command::Skill { install } => return skill_command(install.as_deref(), json),
         Command::Secret { action } => return secret(&root, action, json),
         Command::Model { action } => return model(&root, action, json).await,
         Command::Migrate { v1, dry_run } => {

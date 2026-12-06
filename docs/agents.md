@@ -72,6 +72,7 @@ tata model default deepseek
 tata migrate path/to/v1/data              # move a TATA v1 folder in
 tata update [--check]
 tata mcp                                  # the MCP server, over stdio
+tata skill [--install DIR]                # the agent skill: how to use all this
 ```
 
 `tata --help` and `tata <command> --help` list every option. The workspace is `--workspace`, else
@@ -138,6 +139,29 @@ A typical agent loop: `workspace_status` → `set_grading_setup` → `run_stages
 model was wrong → `publish_grades` (dry run; read `blockers`, `hand_graded`, `skipped`; then the
 same options with `confirm: true` and the returned `plan_id`). What publishing does on Canvas,
 case by case, is in [canvas.md](canvas.md).
+
+## The agent skill
+
+`skills/tata/` is an [Agent Skill](https://agentskills.io): `SKILL.md` covers the workflow, the
+ground rules (Canvas writes only after the TA's yes, muted assignments, no secrets in chat, no
+bulk overrides), and what to do when something goes wrong. Its `references/` hold the command and
+tool map and the publishing details. The `tata` binary carries a copy that matches its version:
+
+```sh
+tata skill                          # print it (SKILL.md, then each reference)
+tata skill --install ~/.claude/skills   # write it as a skill folder: ~/.claude/skills/tata/
+```
+
+The repository is also a Claude Code plugin marketplace (`.claude-plugin/`). The plugin bundles the
+skill and registers `tata mcp`:
+
+```text
+/plugin install tata --marketplace TeddyHuang-00/TATA
+```
+
+The MCP server's instructions repeat the ground rules for clients that load no skills. Tests keep
+the skill in step with the code: every `tata …` command it names must exist, and its tool table
+must list exactly the tools the server offers.
 
 ## Secrets
 
