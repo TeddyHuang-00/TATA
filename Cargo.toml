@@ -53,7 +53,7 @@ rusqlite_migration = "2.9"
 schemars = "1.2.3"
 scraper = "0.29"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 statrs = "0.19.1"
 struct-llm = "0.2.1"
 tata-canvas = { path = "crates/tata-canvas" }
