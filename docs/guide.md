@@ -89,7 +89,8 @@ it in the Library before grading. Values the instructions leave open (a dataset,
 listed so you can decide how strict to be.
 
 In the Library you can rename an item (type a new name in the field at the top; every setting that
-uses it follows) or delete it (refused while an assignment still uses it).
+uses it follows) or delete it (refused while an assignment still uses it). Opening another item
+with unsaved changes asks whether to save them first.
 
 ## Models
 
@@ -121,6 +122,10 @@ sent until you press Set. **Export** (header) writes every grade as JSON to `exp
 report to `logs/`. **Class results** show the mean, median, range, grade bands, and how each criterion
 went.
 
+Above the table, type a name to find a student (press **/**), or list only those **Not graded**,
+**Failed**, **Edited**, or **Not submitted**. Click **Student**, **Submitted**, **Content**, or
+**Final** to sort by it; click again to reverse, and once more for the usual order.
+
 ## Reviewing grades
 
 Click a student to open the review. The submission is on the left; figures appear where they
@@ -133,13 +138,13 @@ Each criterion on the right has:
   the model's choice when you picked another. Click a level to change it; click the model's level
   to go back.
 - **Feedback to the student**: edit it and **Save feedback**, **Discard** your typing, or **Use the
-  model's feedback** to go back.
+  model's feedback** to go back. What you typed is saved when you move on.
 - **Model's reasoning**: the differences it found (each marked met, cosmetic, functional, or
   missing), and why it chose the rating. Open by default where points were lost.
 
 Saved edits survive later runs. **Grade again** asks the model again for this student even if
 nothing changed (your edits are kept); the assignment header's ↺ does the same for everyone. Move
-between students with **←/→** (or **[ / ]**); drag the edge
+between students with **←/→** (or **[ / ]**), in the order the Students tab lists them; drag the edge
 between the two panes to resize them.
 
 ## Similarity and academic integrity
@@ -201,7 +206,7 @@ Press **?** in the app for this list. Letter keys work when no text field has fo
 | Keys | Action |
 |---|---|
 | ? | Show shortcuts |
-| Esc / Backspace | Back up one level |
+| Esc / Backspace | Back up one level (in a text field, Esc leaves the field) |
 | , | Settings |
 | L | Library |
 | C | Import assignments |
@@ -212,6 +217,7 @@ Press **?** in the app for this list. Letter keys work when no text field has fo
 | Ctrl+Enter | Run all stages |
 | F / P / G / S | Fetch, convert, grade, or score only |
 | X | Stop the run |
+| / | Find a student |
 | 1 – 4 | Students, Similarity, Publish, Settings (on a course: 1 integrity, 2 settings) |
 | → / ], ← / [ | Next or previous student while reviewing |
 
