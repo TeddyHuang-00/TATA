@@ -34,6 +34,14 @@ const OPENAI_COMPATIBLE: &[(&str, &str)] = &[
     ("cerebras", "https://api.cerebras.ai/v1"),
 ];
 
+/// The OpenAI-compatible address of a provider models.dev lists by its
+/// Anthropic-style one, where TATA knows it (`None`: leave it out).
+fn openai_twin(api: &str) -> Option<String> {
+    // MiniMax serves both, its token plans included.
+    let host = api.split("://").nth(1)?.split('/').next()?;
+    matches!(host, "api.minimax.io" | "api.minimax.cn").then(|| api.replace("/anthropic/v1", "/v1"))
+}
+
 /// Servers that run on this computer, and coding agents signed in to the
 /// TA's plan; listed first, no key needed.
 const LOCAL: &[(&str, &str, &str)] = &[
@@ -107,6 +115,10 @@ struct RawProvider {
     name: String,
     #[serde(default)]
     api: Option<String>,
+    /// The AI SDK package models.dev reaches it with; Anthropic's means
+    /// `api` speaks Anthropic's protocol, not OpenAI's.
+    #[serde(default)]
+    npm: Option<String>,
     #[serde(default)]
     env: Vec<String>,
     #[serde(default)]
@@ -220,12 +232,16 @@ impl Catalog {
             .values()
             .map(|p| &p.raw)
             .filter_map(|p| {
-                let base = p.api.clone().or_else(|| {
-                    OPENAI_COMPATIBLE
+                let base = match p.api.clone() {
+                    Some(api) if p.npm.as_deref() == Some("@ai-sdk/anthropic") => {
+                        openai_twin(&api)?
+                    }
+                    Some(api) => api,
+                    None => OPENAI_COMPATIBLE
                         .iter()
                         .find(|(id, _)| *id == p.id)
-                        .map(|(_, url)| (*url).to_owned())
-                })?;
+                        .map(|(_, url)| (*url).to_owned())?,
+                };
                 Some(Preset {
                     id: p.id.clone(),
                     name: p.name.clone(),
@@ -348,6 +364,15 @@ mod tests {
         let openai = presets.iter().find(|p| p.id == "openai").unwrap();
         assert_eq!(openai.base_url, "https://api.openai.com/v1");
         assert_eq!(openai.key_env.as_deref(), Some("OPENAI_API_KEY"));
+        let minimax = presets
+            .iter()
+            .find(|p| p.id == "minimax-coding-plan")
+            .unwrap();
+        assert_eq!(minimax.base_url, "https://api.minimax.io/v1");
+        assert!(
+            presets.iter().all(|p| !p.base_url.contains("/anthropic")),
+            "TATA speaks OpenAI's protocol only"
+        );
         let deepseek = presets.iter().find(|p| p.id == "deepseek").unwrap();
         assert_ne!(catalog.models(&deepseek.id), []);
     }
