@@ -696,7 +696,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Write every graded student's effective grade (overrides applied, model verdicts and reasoning kept) as export/<student id>.json plus export/manifest.json, and return the manifest.",
+        description = "Write every graded student's effective grade (overrides applied, model verdicts and reasoning kept) as export/<student id>.json, all of them as export/grades.csv (a row per student), plus export/manifest.json, and return the manifest.",
         annotations(destructive_hint = false, idempotent_hint = true)
     )]
     async fn export_grades(&self, Parameters(t): Parameters<Target>) -> ToolResult<ExportManifest> {

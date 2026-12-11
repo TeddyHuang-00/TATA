@@ -49,7 +49,7 @@ tata config show 12345/67890              # settings in effect (or a course, or 
 tata config set publish.labels coding     # at the workspace
 tata config set 12345/67890 grading.provider deepseek   # at an assignment (also --assignment); prints one line
 tata config reset 12345 plagiarism.display_threshold    # at a course (also --course); prints one line
-tata export 12345/67890                   # every grade as JSON under export/
+tata export 12345/67890                   # every grade as JSON and CSV under export/
 tata rubric canvas 12345/67890           # the rubric on Canvas and what to do with it
 tata rubric import 12345/67890           # grade with it; the model writes missing notes
 tata rubric link 12345/67890             # when the local rubric already matches
@@ -131,7 +131,7 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `list_model_presets`, `list_catalog_models`, `list_available_models`, `test_model`, `save_model` | read / write | Models; keys are never accepted (name an environment variable, or `tata secret set`) |
 | `get_canvas_rubric`, `import_canvas_rubric`, `link_canvas_rubric`, `fill_rubric_notes` | read / write | Grade with the instructor's Canvas rubric |
 | `rubric_sync_status`, `pull_canvas_rubric`, `push_rubric_to_canvas` | read / write (Canvas) | Keep a linked rubric in step; `push_rubric_to_canvas` is a dry run unless `confirm: true`, and reads the rubric back. See [canvas.md](canvas.md#rubrics-on-canvas-import-link-sync) |
-| `export_grades` | write | Every effective grade as JSON under `export/` |
+| `export_grades` | write | Every effective grade as JSON, and `grades.csv`, under `export/` |
 | `publish_grades` | write (Canvas) | A dry run unless `confirm: true` with the dry run's `plan_id`; takes every CLI option |
 
 A typical agent loop: `workspace_status` → `set_grading_setup` → `run_stages` and poll

@@ -224,7 +224,8 @@ enum Command {
     },
     /// Class statistics and how students did on each criterion.
     Analyze { target: AssignmentKey },
-    /// Write each graded student's effective grade as JSON under export/.
+    /// Write every graded student's effective grade under export/: JSON files,
+    /// and grades.csv for a spreadsheet.
     Export { target: AssignmentKey },
     /// Publish grades to Canvas. Without --yes this is a dry run that sends
     /// nothing.
@@ -2075,7 +2076,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             let manifest = open(&root, Source::Cli)?.export_grades(target)?;
             emit(json, &manifest, |m| {
                 println!(
-                    "Exported {} grade(s) to export/ ({} skipped).",
+                    "Exported {} grade(s) to export/, with grades.csv for a spreadsheet ({} skipped).",
                     m.students, m.skipped
                 );
             })?;

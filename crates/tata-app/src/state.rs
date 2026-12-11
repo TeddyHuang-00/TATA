@@ -1030,7 +1030,7 @@ impl AppState {
                 self.toast(
                     Toast::new(format!("Exported {} grade(s)", manifest.students))
                         .body(format!(
-                            "One JSON file per student in export/, and the class report in \
+                            "grades.csv opens in a spreadsheet; the class report is in \
                              logs/meta_analysis.md.{skipped}"
                         ))
                         .severity(Severity::Success),

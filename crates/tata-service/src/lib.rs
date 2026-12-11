@@ -2410,9 +2410,9 @@ impl Service {
         Ok(analysis)
     }
 
-    /// Writes one JSON file per graded student into `export/`, plus a
-    /// manifest. Reuses [`Service::grade`], so overrides apply as they do in
-    /// the app.
+    /// Writes one JSON file per graded student into `export/`, plus
+    /// `grades.csv` for a spreadsheet and a manifest. Reuses
+    /// [`Service::grade`], so overrides apply as they do in the app.
     pub fn export_grades(&self, key: AssignmentKey) -> Result<ExportManifest> {
         let assignment = self.assignment(key)?;
         let rubric = self.grading_setup(key)?.rubric.ok_or_else(|| {
@@ -2423,6 +2423,7 @@ impl Service {
         let mut students = 0;
         let mut skipped = 0;
         let mut written = Vec::new();
+        let mut grades = Vec::new();
         for (student_id, _) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
             let grade = match self.grade(key, student_id) {
                 Ok(grade) => grade,
@@ -2433,6 +2434,7 @@ impl Service {
                 }
                 Err(e) => return Err(e),
             };
+            grades.push(grade.clone());
             let export = StudentExport {
                 rubric: rubric.clone(),
                 grade,
@@ -2458,6 +2460,11 @@ impl Service {
                 std::fs::remove_file(path)?;
             }
         }
+        grades.sort_by(|a, b| a.name.cmp(&b.name).then(a.student_id.cmp(&b.student_id)));
+        let path = dir.join(GRADES_CSV);
+        let tmp = path.with_extension("part~");
+        std::fs::write(&tmp, grades_csv(&grades))?;
+        std::fs::rename(&tmp, &path)?;
         let manifest = ExportManifest {
             key,
             rubric,
@@ -3421,6 +3428,68 @@ impl Service {
     }
 }
 
+/// The exported grades as a spreadsheet: a student per row, with the score
+/// and each criterion's points. Starts with a byte-order mark, without which
+/// Excel garbles accented names.
+fn grades_csv(grades: &[GradeView]) -> String {
+    let mut out = String::from("\u{feff}");
+    let mut header = vec![
+        "Student".to_owned(),
+        "ID".to_owned(),
+        "Score".to_owned(),
+        "Out of".to_owned(),
+    ];
+    if let Some(first) = grades.first() {
+        header.extend(
+            first
+                .criteria
+                .iter()
+                .map(|c| format!("{} ({})", c.name, tata_core::rubric::fmt_pts(c.max_points))),
+        );
+    }
+    header.push("Edited".to_owned());
+    let rows = grades.iter().map(|g| {
+        let mut row = vec![
+            g.name.clone(),
+            g.student_id.to_string(),
+            csv_number(g.total),
+            csv_number(g.max),
+        ];
+        row.extend(g.criteria.iter().map(|c| csv_number(c.points)));
+        let edited = g.criteria.iter().any(|c| c.edit.is_some());
+        row.push(if edited { "yes" } else { "" }.to_owned());
+        row
+    });
+    for row in std::iter::once(header).chain(rows) {
+        let cells: Vec<String> = row.iter().map(|cell| csv_cell(cell)).collect();
+        out.push_str(&cells.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Points without floating-point noise (0.3, not 0.30000000000000004).
+fn csv_number(x: f64) -> String {
+    ((x * 1e4).round() / 1e4).to_string()
+}
+
+/// One CSV cell. Text a spreadsheet would run as a formula (a student picks
+/// their own name) is marked as text.
+fn csv_cell(text: &str) -> String {
+    let formula =
+        text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.parse::<f64>().is_err();
+    let text = if formula {
+        format!("'{text}")
+    } else {
+        text.to_owned()
+    };
+    if text.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text
+    }
+}
+
 /// Human-readable analysis, exactly as `tata analyze` prints it.
 pub fn analysis_text(a: &Analysis) -> String {
     use std::fmt::Write as _;
@@ -3457,6 +3526,9 @@ fn now_secs() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
+
+/// The spreadsheet of an export, in `export/`.
+const GRADES_CSV: &str = "grades.csv";
 
 const CHANGE_LOG: &str = "submission_changes.jsonl";
 
@@ -4450,6 +4522,37 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn exported_csv_quotes_text_and_defuses_formulas() {
+        let criterion = CriterionGrade {
+            criterion: "style".into(),
+            name: "Style, tests".into(),
+            description: String::new(),
+            levels: Vec::new(),
+            rating: "correct".into(),
+            model_rating: "correct".into(),
+            feedback: None,
+            model_feedback: None,
+            model_reasoning: None,
+            points: 0.1 + 0.2,
+            max_points: 2.5,
+            edit: None,
+        };
+        let grade = |student_id, name: &str| GradeView {
+            student_id,
+            name: name.to_owned(),
+            total: 1.0,
+            max: 2.5,
+            criteria: vec![criterion.clone()],
+        };
+        assert_eq!(
+            grades_csv(&[grade(10, "Zoë \"Z\" Ng"), grade(11, "=HYPERLINK(1)")]),
+            "\u{feff}Student,ID,Score,Out of,\"Style, tests (2.5)\",Edited\r\n\
+             \"Zoë \"\"Z\"\" Ng\",10,1,2.5,0.3,\r\n\
+             '=HYPERLINK(1),11,1,2.5,0.3,\r\n"
+        );
+    }
 
     #[test]
     fn status_csv_takes_headers_comments_and_days() {
