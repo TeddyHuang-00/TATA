@@ -108,11 +108,13 @@ impl Service {
     }
 
     fn canvas(&self) -> Result<CanvasClient> {
-        let url = self
-            .workspace()
-            .canvas()?
-            .base_url
-            .ok_or_else(|| ServiceError::Invalid("the Canvas address is not set".into()))?;
+        let url = self.workspace().canvas()?.base_url.ok_or_else(|| {
+            ServiceError::Invalid(
+                "the Canvas address is not set; add it in Settings → Canvas, or with \
+                     `tata init --canvas ADDRESS`"
+                    .into(),
+            )
+        })?;
         let token = self.pipeline.secrets.canvas_token().ok_or_else(|| {
             ServiceError::Invalid(tata_pipeline::missing_canvas_token(
                 self.pipeline.secrets.as_ref(),
