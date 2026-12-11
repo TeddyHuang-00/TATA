@@ -67,12 +67,21 @@ enum Open {
     },
 }
 
+/// What to do once unsaved edits are dealt with.
+enum Next {
+    Load(String),
+    New,
+    Show(LibraryKind),
+}
+
 pub struct LibraryView {
     state: Entity<AppState>,
     kind: LibraryKind,
     /// Library name of the open item, and what it is.
     open: Option<(String, Open)>,
     message: Option<(bool, String)>,
+    /// Waits for the TA to save or discard unsaved edits.
+    next: Option<Next>,
     /// The open item's name, editable to rename it.
     name_field: Option<Entity<TextInput>>,
     /// Rubric to open on first render (from the command line).
@@ -87,9 +96,100 @@ impl LibraryView {
             kind: LibraryKind::Rubric,
             open: None,
             message: None,
+            next: None,
             name_field: None,
             initial: None,
         }
+    }
+
+    /// Does `next`, or asks first when it would lose unsaved edits.
+    fn go(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        let stays = match &next {
+            Next::Load(name) => self.open.as_ref().is_some_and(|(open, _)| open == name),
+            Next::Show(kind) => *kind == self.kind,
+            Next::New => false,
+        };
+        let dirty = self.status(cx).is_some_and(|(_, _, dirty)| dirty);
+        if dirty {
+            self.next = (!stays).then_some(next);
+            cx.notify();
+        } else {
+            self.proceed(next, window, cx);
+        }
+    }
+
+    fn proceed(&mut self, next: Next, window: &mut Window, cx: &mut Context<Self>) {
+        self.next = None;
+        match next {
+            Next::Load(name) => self.load(&name, window, cx),
+            Next::New => self.create(window, cx),
+            Next::Show(kind) => {
+                self.kind = kind;
+                self.open = None;
+                self.message = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Asks what to do with unsaved edits.
+    fn unsaved(&self, savable: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        self.next.as_ref()?;
+        let (name, _) = self.open.as_ref()?;
+        let theme = cx.theme();
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .p_3()
+                .rounded(theme.radius(Radius::Lg))
+                .bg(theme.colors.warning_subtle)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(200.))
+                        .text_size(theme.text_size(TextSize::Sm))
+                        .child(format!("'{name}' has changes that are not saved.")),
+                )
+                .child(
+                    Button::new("unsaved-save", "Save and continue")
+                        .icon(IconName::Save)
+                        .variant(ButtonVariant::Primary)
+                        .size(ControlSize::Sm)
+                        .disabled(!savable)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.save(cx);
+                            // A save that failed says why, and stays.
+                            let dirty = view.status(cx).is_some_and(|(_, _, dirty)| dirty);
+                            if let Some(next) = view.next.take().filter(|_| !dirty) {
+                                view.proceed(next, window, cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("unsaved-discard", "Discard")
+                        .icon(IconName::Undo2)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            if let Some(next) = view.next.take() {
+                                view.proceed(next, window, cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("unsaved-keep", "Keep editing")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.next = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Shows `name` in the name field (made on first use).
@@ -167,6 +267,7 @@ impl LibraryView {
         match result {
             Ok(()) => {
                 self.open = None;
+                self.next = None;
                 self.message = None;
                 self.state.update(cx, |s, cx| {
                     s.revision += 1;
@@ -435,6 +536,7 @@ impl LibraryView {
                         Badge::new(msg).tone(if ok { Tone::Success } else { Tone::Danger })
                     })),
             )
+            .children(self.unsaved(problems.is_empty(), cx))
             .children(problems.into_iter().map(|p| {
                 div()
                     .text_size(theme.text_size(TextSize::Sm))
@@ -476,11 +578,8 @@ impl Render for LibraryView {
                     } else {
                         ButtonVariant::Ghost
                     })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.kind = kind;
-                        view.open = None;
-                        view.message = None;
-                        cx.notify();
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.go(Next::Show(kind), window, cx);
                     })),
             );
         }
@@ -509,7 +608,9 @@ impl Render for LibraryView {
                     .text_size(theme.text_size(TextSize::Sm))
                     .when(selected, |d| d.bg(theme.colors.selection))
                     .when(!selected, |d| d.hover(|s| s.bg(theme.colors.hover)))
-                    .on_click(cx.listener(move |view, _, window, cx| view.load(&pick, window, cx)))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.go(Next::Load(pick.clone()), window, cx);
+                    }))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -530,7 +631,7 @@ impl Render for LibraryView {
                 .icon(IconName::Plus)
                 .size(ControlSize::Sm)
                 .variant(ButtonVariant::Ghost)
-                .on_click(cx.listener(|view, _, window, cx| view.create(window, cx))),
+                .on_click(cx.listener(|view, _, window, cx| view.go(Next::New, window, cx))),
         );
         let body = self.body(cx);
 
