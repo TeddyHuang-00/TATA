@@ -9,10 +9,10 @@ use std::{
 use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
-    feedback::EmptyState,
+    feedback::{EmptyState, Toast},
     forms::{Choice, Input, Select, Stepper, TextInput},
     layout::resize_handle,
-    primitives::{Icon, IconName},
+    primitives::{Icon, IconName, Severity},
     theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
     typography::Caption,
 };
@@ -152,12 +152,18 @@ pub struct ReviewView {
 impl ReviewView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |view: &mut Self, state, cx| {
+            view.keep_feedback(cx);
             if state.read(cx).reviewing.is_none() {
                 // The next review reads Canvas and the class afresh.
                 view.loaded = None;
                 view.canvas = CanvasStatus::default();
             }
             cx.notify();
+        })
+        .detach();
+        cx.on_app_quit(|view: &mut Self, cx| {
+            view.save_typed(cx);
+            async {}
         })
         .detach();
         Self {
@@ -848,13 +854,69 @@ fn submission_pieces(loaded: &Loaded, cx: &App) -> Vec<gpui_kit::AnyElement> {
 /// Feedback fields for the student on screen, one per criterion.
 #[derive(Default)]
 struct FeedbackFields {
-    /// `(assignment, student)` the fields belong to.
-    student: Option<(u64, u64)>,
+    /// `(course, assignment, student)` the fields belong to.
+    student: Option<(u64, u64, u64)>,
     /// Criterion → (field, the stored feedback it was last filled with).
     fields: BTreeMap<String, (Entity<TextInput>, String)>,
 }
 
+/// `(course, assignment, student)` being reviewed.
+fn open_student(state: &AppState) -> Option<(u64, u64, u64)> {
+    let (course, assignment) = state.selected?;
+    Some((course, assignment, state.reviewing?))
+}
+
 impl ReviewView {
+    /// Saves what was typed for a student once they are no longer on screen,
+    /// so moving on never loses it.
+    fn keep_feedback(&mut self, cx: &mut Context<Self>) {
+        if self.feedback.student.is_none()
+            || self.feedback.student == open_student(self.state.read(cx))
+        {
+            return;
+        }
+        let name = self.loaded.as_ref().map(|l| l.name.clone());
+        let saved = self.save_typed(cx);
+        self.feedback = FeedbackFields::default();
+        if saved > 0 {
+            self.state.update(cx, |s, cx| {
+                s.toast(
+                    Toast::new(name.map_or_else(
+                        || "Feedback saved".to_owned(),
+                        |name| format!("Feedback saved for {name}"),
+                    ))
+                    .severity(Severity::Success),
+                    cx,
+                );
+            });
+        }
+    }
+
+    /// Saves every edited feedback field; returns how many were saved.
+    fn save_typed(&mut self, cx: &mut Context<Self>) -> usize {
+        let Some((course_id, assignment_id, student)) = self.feedback.student else {
+            return 0;
+        };
+        let key = AssignmentKey {
+            course_id,
+            assignment_id,
+        };
+        let mut saved = 0;
+        for (criterion, (field, stored)) in &mut self.feedback.fields {
+            let typed = field.read(cx).text().trim().to_owned();
+            if typed == stored.trim() {
+                continue;
+            }
+            stored.clone_from(&typed);
+            if self.state.update(cx, |s, cx| {
+                s.set_feedback(key, student, criterion, typed, cx)
+            }) {
+                saved += 1;
+            }
+        }
+        saved
+    }
+
     /// Creates the feedback fields for a newly opened student, and refills
     /// untouched fields when the stored feedback changes (another window,
     /// the CLI, or an agent).
@@ -863,7 +925,7 @@ impl ReviewView {
             self.feedback = FeedbackFields::default();
             return;
         };
-        let student = Some((loaded.key.0, loaded.key.1));
+        let student = open_student(self.state.read(cx));
         if self.feedback.student != student {
             self.feedback = FeedbackFields {
                 student,
@@ -926,7 +988,13 @@ fn criteria_panel(
             .into_any_element();
     };
     let state = &view.state;
-    let student_id = loaded.key.1;
+    let Some((course_id, assignment_id, student_id)) = open_student(state.read(cx)) else {
+        return status;
+    };
+    let key = AssignmentKey {
+        course_id,
+        assignment_id,
+    };
     let mut column = div().flex().flex_col().gap_3().child(status);
     for c in &grade.criteria {
         // Ratings, highest first; the model's own choice carries a robot.
@@ -956,7 +1024,9 @@ fn criteria_panel(
                 )
                 .on_click(move |_, _, cx| {
                     let value = value.clone();
-                    state.update(cx, |s, cx| s.set_rating(student_id, &criterion, value, cx));
+                    state.update(cx, |s, cx| {
+                        s.set_rating(key, student_id, &criterion, value, cx);
+                    });
                 }),
             );
         }
@@ -999,7 +1069,9 @@ fn criteria_panel(
                 .variant(ButtonVariant::Primary)
                 .on_click(move |_, _, cx| {
                     let text = field.read(cx).text().trim().to_owned();
-                    save.update(cx, |s, cx| s.set_feedback(student_id, &criterion, text, cx));
+                    save.update(cx, |s, cx| {
+                        s.set_feedback(key, student_id, &criterion, text, cx);
+                    });
                 }),
             );
             let undo = field_clone_for_reset(c, view);
@@ -1033,7 +1105,9 @@ fn criteria_panel(
                 .variant(ButtonVariant::Ghost)
                 .on_click(move |_, _, cx| {
                     let text = model.clone();
-                    restore.update(cx, |s, cx| s.set_feedback(student_id, &criterion, text, cx));
+                    restore.update(cx, |s, cx| {
+                        s.set_feedback(key, student_id, &criterion, text, cx);
+                    });
                 }),
             );
         }

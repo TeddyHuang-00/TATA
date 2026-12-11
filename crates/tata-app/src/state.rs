@@ -1330,15 +1330,17 @@ impl AppState {
     }
 
     /// Sets the TA's rating for one criterion (the model's own rating
-    /// restores it; an edited feedback stays).
+    /// restores it; an edited feedback stays). Whether it was saved.
     pub fn set_rating(
         &mut self,
+        key: AssignmentKey,
         student_id: u64,
         criterion: &str,
         rating: String,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.edit_grade(
+            key,
             student_id,
             &OverrideRequest {
                 criterion: criterion.to_owned(),
@@ -1346,19 +1348,21 @@ impl AppState {
                 ..OverrideRequest::default()
             },
             cx,
-        );
+        )
     }
 
     /// Sets the TA's feedback for one criterion (the model's own text
-    /// restores it; an edited rating stays).
+    /// restores it; an edited rating stays). Whether it was saved.
     pub fn set_feedback(
         &mut self,
+        key: AssignmentKey,
         student_id: u64,
         criterion: &str,
         feedback: String,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         self.edit_grade(
+            key,
             student_id,
             &OverrideRequest {
                 criterion: criterion.to_owned(),
@@ -1366,23 +1370,26 @@ impl AppState {
                 ..OverrideRequest::default()
             },
             cx,
-        );
+        )
     }
 
-    fn edit_grade(&mut self, student_id: u64, request: &OverrideRequest, cx: &mut Context<Self>) {
-        let (Some(service), Some((course_id, assignment_id))) = (&self.service, self.selected)
-        else {
-            return;
+    fn edit_grade(
+        &mut self,
+        key: AssignmentKey,
+        student_id: u64,
+        request: &OverrideRequest,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(service) = &self.service else {
+            return false;
         };
-        let key = AssignmentKey {
-            course_id,
-            assignment_id,
-        };
-        if let Err(e) = service.set_override(key, student_id, request) {
+        let result = service.set_override(key, student_id, request);
+        if let Err(e) = &result {
             self.fail(&e.to_string(), cx);
         }
         self.revision += 1;
         cx.notify();
+        result.is_ok()
     }
 
     pub fn is_running(&self, assignment_id: u64) -> bool {
