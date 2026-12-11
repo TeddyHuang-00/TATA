@@ -564,6 +564,28 @@ impl Render for ReviewView {
                     });
                 })
         };
+        let reviewed = loaded.grade.as_ref().map(|g| {
+            Button::new(
+                "review-mark",
+                if g.reviewed {
+                    "Reviewed"
+                } else {
+                    "Mark reviewed"
+                },
+            )
+            .icon(if g.reviewed {
+                IconName::CircleCheck
+            } else {
+                IconName::Circle
+            })
+            .variant(if g.reviewed {
+                ButtonVariant::Secondary
+            } else {
+                ButtonVariant::Ghost
+            })
+            .size(ControlSize::Sm)
+            .on_click(cx.listener(|view, _, _, cx| view.toggle_reviewed(cx)))
+        });
         let publish = {
             let state = self.state.clone();
             Button::new("review-publish", "Publish this student…")
@@ -616,6 +638,7 @@ impl Render for ReviewView {
                         .gap_3()
                         .child(name)
                         .child(score)
+                        .children(reviewed)
                         .child(again)
                         .child(publish),
                 )
@@ -639,6 +662,7 @@ impl Render for ReviewView {
                         .child(back)
                         .child(name)
                         .child(score)
+                        .children(reviewed)
                         .child(again)
                         .child(publish),
                 )
@@ -925,6 +949,25 @@ impl ReviewView {
             }
         }
         saved
+    }
+
+    /// Marks the student on screen reviewed, or not. Saves what was typed
+    /// first: it is part of what was reviewed.
+    pub fn toggle_reviewed(&mut self, cx: &mut Context<Self>) {
+        let Some((course_id, assignment_id, student)) = open_student(self.state.read(cx)) else {
+            return;
+        };
+        let Some(grade) = self.loaded.as_ref().and_then(|l| l.grade.as_ref()) else {
+            return;
+        };
+        let reviewed = !grade.reviewed;
+        self.save_typed(cx);
+        let key = AssignmentKey {
+            course_id,
+            assignment_id,
+        };
+        self.state
+            .update(cx, |s, cx| s.set_reviewed(key, student, reviewed, cx));
     }
 
     /// Creates the feedback fields for a newly opened student, and refills

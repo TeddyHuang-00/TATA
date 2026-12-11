@@ -210,6 +210,15 @@ enum Command {
         #[arg(long, conflicts_with_all = ["rating", "feedback"])]
         clear: bool,
     },
+    /// Mark students' grades as reviewed (or --clear), as the app does.
+    Review {
+        target: AssignmentKey,
+        #[arg(required = true, value_name = "UID")]
+        students: Vec<u64>,
+        /// Mark them not reviewed.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Each student's score for an assignment, by name (or --by-uid).
     Scores {
         target: AssignmentKey,
@@ -1247,7 +1256,7 @@ fn print_assignment(s: &tata_service::AssignmentStatus) {
     };
     for st in &s.students {
         println!(
-            "{:>9}  {:<30} {}  convert {}  grade {}  {}{}",
+            "{:>9}  {:<30} {}  convert {}  grade {}  {}{}{}",
             st.student_id,
             st.name,
             if !st.submitted {
@@ -1265,7 +1274,8 @@ fn print_assignment(s: &tata_service::AssignmentStatus) {
                 ""
             } else {
                 " (edited)"
-            }
+            },
+            if st.reviewed { " (reviewed)" } else { "" }
         );
         for (label, state) in [("convert", &st.converted), ("grade", &st.graded)] {
             if let Some(note) = warnings_note(state) {
@@ -2017,6 +2027,27 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             let view = open(&root, Source::Cli)?.set_override(target, student, &request)?;
             emit(json, &view, |g| {
                 println!("{} — now {:.1} / {:.1}", g.name, g.total, g.max);
+            })?;
+        }
+        Command::Review {
+            target,
+            students,
+            clear,
+        } => {
+            let service = open(&root, Source::Cli)?;
+            let views = students
+                .iter()
+                .map(|id| service.set_reviewed(target, *id, !clear))
+                .collect::<Result<Vec<_>, _>>()?;
+            emit(json, &views, |views| {
+                for g in views {
+                    let state = if g.reviewed {
+                        "reviewed"
+                    } else {
+                        "not reviewed"
+                    };
+                    println!("{} — {state}", g.name);
+                }
             })?;
         }
         Command::Scores { target, by_uid } => {
@@ -2814,6 +2845,7 @@ mod tests {
             score,
             max_score: Some(10.0),
             edited: vec![],
+            reviewed: false,
         };
         let students = [
             student(30, "grace Hopper", Some(9.0)),

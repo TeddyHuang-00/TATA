@@ -536,6 +536,7 @@ impl Service {
         let converts = store.stage_results(assignment.id, StoreStage::Convert)?;
         let grade_records = tata_pipeline::load_grades(&self.pipeline, assignment.id)?;
         let grade_results = store.stage_results(assignment.id, StoreStage::Grade)?;
+        let reviewed = store.reviewed(assignment.id)?;
         let mut students = Vec::new();
         for student in store.students(assignment.course_id)? {
             let Some(sub) = submissions.iter().find(|s| s.student_id == student.id) else {
@@ -589,6 +590,7 @@ impl Service {
                     .into_iter()
                     .map(edit_info)
                     .collect(),
+                reviewed: reviewed.contains(&student.id),
             });
         }
         students.sort_by(|a, b| a.name.cmp(&b.name));
@@ -724,6 +726,7 @@ impl Service {
             name: self.student_name(assignment.course_id, student_id),
             total: scored.report.total,
             max: scored.report.max,
+            reviewed: store.reviewed(assignment.id)?.contains(&student_id),
             criteria,
         })
     }
@@ -1136,6 +1139,31 @@ impl Service {
                 source: self.pipeline.source,
                 updated_at: 0,
             },
+        )?;
+        // The TA reviews in the app; a change from anywhere else (an agent)
+        // is one they have not seen.
+        if self.pipeline.source != Source::Gui {
+            self.pipeline
+                .store
+                .set_reviewed(key.assignment_id, student_id, None)?;
+        }
+        self.grade(key, student_id)
+    }
+
+    /// Marks a student's grade as reviewed by the TA (or not). Grading the
+    /// student again, or editing the grade outside the app, undoes it.
+    pub fn set_reviewed(
+        &self,
+        key: AssignmentKey,
+        student_id: u64,
+        reviewed: bool,
+    ) -> Result<GradeView> {
+        // Only a grade there is can be reviewed.
+        self.grade(key, student_id)?;
+        self.pipeline.store.set_reviewed(
+            key.assignment_id,
+            student_id,
+            reviewed.then_some(self.pipeline.source),
         )?;
         self.grade(key, student_id)
     }
@@ -3447,7 +3475,7 @@ fn grades_csv(grades: &[GradeView]) -> String {
                 .map(|c| format!("{} ({})", c.name, tata_core::rubric::fmt_pts(c.max_points))),
         );
     }
-    header.push("Edited".to_owned());
+    header.extend(["Edited".to_owned(), "Reviewed".to_owned()]);
     let rows = grades.iter().map(|g| {
         let mut row = vec![
             g.name.clone(),
@@ -3457,7 +3485,8 @@ fn grades_csv(grades: &[GradeView]) -> String {
         ];
         row.extend(g.criteria.iter().map(|c| csv_number(c.points)));
         let edited = g.criteria.iter().any(|c| c.edit.is_some());
-        row.push(if edited { "yes" } else { "" }.to_owned());
+        let yes = |x: bool| if x { "yes" } else { "" }.to_owned();
+        row.extend([yes(edited), yes(g.reviewed)]);
         row
     });
     for row in std::iter::once(header).chain(rows) {
@@ -4544,13 +4573,14 @@ mod tests {
             name: name.to_owned(),
             total: 1.0,
             max: 2.5,
+            reviewed: student_id == 10,
             criteria: vec![criterion.clone()],
         };
         assert_eq!(
             grades_csv(&[grade(10, "Zoë \"Z\" Ng"), grade(11, "=HYPERLINK(1)")]),
-            "\u{feff}Student,ID,Score,Out of,\"Style, tests (2.5)\",Edited\r\n\
-             \"Zoë \"\"Z\"\" Ng\",10,1,2.5,0.3,\r\n\
-             '=HYPERLINK(1),11,1,2.5,0.3,\r\n"
+            "\u{feff}Student,ID,Score,Out of,\"Style, tests (2.5)\",Edited,Reviewed\r\n\
+             \"Zoë \"\"Z\"\" Ng\",10,1,2.5,0.3,,yes\r\n\
+             '=HYPERLINK(1),11,1,2.5,0.3,,\r\n"
         );
     }
 

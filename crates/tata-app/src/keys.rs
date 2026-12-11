@@ -33,6 +33,7 @@ actions!(
         NextStudent,
         PreviousStudent,
         FindStudent,
+        MarkReviewed,
     ]
 );
 
@@ -85,7 +86,10 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "Reviewing a student",
-        &[("→ / ], ← / [", "Next or previous student")],
+        &[
+            ("→ / ], ← / [", "Next or previous student"),
+            ("M", "Mark as reviewed, or not"),
+        ],
     ),
 ];
 
@@ -115,6 +119,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("g", Grade, bare),
         KeyBinding::new("s", Score, bare),
         KeyBinding::new("x", CancelRun, bare),
+        KeyBinding::new("m", MarkReviewed, bare),
         KeyBinding::new("/", FindStudent, bare),
         KeyBinding::new("1", StudentsTab, bare),
         KeyBinding::new("2", SimilarityTab, bare),

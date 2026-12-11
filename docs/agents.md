@@ -111,10 +111,11 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `import_assignment` | write | Add a Canvas assignment to the workspace |
 | `get_grading_setup`, `set_grading_setup` | read / write | Rubric, model, prompts, parallelism, visual grading |
 | `rename` | write | A local name for a course or assignment |
-| `assignment_status` | read | Every student: late/missing, stage state and errors, score, edits with their source |
+| `assignment_status` | read | Every student: late/missing, stage state and errors, score, edits with their source, reviewed or not |
 | `get_submission` | read | The Markdown the model grades, plus file and image names |
 | `get_grade` | read | Per criterion: levels, effective and model rating, feedback, reasoning, points, edit |
 | `set_override` | write | Change a rating and/or feedback, or `clear` to restore the model's |
+| `set_reviewed` | write | Mark a grade as reviewed by the TA, or not |
 | `run_stages`, `job_status`, `list_jobs`, `cancel_job` | write / read | Background runs; poll until the job is no longer `running` |
 | `analyze_assignment` | read | Class statistics and per-criterion breakdown; `write: true` saves the report |
 | `check_similarity`, `list_similar_pairs`, `compare_pair` | write / read | Overlap within one assignment; a pair with its shared spans |

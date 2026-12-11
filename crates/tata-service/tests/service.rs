@@ -528,6 +528,24 @@ async fn export_reuses_the_effective_grade_with_its_override() {
     let (dir, _llm, service) = fixture().await;
     graded(&service).await;
 
+    // A review shows everywhere, and an edit from outside the app undoes it.
+    assert!(service.set_reviewed(KEY, 999, true).is_err());
+    assert!(service.set_reviewed(KEY, 10, true).unwrap().reviewed);
+    let status = service.assignment_status(KEY).unwrap();
+    assert!(
+        status
+            .students
+            .iter()
+            .any(|s| s.student_id == 10 && s.reviewed)
+    );
+    let same = OverrideRequest {
+        criterion: "style".into(),
+        rating: None,
+        feedback: None,
+        clear: false,
+    };
+    assert!(!service.set_override(KEY, 10, &same).unwrap().reviewed);
+
     let manifest = service.export_grades(KEY).unwrap();
     assert_eq!(
         (

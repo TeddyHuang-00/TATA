@@ -122,8 +122,8 @@ sent until you press Set. **Export** (header) writes `grades.csv` (for a spreads
 report to `logs/`. **Class results** show the mean, median, range, and grade bands; **Show criteria** adds how each criterion
 went.
 
-Above the table, type a name to find a student (press **/**), or list only those **Not graded**,
-**Failed**, **Edited**, or **Not submitted**. Click **Student**, **Submitted**, **Content**, or
+Above the table, type a name to find a student (press **/**), or list only those **To review**,
+**Not graded**, **Failed**, **Edited**, or **Not submitted**. Click **Student**, **Submitted**, **Content**, or
 **Final** to sort by it; click again to reverse, and once more for the usual order.
 
 ## Reviewing grades
@@ -141,6 +141,10 @@ Each criterion on the right has:
   model's feedback** to go back. What you typed is saved when you move on.
 - **Model's reasoning**: the differences it found (each marked met, cosmetic, functional, or
   missing), and why it chose the rating. Open by default where points were lost.
+
+**Mark reviewed** (**M**) notes that you have looked at a grade; the table marks it with an eye and
+counts it, and **To review** lists the rest. Grading the student again, or an edit by the CLI or an
+agent, undoes the mark. Nothing is sent to Canvas.
 
 Saved edits survive later runs. **Grade again** asks the model again for this student even if
 nothing changed (your edits are kept); the assignment header's ↺ does the same for everyone. Move
@@ -218,6 +222,7 @@ Press **?** in the app for this list. Letter keys work when no text field has fo
 | F / P / G / S | Fetch, convert, grade, or score only |
 | X | Stop the run |
 | / | Find a student |
+| M | Mark the open student reviewed, or not |
 | 1 – 4 | Students, Similarity, Publish, Settings (on a course: 1 integrity, 2 settings) |
 | → / ], ← / [ | Next or previous student while reviewing |
 

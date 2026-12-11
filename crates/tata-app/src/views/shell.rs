@@ -225,6 +225,9 @@ impl Shell {
             .on_action(cx.listener(|shell, _: &keys::SettingsTab, _, cx| {
                 shell.set_tab(AssignmentTab::Settings, cx);
             }))
+            .on_action(cx.listener(|shell, _: &keys::MarkReviewed, _, cx| {
+                shell.review.update(cx, ReviewView::toggle_reviewed);
+            }))
             .on_action(cx.listener(|shell, _: &keys::NextStudent, _, cx| {
                 shell.review.update(cx, |r, cx| r.step(1, cx));
             }))

@@ -97,6 +97,16 @@ struct StudentTarget {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct ReviewParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// Canvas user id of the student.
+    student_id: u64,
+    /// `false` marks the grade not reviewed.
+    reviewed: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct CoursesParams {
     /// Include courses where you are not a TA or teacher.
     #[serde(default)]
@@ -568,7 +578,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Every student of an assignment: submission state (late/missing), convert and grade state with errors, score, and hand edits with their source. grades_hidden: whether new grades stay hidden until posted, i.e. the Canvas grade posting policy is Manual (null when Canvas could not be read).",
+        description = "Every student of an assignment: submission state (late/missing), convert and grade state with errors, score, hand edits with their source, and whether the TA reviewed it. grades_hidden: whether new grades stay hidden until posted, i.e. the Canvas grade posting policy is Manual (null when Canvas could not be read).",
         annotations(read_only_hint = true)
     )]
     async fn assignment_status(
@@ -623,6 +633,18 @@ impl TataMcp {
             assignment_id: p.assignment_id,
         };
         ok(self.service.set_override(key, p.student_id, &p.request))
+    }
+
+    #[tool(
+        description = "Mark a student's grade as reviewed by the TA, or not. Only when the TA says they looked at it. Grading again, or set_override, undoes it. Returns the grade.",
+        annotations(destructive_hint = false, idempotent_hint = true)
+    )]
+    async fn set_reviewed(&self, Parameters(p): Parameters<ReviewParams>) -> ToolResult<GradeView> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.set_reviewed(key, p.student_id, p.reviewed))
     }
 
     #[tool(

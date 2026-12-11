@@ -137,6 +137,7 @@ impl Column {
 enum Show {
     #[default]
     All,
+    ToReview,
     Ungraded,
     Failed,
     Edited,
@@ -144,8 +145,9 @@ enum Show {
 }
 
 impl Show {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::All,
+        Self::ToReview,
         Self::Ungraded,
         Self::Failed,
         Self::Edited,
@@ -155,6 +157,7 @@ impl Show {
     const fn label(self) -> &'static str {
         match self {
             Self::All => "All",
+            Self::ToReview => "To review",
             Self::Ungraded => "Not graded",
             Self::Failed => "Failed",
             Self::Edited => "Edited",
@@ -165,6 +168,7 @@ impl Show {
     const fn includes(self, row: &StudentRow) -> bool {
         match self {
             Self::All => true,
+            Self::ToReview => row.score.is_some() && !row.reviewed,
             Self::Ungraded => row.submitted && row.score.is_none(),
             Self::Failed => {
                 matches!(row.converted, Cell::Failed(_)) || matches!(row.graded, Cell::Failed(_))
@@ -252,6 +256,8 @@ struct StudentRow {
     share: Option<f64>,
     /// The TA changed a rating or feedback.
     edited: bool,
+    /// The TA marked the grade reviewed.
+    reviewed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -800,6 +806,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
         .and_then(|s| s.grading.rubric)
         .and_then(|name| pipeline.workspace.rubric(&name).ok());
     let job = state.jobs.get(&assignment.id);
+    let reviewed = store.reviewed(assignment.id)?;
 
     let mut rows: Vec<StudentRow> = roster
         .iter()
@@ -858,6 +865,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                 score: content,
                 share,
                 edited,
+                reviewed: reviewed.contains(&student.id),
             }
         })
         .collect();
@@ -932,6 +940,11 @@ impl Render for AssignmentView {
 
         let submitted = self.rows.iter().filter(|r| r.submitted).count();
         let graded = self.rows.iter().filter(|r| r.score.is_some()).count();
+        let reviewed = self
+            .rows
+            .iter()
+            .filter(|r| r.score.is_some() && r.reviewed)
+            .count();
         // A filter nobody matches any more (the last failure was fixed)
         // falls back to everyone.
         let show = if self.rows.iter().any(|r| self.show.includes(r)) {
@@ -952,7 +965,8 @@ impl Render for AssignmentView {
                 .gap_6()
                 .child(stat("Students", self.rows.len().to_string(), cx))
                 .child(stat("Submitted", submitted.to_string(), cx))
-                .child(stat("Graded", graded.to_string(), cx)),
+                .child(stat("Graded", graded.to_string(), cx))
+                .child(stat("Reviewed", reviewed.to_string(), cx)),
         );
         if let Some(job) = job {
             let label = match (job.running, job.stage) {
@@ -1781,10 +1795,23 @@ fn table(
             cells = cells.child(match column {
                 Column::Student => column_box(Column::Student)
                     .id(SharedString::from(format!("name-{student_id}")))
-                    .truncate()
-                    .tooltip(Tooltip::text(row.name.clone()))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .tooltip(Tooltip::text(if row.reviewed {
+                        format!("{} (reviewed)", row.name)
+                    } else {
+                        row.name.clone()
+                    }))
                     .text_size(theme.text_size(TextSize::Sm))
-                    .child(row.name.clone())
+                    .child(div().min_w_0().truncate().child(row.name.clone()))
+                    .when(row.reviewed, |cell| {
+                        cell.child(
+                            Icon::new(IconName::Eye)
+                                .size(IconSize::Xs)
+                                .color(theme.colors.fg_subtle),
+                        )
+                    })
                     .into_any_element(),
                 Column::Submitted => {
                     let mut submitted = column_box(Column::Submitted)
@@ -1899,7 +1926,10 @@ fn table(
                     gpui_kit::Role::Button,
                     row.score.map_or_else(
                         || format!("{}, not graded", row.name),
-                        |score| format!("{}, score {score:.1}", row.name),
+                        |score| {
+                            let seen = if row.reviewed { ", reviewed" } else { "" };
+                            format!("{}, score {score:.1}{seen}", row.name)
+                        },
                     ),
                     cx,
                 )
@@ -2502,6 +2532,7 @@ mod tests {
             score,
             share: None,
             edited: id == 1,
+            reviewed: id == 4,
         };
         let rows = [
             student(1, "Ada Lovelace", Some(90.0)),
@@ -2516,6 +2547,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(ids(Show::All, "", None), [1, 2, 4, 3]);
+        assert_eq!(ids(Show::ToReview, "", None), [1]);
         assert_eq!(ids(Show::Ungraded, "", None), [2]);
         assert_eq!(ids(Show::Failed, "", None), [2]);
         assert_eq!(ids(Show::Edited, "", None), [1]);

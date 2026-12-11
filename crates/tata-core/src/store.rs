@@ -104,6 +104,17 @@ const MIGRATIONS: &[M<'static>] = &[
     ALTER TABLE submissions ADD COLUMN points_deducted REAL NOT NULL DEFAULT 0;
     ",
     ),
+    M::up(
+        "
+    CREATE TABLE reviews (
+        assignment_id INTEGER NOT NULL,
+        student_id    INTEGER NOT NULL,
+        source        TEXT    NOT NULL,
+        reviewed_at   INTEGER NOT NULL,
+        PRIMARY KEY (assignment_id, student_id)
+    ) STRICT;
+    ",
+    ),
 ];
 
 /// Similarity of two students' submissions to one assignment.
@@ -661,6 +672,50 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    // ----- reviews -----
+
+    /// Marks a student's grade as looked at by the TA, or (with `None`) not.
+    pub fn set_reviewed(
+        &self,
+        assignment_id: u64,
+        student_id: u64,
+        source: Option<Source>,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn();
+        let ids = [sql_id(assignment_id), sql_id(student_id)];
+        match source {
+            Some(source) => conn.execute(
+                "INSERT OR REPLACE INTO reviews (assignment_id, student_id, source, reviewed_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![ids[0], ids[1], source.as_str(), now()],
+            )?,
+            None => conn.execute(
+                "DELETE FROM reviews WHERE assignment_id = ?1 AND student_id = ?2",
+                ids,
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Students whose current grade was reviewed. Grading a student again
+    /// makes the review of the old grade count no more.
+    pub fn reviewed(
+        &self,
+        assignment_id: u64,
+    ) -> Result<std::collections::BTreeSet<u64>, StoreError> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT r.student_id FROM reviews r
+             JOIN stage_results g ON g.assignment_id = r.assignment_id
+               AND g.student_id = r.student_id AND g.stage = 'grade'
+             WHERE r.assignment_id = ?1 AND g.ok = 1 AND g.updated_at <= r.reviewed_at",
+        )?;
+        let rows = stmt.query_map([sql_id(assignment_id)], |row| row.get(0))?;
+        Ok(rows
+            .map(|id| id.map(from_sql_id))
+            .collect::<Result<_, _>>()?)
+    }
+
     // ----- run locks -----
 
     /// Takes the run lock for an assignment, or reports who holds it. A lock
@@ -850,6 +905,29 @@ mod tests {
     #[test]
     fn migrations_are_valid() {
         Migrations::from_slice(MIGRATIONS).validate().unwrap();
+    }
+
+    #[test]
+    fn a_review_lasts_until_the_student_is_graded_again() {
+        let store = Store::in_memory().unwrap();
+        // Nothing graded: nothing reviewed.
+        store.set_reviewed(2, 10, Some(Source::Gui)).unwrap();
+        assert!(store.reviewed(2).unwrap().is_empty());
+        for id in [10, 11] {
+            store
+                .record_ok(2, id, Stage::Grade, "h", &json!({}))
+                .unwrap();
+        }
+        store.set_reviewed(2, 10, Some(Source::Gui)).unwrap();
+        assert_eq!(Vec::from_iter(store.reviewed(2).unwrap()), [10]);
+        assert!(store.reviewed(3).unwrap().is_empty());
+        store
+            .conn()
+            .execute("UPDATE stage_results SET updated_at = updated_at + 60", [])
+            .unwrap();
+        assert!(store.reviewed(2).unwrap().is_empty());
+        store.set_reviewed(2, 10, None).unwrap();
+        assert!(store.reviewed(2).unwrap().is_empty());
     }
 
     #[test]

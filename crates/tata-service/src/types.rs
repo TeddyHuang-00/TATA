@@ -327,6 +327,7 @@ pub enum StageState {
 }
 
 /// One student's row in an assignment overview.
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct StudentStatus {
     pub student_id: u64,
@@ -341,6 +342,9 @@ pub struct StudentStatus {
     pub max_score: Option<f64>,
     /// Criteria changed by hand, and through which front end.
     pub edited: Vec<EditInfo>,
+    /// The TA looked at this grade and marked it reviewed.
+    #[serde(default)]
+    pub reviewed: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -408,6 +412,9 @@ pub struct GradeView {
     pub name: String,
     pub total: f64,
     pub max: f64,
+    /// The TA looked at this grade and marked it reviewed.
+    #[serde(default)]
+    pub reviewed: bool,
     pub criteria: Vec<CriterionGrade>,
 }
 

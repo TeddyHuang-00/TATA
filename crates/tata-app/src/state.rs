@@ -1477,6 +1477,24 @@ impl AppState {
         )
     }
 
+    /// Marks a student's grade reviewed, or not.
+    pub fn set_reviewed(
+        &mut self,
+        key: AssignmentKey,
+        student_id: u64,
+        reviewed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(service) = &self.service else {
+            return;
+        };
+        if let Err(e) = service.set_reviewed(key, student_id, reviewed) {
+            self.fail(&e.to_string(), cx);
+        }
+        self.revision += 1;
+        cx.notify();
+    }
+
     fn edit_grade(
         &mut self,
         key: AssignmentKey,
