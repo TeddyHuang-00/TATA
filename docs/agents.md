@@ -112,6 +112,7 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `get_grading_setup`, `set_grading_setup` | read / write | Rubric, model, prompts, parallelism, visual grading |
 | `rename` | write | A local name for a course or assignment |
 | `assignment_status` | read | Every student: late/missing, stage state and errors, score, edits with their source, reviewed or not |
+| `course_progress` | read | Each assignment of a course: submitted, graded, reviewed, sent, mean |
 | `get_submission` | read | The Markdown the model grades, plus file and image names |
 | `get_grade` | read | Per criterion: levels, effective and model rating, feedback, reasoning, points, edit |
 | `set_override` | write | Change a rating and/or feedback, or `clear` to restore the model's |

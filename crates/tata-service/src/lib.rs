@@ -606,6 +606,49 @@ impl Service {
         })
     }
 
+    /// How far each assignment of a course has come. Reads only what is here.
+    pub fn course_progress(&self, course_id: u64) -> Result<CourseProgress> {
+        let course = self.workspace().course(course_id)?;
+        let assignments = self
+            .workspace()
+            .assignments(&course)?
+            .iter()
+            .map(|a| self.assignment_progress(a))
+            .collect::<Result<_>>()?;
+        Ok(CourseProgress {
+            course_id,
+            name: course.name,
+            assignments,
+        })
+    }
+
+    fn assignment_progress(&self, assignment: &Assignment) -> Result<AssignmentProgress> {
+        let key = AssignmentKey {
+            course_id: assignment.course_id,
+            assignment_id: assignment.id,
+        };
+        let status = self.assignment_status(key)?;
+        let count =
+            |f: &dyn Fn(&StudentStatus) -> bool| status.students.iter().filter(|s| f(s)).count();
+        let failed = |state: &StageState| matches!(state, StageState::Failed { .. });
+        let scores: Vec<f64> = status.students.iter().filter_map(|s| s.score).collect();
+        #[allow(clippy::cast_precision_loss)]
+        let mean = (!scores.is_empty()).then(|| scores.iter().sum::<f64>() / scores.len() as f64);
+        Ok(AssignmentProgress {
+            key,
+            name: status.name.clone(),
+            rubric: status.grading.rubric.clone(),
+            students: status.students.len(),
+            submitted: count(&|s| s.submitted),
+            graded: scores.len(),
+            failed: count(&|s| failed(&s.converted) || failed(&s.graded)),
+            reviewed: count(&|s| s.reviewed && s.score.is_some()),
+            sent: last_posted(&assignment.dir.join("canvas").join("publish.json")).len(),
+            mean,
+            max_score: status.students.iter().find_map(|s| s.max_score),
+        })
+    }
+
     /// Settings problems (warnings, never fatal) for an assignment's run.
     pub fn settings_issues(&self, key: AssignmentKey) -> Result<Vec<String>> {
         let assignment = self.assignment(key)?;

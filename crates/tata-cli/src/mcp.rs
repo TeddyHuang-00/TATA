@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tata_core::workspace::LibraryKind;
 use tata_service::{
     Analysis, AssignmentInfo, AssignmentKey, AssignmentStatus, CanvasAssignment, CanvasCourse,
-    CanvasRubricInfo, CourseSimilarity, ExportManifest, GradeView, GradingSetup,
+    CanvasRubricInfo, CourseProgress, CourseSimilarity, ExportManifest, GradeView, GradingSetup,
     ImportRubricOptions, JobStatus, ModelView, NewModel, OverrideRequest, PairComparison,
     PromptView, PublishOptions, PublishReport, RubricDraft, RubricImport, RubricPush, RubricSync,
     RubricView, RunOptions, Service, SettingsLevel, SettingsPatch, SettingsView, SimilarityReport,
@@ -591,6 +591,17 @@ impl TataMcp {
         };
         status.grades_hidden = self.service.grades_hidden(t.key()).await.ok();
         ok(Ok(status))
+    }
+
+    #[tool(
+        description = "Each assignment of a course and how far it has come: students, submitted, graded, failed, reviewed by the TA, sent to Canvas, and the mean score. Local; does not read Canvas.",
+        annotations(read_only_hint = true)
+    )]
+    async fn course_progress(
+        &self,
+        Parameters(p): Parameters<CourseParams>,
+    ) -> ToolResult<CourseProgress> {
+        ok(self.service.course_progress(p.course_id))
     }
 
     #[tool(

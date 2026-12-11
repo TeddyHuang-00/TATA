@@ -538,6 +538,11 @@ async fn export_reuses_the_effective_grade_with_its_override() {
             .iter()
             .any(|s| s.student_id == 10 && s.reviewed)
     );
+    let progress = service.course_progress(1).unwrap();
+    let lab = &progress.assignments[0];
+    assert_eq!((lab.key, lab.graded, lab.reviewed), (KEY, 1, 1));
+    assert_eq!((lab.mean, lab.max_score), (Some(10.0), Some(10.0)));
+    assert_eq!((lab.failed, lab.sent), (0, 0));
     let same = OverrideRequest {
         criterion: "style".into(),
         rating: None,

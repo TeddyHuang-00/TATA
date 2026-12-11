@@ -81,7 +81,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("X", "Cancel the run"),
             ("/", "Find a student"),
             ("1 – 4", "Students, similarity, publish, settings"),
-            ("1 / 2 (course page)", "Academic integrity, settings"),
+            ("1 – 3 (course page)", "Assignments, integrity, settings"),
         ],
     ),
     (

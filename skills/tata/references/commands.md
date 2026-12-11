@@ -42,6 +42,7 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 |---|---|---|
 | `tata run T [-s fetch,convert,grade,score] [--unscored] [--student a,b] [--force]` | `run_stages` (`student_ids`, `unscored`, `force`) → `job_status`, `list_jobs`, `cancel_job` | Incremental. In MCP, poll `job_status` until it is no longer `running`. Exit 3 means some students failed. |
 | `tata status T` | `assignment_status` | Per student: stages, errors, late/missing, score, edits. Also the publish visibility. |
+| `tata progress COURSE` | `course_progress` | Each assignment: submitted, graded, reviewed, sent |
 | `tata scores T [--by-uid]` | `assignment_status` | Score, id, and name, sorted by name |
 | `tata grade T UID` | `get_grade` | Per criterion: levels, model and effective rating, feedback, reasoning |
 | `tata submission T UID` | `get_submission` | The Markdown the model graded |

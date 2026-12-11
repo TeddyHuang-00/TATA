@@ -113,11 +113,12 @@ impl Shell {
                 s.reviewing = None;
                 s.set_tab(tab, cx);
             } else if s.course_page.is_some() {
-                // A course has two tabs: integrity (1) and settings (2).
+                // A course's tabs, in order.
                 let course_tab = match tab {
-                    AssignmentTab::Students => Some(CourseTab::Integrity),
-                    AssignmentTab::Similarity => Some(CourseTab::Settings),
-                    _ => None,
+                    AssignmentTab::Students => Some(CourseTab::Assignments),
+                    AssignmentTab::Similarity => Some(CourseTab::Integrity),
+                    AssignmentTab::Publish => Some(CourseTab::Settings),
+                    AssignmentTab::Settings => None,
                 };
                 if let Some(t) = course_tab {
                     s.course_tab = t;

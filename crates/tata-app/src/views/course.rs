@@ -1,4 +1,5 @@
-//! A course's overview: who overlaps unusually across its assignments.
+//! A course's page: how far its assignments have come, and who overlaps
+//! unusually across them.
 
 use std::collections::BTreeSet;
 
@@ -12,11 +13,13 @@ use ely_core::{
     typography::Caption,
 };
 use gpui_kit::{
-    App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px,
 };
-use tata_service::{CourseSimilarity, RepeatEvidence, RepeatPair};
+use tata_service::{
+    AssignmentProgress, CourseProgress, CourseSimilarity, RepeatEvidence, RepeatPair,
+};
 
 use crate::{
     state::{AppState, CourseTab, RenameTarget},
@@ -30,6 +33,8 @@ use crate::{
 pub struct CourseView {
     state: Entity<AppState>,
     loaded: Option<((u64, u64), Result<CourseSimilarity, String>)>,
+    /// Course and state revision `progress` was read at.
+    progress: Option<((u64, u64), Result<CourseProgress, String>)>,
     /// The course's settings (overrides of the workspace defaults).
     settings: Entity<SettingsForm>,
     /// Rows showing all their assignments (pair, or student with `u64::MAX`).
@@ -54,6 +59,7 @@ impl CourseView {
         Self {
             state,
             loaded: None,
+            progress: None,
             settings,
             open: BTreeSet::new(),
             limit: PAGE,
@@ -92,6 +98,13 @@ impl Render for CourseView {
                 || course_id.to_string(),
                 |c| short_course_name(&c.course.name),
             );
+        let tab = s.course_tab;
+        if tab == CourseTab::Assignments && self.progress.as_ref().is_none_or(|(k, _)| *k != key) {
+            let result = service
+                .course_progress(course_id)
+                .map_err(|e| e.to_string());
+            self.progress = Some((key, result));
+        }
         let body = match self.loaded.as_ref().map(|(_, r)| r) {
             Some(Ok(report)) => report_view(self, report, cx).into_any_element(),
             Some(Err(e)) => Caption::new(e.clone()).into_any_element(),
@@ -99,7 +112,6 @@ impl Render for CourseView {
         };
         self.settings
             .update(cx, |form, cx| form.set_level(Level::Course(course_id), cx));
-        let tab = self.state.read(cx).course_tab;
         if self.shown != Some((course_id, tab)) {
             self.shown = Some((course_id, tab));
             self.scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
@@ -112,6 +124,7 @@ impl Render for CourseView {
             .child(
                 Page::new(title)
                     .subtitle(match tab {
+                        CourseTab::Assignments => "How far each assignment has come",
                         CourseTab::Integrity => {
                             "Overlap that repeats across the course's assignments"
                         }
@@ -129,6 +142,11 @@ impl Render for CourseView {
                     })
                     .child(tabs(&self.state, tab))
                     .map(|page| match tab {
+                        CourseTab::Assignments => match self.progress.as_ref().map(|(_, p)| p) {
+                            Some(Ok(p)) => page.child(progress_view(&self.state, p, cx)),
+                            Some(Err(e)) => page.child(Caption::new(e.clone())),
+                            None => page,
+                        },
                         CourseTab::Integrity => page.child(body),
                         CourseTab::Settings => page.child(self.settings.clone()),
                     }),
@@ -137,10 +155,11 @@ impl Render for CourseView {
     }
 }
 
-/// Integrity / Settings switch, like the assignment page's tabs.
+/// Assignments / Integrity / Settings switch, like the assignment page's tabs.
 fn tabs(state: &Entity<AppState>, current: CourseTab) -> impl IntoElement {
     let mut row = div().flex().gap_1();
     for (tab, text, icon) in [
+        (CourseTab::Assignments, "Assignments", IconName::ListChecks),
         (CourseTab::Integrity, "Academic integrity", IconName::Shield),
         (CourseTab::Settings, "Settings", IconName::Settings),
     ] {
@@ -163,6 +182,132 @@ fn tabs(state: &Entity<AppState>, current: CourseTab) -> impl IntoElement {
         );
     }
     row
+}
+
+/// What an assignment needs next, in a few words, and how it looks.
+fn next_step(a: &AssignmentProgress) -> (String, Tone, IconName) {
+    if a.students == 0 {
+        (
+            "Not fetched yet".to_owned(),
+            Tone::Neutral,
+            IconName::Download,
+        )
+    } else if a.rubric.is_none() {
+        ("Choose a rubric".to_owned(), Tone::Warning, IconName::List)
+    } else if a.failed > 0 {
+        (
+            format!("{} failed", a.failed),
+            Tone::Danger,
+            IconName::CircleAlert,
+        )
+    } else if a.submitted == 0 {
+        (
+            "No submissions yet".to_owned(),
+            Tone::Neutral,
+            IconName::CircleDashed,
+        )
+    } else if a.graded < a.submitted {
+        (
+            format!("{} to grade", a.submitted - a.graded),
+            Tone::Info,
+            IconName::Play,
+        )
+    } else if a.reviewed < a.graded {
+        (
+            format!("{} to review", a.graded - a.reviewed),
+            Tone::Info,
+            IconName::Eye,
+        )
+    } else if a.sent < a.graded {
+        ("Ready to publish".to_owned(), Tone::Info, IconName::Upload)
+    } else {
+        (
+            "Sent to Canvas".to_owned(),
+            Tone::Success,
+            IconName::CircleCheck,
+        )
+    }
+}
+
+/// Every assignment, how far it has come, and what it needs next.
+fn progress_view(
+    state: &Entity<AppState>,
+    progress: &CourseProgress,
+    cx: &Context<CourseView>,
+) -> AnyElement {
+    let theme = cx.theme();
+    if progress.assignments.is_empty() {
+        return Caption::new("No assignments here. Import one from Canvas (C).").into_any_element();
+    }
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(theme.radius(Radius::Lg))
+        .border_1()
+        .border_color(theme.colors.border);
+    let mut assignments: Vec<&AssignmentProgress> = progress.assignments.iter().collect();
+    assignments.sort_by_cached_key(|a| crate::state::natural_key(&a.name));
+    for a in assignments {
+        let (next, tone, icon) = next_step(a);
+        let counts = format!(
+            "{} submitted · {} graded · {} reviewed · {} sent",
+            a.submitted, a.graded, a.reviewed, a.sent
+        );
+        let mean = match (a.mean, a.max_score) {
+            (Some(mean), Some(max)) => {
+                format!("mean {mean:.1} / {}", tata_core::rubric::fmt_pts(max))
+            }
+            _ => String::new(),
+        };
+        let open = state.clone();
+        let key = a.key;
+        list = list.child(
+            div()
+                .id(SharedString::from(format!(
+                    "progress-{}",
+                    key.assignment_id
+                )))
+                .pressable(
+                    gpui_kit::Role::Link,
+                    format!("{}, {next}, {counts}", a.name),
+                    cx,
+                )
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_4()
+                .gap_y_1()
+                .px_4()
+                .py_3()
+                .border_b_1()
+                .border_color(theme.colors.border)
+                .hover(|style| style.bg(theme.colors.hover))
+                .on_click(move |_, _, cx| {
+                    open.update(cx, |s, cx| {
+                        s.select(key.course_id, key.assignment_id, cx);
+                    });
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(220.))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(theme.text_size(TextSize::Sm))
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate()
+                                .child(a.name.clone()),
+                        )
+                        .child(Caption::new(counts)),
+                )
+                .when(!mean.is_empty(), |row| row.child(Caption::new(mean)))
+                .child(tag(icon, next, tone, cx)),
+        );
+    }
+    list.into_any_element()
 }
 
 fn report_view(

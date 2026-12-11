@@ -99,6 +99,8 @@ enum Command {
         /// <course id>/<assignment id>
         target: Option<AssignmentKey>,
     },
+    /// Each assignment of a course: submitted, graded, reviewed, and sent.
+    Progress { course: u64 },
     /// List your Canvas courses (teaching ones; --all for every course).
     Courses {
         #[arg(long)]
@@ -1651,6 +1653,33 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
             };
             emit(json, &status, print_assignment)?;
+        }
+        Command::Progress { course } => {
+            let progress = open(&root, Source::Cli)?.course_progress(course)?;
+            emit(json, &progress, |p| {
+                println!("{} ({})", p.name, p.course_id);
+                for a in &p.assignments {
+                    let mean = match (a.mean, a.max_score) {
+                        (Some(mean), Some(max)) => {
+                            format!("  mean {mean:.1}/{}", tata_core::rubric::fmt_pts(max))
+                        }
+                        _ => String::new(),
+                    };
+                    let failed = match a.failed {
+                        0 => String::new(),
+                        n => format!("  {n} failed"),
+                    };
+                    println!(
+                        "{:>16}  {:<30} submitted {}  graded {}  reviewed {}  sent {}{mean}{failed}",
+                        a.key.to_string(),
+                        a.name,
+                        a.submitted,
+                        a.graded,
+                        a.reviewed,
+                        a.sent
+                    );
+                }
+            })?;
         }
         Command::Courses { all } => {
             let courses = open(&root, Source::Cli)?.canvas_courses(all).await?;

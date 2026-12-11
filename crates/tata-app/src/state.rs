@@ -424,6 +424,7 @@ pub struct CourseCheck {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CourseTab {
     #[default]
+    Assignments,
     Integrity,
     Settings,
 }

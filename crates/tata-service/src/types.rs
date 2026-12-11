@@ -372,6 +372,37 @@ pub struct AssignmentStatus {
     pub students: Vec<StudentStatus>,
 }
 
+/// How far one assignment of a course has come.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct AssignmentProgress {
+    pub key: AssignmentKey,
+    pub name: String,
+    /// Library rubric it is graded with, once chosen.
+    pub rubric: Option<String>,
+    /// Students known from Canvas (0 before the first fetch).
+    pub students: usize,
+    pub submitted: usize,
+    /// Students with a score under the current rubric.
+    pub graded: usize,
+    /// Students whose conversion or grading failed.
+    pub failed: usize,
+    /// Grades the TA marked reviewed.
+    pub reviewed: usize,
+    /// Students whose grade was sent to Canvas, now or in an earlier run.
+    pub sent: usize,
+    /// Mean score, and what it is out of.
+    pub mean: Option<f64>,
+    pub max_score: Option<f64>,
+}
+
+/// Every assignment of a course and how far it has come.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+pub struct CourseProgress {
+    pub course_id: u64,
+    pub name: String,
+    pub assignments: Vec<AssignmentProgress>,
+}
+
 /// A converted submission.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct SubmissionView {

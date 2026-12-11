@@ -162,8 +162,8 @@ The **Similarity** tab compares every pair of submissions for shared code and pr
 - **Check** compares the class (seconds). Pairs above the threshold (Settings → Similarity) are
   red; click a pair to see both submissions with the shared passages highlighted.
 
-A **course page** (click the course name in the sidebar) has two tabs. **Academic integrity**
-looks across assignments: **Check all assignments** checks every one in the background with
+A **course page** (click the course name in the sidebar) has three tabs. **Assignments** shows how
+far each one has come and what it needs next. **Academic integrity** looks across assignments: **Check all assignments** checks every one in the background with
 progress. Pairs who overlap more than chance explains, again and again, are flagged (at a 1 %
 false-discovery rate), as are students whose best match is repeatedly unusual. Each chip is one
 assignment and its overlap; click it to open that pair, or that assignment's Similarity tab.
@@ -223,7 +223,7 @@ Press **?** in the app for this list. Letter keys work when no text field has fo
 | X | Stop the run |
 | / | Find a student |
 | M | Mark the open student reviewed, or not |
-| 1 – 4 | Students, Similarity, Publish, Settings (on a course: 1 integrity, 2 settings) |
+| 1 – 4 | Students, Similarity, Publish, Settings (on a course: 1 assignments, 2 integrity, 3 settings) |
 | → / ], ← / [ | Next or previous student while reviewing |
 
 On macOS, Ctrl is ⌘.
