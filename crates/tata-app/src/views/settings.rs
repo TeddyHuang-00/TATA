@@ -290,6 +290,7 @@ fn about(state: &Entity<AppState>, cx: &App) -> AnyElement {
                 "Where your courses, grades, and library live.",
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(Caption::new(shown))
@@ -300,6 +301,16 @@ fn about(state: &Entity<AppState>, cx: &App) -> AnyElement {
                             .size(ControlSize::Sm)
                             .on_click(move |_, _, cx| cx.open_with_system(&root)),
                     )
+                    .child({
+                        let state = state.clone();
+                        Button::new("about-workspace", "Use another…")
+                            .icon(IconName::RefreshCw)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |_, cx| AppState::pick_workspace(cx));
+                            })
+                    })
                     .into_any_element(),
                 cx,
             ))

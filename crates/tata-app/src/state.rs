@@ -402,6 +402,12 @@ pub struct AppState {
     pub course_tab: CourseTab,
 }
 
+/// Whether a folder is a workspace, or empty and so free to become one.
+fn usable_workspace(root: &std::path::Path) -> bool {
+    root.join("tata.toml").is_file()
+        || std::fs::read_dir(root).is_ok_and(|mut entries| entries.next().is_none())
+}
+
 /// A page about a course: what is open on it.
 #[derive(Clone, Copy, Debug)]
 struct Place {
@@ -799,6 +805,72 @@ impl AppState {
             }
             Err(e) => self.error = Some(format!("Could not open {}: {e:#}", root.display())),
         }
+        cx.notify();
+    }
+
+    /// Asks for a folder and works there from now on.
+    pub fn pick_workspace(cx: &Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use as workspace".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |s, cx| s.change_workspace(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Closes this workspace and opens the one in `root` (a new one when the
+    /// folder is empty).
+    fn change_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if root == self.root {
+            return;
+        }
+        let busy = self.jobs.values().any(|j| j.running)
+            || !self.importing.is_empty()
+            || !self.drafting.is_empty()
+            || !self.similarity_checking.is_empty()
+            || !self.course_checks.is_empty();
+        if busy {
+            self.fail(
+                "TATA is still working here. Wait for it, or stop it first.",
+                cx,
+            );
+            return;
+        }
+        // Starter files must not land among someone's documents.
+        if !usable_workspace(&root) {
+            self.fail(
+                "That folder has other files in it. Choose a TATA workspace or an empty folder.",
+                cx,
+            );
+            return;
+        }
+        self.pipeline = None;
+        self.service = None;
+        self.courses.clear();
+        self.jobs.clear();
+        self.check_failures.clear();
+        self.settings = None;
+        self.library_open = false;
+        self.selected = None;
+        self.reviewing = None;
+        self.review_order.clear();
+        self.comparing = None;
+        self.course_page = None;
+        self.return_to = None;
+        self.renaming = None;
+        self.publish_student = None;
+        self.revision += 1;
+        self.canvas_revision += 1;
+        self.open_workspace(root, cx);
+        self.show_setup = self.pipeline.is_some() && self.courses.is_empty();
         cx.notify();
     }
 
@@ -1766,7 +1838,18 @@ pub fn run_io<V, T, F>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Preferences, natural_key};
+    use super::{Preferences, natural_key, usable_workspace};
+
+    #[test]
+    fn only_empty_folders_and_workspaces_can_be_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(usable_workspace(dir.path()));
+        std::fs::write(dir.path().join("thesis.docx"), "").unwrap();
+        assert!(!usable_workspace(dir.path()));
+        std::fs::write(dir.path().join("tata.toml"), "").unwrap();
+        assert!(usable_workspace(dir.path()));
+        assert!(!usable_workspace(&dir.path().join("missing")));
+    }
 
     #[test]
     fn interface_starts_at_full_size() {

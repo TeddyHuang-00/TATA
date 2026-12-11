@@ -199,8 +199,8 @@ Grades include your edits and feedback. Every rule and case is in [canvas.md](ca
 ## Settings
 
 Settings (press **,**) has Appearance (theme, interface size, density), Canvas, Models, grading and
-similarity defaults (including the rating labels students see on Canvas), and About (version and
-updates). Course and assignment pages have the same
+similarity defaults (including the rating labels students see on Canvas), and About (version,
+updates, and the workspace folder: **Use another…** switches to a different one). Course and assignment pages have the same
 grading and similarity fields as forms; **Reset to …** returns a field to the level above.
 
 At the bottom of a course's or assignment's Settings, **Remove** takes it out of TATA. Nothing

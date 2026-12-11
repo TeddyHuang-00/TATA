@@ -36,6 +36,8 @@ struct SidebarDrag;
 pub struct Shell {
     focus: FocusHandle,
     state: Entity<AppState>,
+    /// The workspace the views below were made for.
+    root: std::path::PathBuf,
     assignment: Entity<AssignmentView>,
     review: Entity<ReviewView>,
     course: Entity<CourseView>,
@@ -59,7 +61,16 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |shell: &mut Self, state, cx| {
+            let root = state.read(cx).root();
+            if shell.root != root {
+                // Another workspace: nothing of the last one may linger.
+                shell.root = root.to_owned();
+                shell.open_views(&state, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         // What had the focus may leave the page (a row that was opened);
         // the shortcuts need it to be somewhere.
         cx.on_focus_lost(window, |shell, window, cx| {
@@ -80,6 +91,7 @@ impl Shell {
         });
         Self {
             focus: cx.focus_handle(),
+            root: state.read(cx).root().to_owned(),
             state,
             assignment,
             review,
@@ -93,6 +105,16 @@ impl Shell {
             folded_now: false,
             show_keys: false,
         }
+    }
+
+    /// Makes every page anew.
+    fn open_views(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        self.assignment = cx.new(|cx| AssignmentView::new(state.clone(), cx));
+        self.review = cx.new(|cx| ReviewView::new(state.clone(), cx));
+        self.course = cx.new(|cx| CourseView::new(state.clone(), cx));
+        self.settings = cx.new(|cx| SettingsView::new(state.clone(), cx));
+        self.library = cx.new(|cx| LibraryView::new(state.clone(), cx));
+        self.setup = None;
     }
 
     /// Runs `stages` on the open assignment, unless it is running.
