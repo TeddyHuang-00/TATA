@@ -32,11 +32,14 @@ actions!(
         SettingsTab,
         NextStudent,
         PreviousStudent,
+        FindStudent,
     ]
 );
 
 /// The shell's key context.
 pub const CONTEXT: &str = "Tata";
+/// A focused text field's context.
+pub const FIELD: &str = "ElyInput";
 /// Outside text fields.
 const BARE: &str = "Tata && !ElyInput";
 /// Cmd on macOS, Ctrl elsewhere (`KeyBinding::new` has no `secondary-`).
@@ -75,6 +78,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+Enter", "Run all stages"),
             ("F / P / G / S", "Fetch, convert, grade, or score"),
             ("X", "Cancel the run"),
+            ("/", "Find a student"),
             ("1 – 4", "Students, similarity, publish, settings"),
             ("1 / 2 (course page)", "Academic integrity, settings"),
         ],
@@ -111,6 +115,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("g", Grade, bare),
         KeyBinding::new("s", Score, bare),
         KeyBinding::new("x", CancelRun, bare),
+        KeyBinding::new("/", FindStudent, bare),
         KeyBinding::new("1", StudentsTab, bare),
         KeyBinding::new("2", SimilarityTab, bare),
         KeyBinding::new("3", PublishTab, bare),

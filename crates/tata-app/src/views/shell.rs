@@ -124,8 +124,15 @@ impl Shell {
     /// Hooks the shortcuts in [`keys`] up to the app.
     fn on_keys(root: gpui_kit::Div, cx: &Context<Self>) -> gpui_kit::Div {
         root.key_context(keys::CONTEXT)
-            .on_action(cx.listener(|shell, _: &keys::Back, _, cx| {
-                if shell.show_keys {
+            .on_action(cx.listener(|shell, _: &keys::Back, window, cx| {
+                // In a text field, Esc leaves the field, not the page.
+                if window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains(keys::FIELD))
+                {
+                    window.focus(&shell.focus, cx);
+                } else if shell.show_keys {
                     shell.show_keys = false;
                     cx.notify();
                 } else {
@@ -193,6 +200,15 @@ impl Shell {
             }))
             .on_action(cx.listener(|shell, _: &keys::StudentsTab, _, cx| {
                 shell.set_tab(AssignmentTab::Students, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &keys::FindStudent, window, cx| {
+                let s = shell.state.read(cx);
+                if s.selected.is_some() && s.reviewing.is_none() {
+                    shell.set_tab(AssignmentTab::Students, cx);
+                    shell
+                        .assignment
+                        .update(cx, |view, cx| view.focus_find(window, cx));
+                }
             }))
             .on_action(cx.listener(|shell, _: &keys::SimilarityTab, _, cx| {
                 shell.set_tab(AssignmentTab::Similarity, cx);

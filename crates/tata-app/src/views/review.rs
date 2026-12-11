@@ -406,14 +406,22 @@ fn load(
     let pipeline = state.pipeline.as_ref()?;
     let store = &pipeline.store;
     let roster = store.students(assignment.course_id).ok()?;
-    let submitted = store
+    let submitters: BTreeSet<u64> = store
         .submissions(assignment.id)
         .ok()?
         .into_iter()
-        .any(|s| s.student_id == student_id && s.submitted_at.is_some());
-    // Every student is walkable, so a non-submitting one sits in the order too.
-    let mut order: Vec<_> = roster.iter().collect();
-    order.sort_by(|a, b| a.display_name().cmp(b.display_name()));
+        .filter(|s| s.submitted_at.is_some())
+        .map(|s| s.student_id)
+        .collect();
+    let submitted = submitters.contains(&student_id);
+    // The list the student was opened from, else the table's own order.
+    let order: Vec<u64> = if state.review_order.contains(&student_id) {
+        state.review_order.clone()
+    } else {
+        let mut all: Vec<_> = roster.iter().collect();
+        all.sort_by_key(|s| (!submitters.contains(&s.id), s.display_name().to_owned()));
+        all.iter().map(|s| s.id).collect()
+    };
     let name = roster
         .iter()
         .find(|s| s.id == student_id)
@@ -482,7 +490,7 @@ fn load(
         pages,
         visual,
         grade,
-        order: order.iter().map(|s| s.id).collect(),
+        order,
     })
 }
 

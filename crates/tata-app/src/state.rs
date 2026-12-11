@@ -356,6 +356,8 @@ pub struct AppState {
     pub jobs: BTreeMap<u64, Job>,
     /// Student whose grade is open for review, if any.
     pub reviewing: Option<u64>,
+    /// The students as listed when one was opened, for previous and next.
+    pub review_order: Vec<u64>,
     /// Which part of the assignment page is showing.
     pub tab: AssignmentTab,
     /// Pair of students open side by side in the similarity tab.
@@ -450,6 +452,7 @@ impl AppState {
             selected: None,
             jobs: BTreeMap::new(),
             reviewing: None,
+            review_order: Vec::new(),
             tab: AssignmentTab::Students,
             comparing: None,
             course_page: None,
@@ -938,6 +941,7 @@ impl AppState {
         }
         self.selected = Some((course_id, assignment_id));
         self.reviewing = None;
+        self.review_order.clear();
         self.comparing = None;
         self.course_page = None;
         self.library_open = false;
@@ -1398,6 +1402,12 @@ impl AppState {
         }
         self.revision += 1;
         cx.notify();
+    }
+
+    /// Opens a student from a list; previous and next follow that list.
+    pub fn review_in(&mut self, student_id: u64, order: &[u64], cx: &mut Context<Self>) {
+        self.review_order = order.to_vec();
+        self.review(Some(student_id), cx);
     }
 
     /// Opens (or, with `None`, closes) a student's grade for review.

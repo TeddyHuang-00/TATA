@@ -1,12 +1,12 @@
 //! One assignment: a single "Run all" action, live stage progress, and a
 //! table of students with their status, Canvas lateness, and score.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, rc::Rc};
 
 use ely_core::{
-    buttons::{Button, ButtonVariant, IconButton},
+    buttons::{Button, ButtonVariant, IconButton, SegmentedControl},
     data_display::{Badge, Tone},
-    forms::{CheckboxGroup, Choice, Select},
+    forms::{CheckboxGroup, Choice, Input, InputEvent, Select, TextInput},
     motion::ProgressBar,
     overlays::Popover,
     primitives::{Icon, IconName, Tooltip},
@@ -14,9 +14,9 @@ use ely_core::{
     typography::Caption,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    App, AppContext as _, Context, Div, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
 use tata_core::{
     edit::TomlFile,
@@ -112,14 +112,119 @@ impl Column {
     const fn width(self) -> f32 {
         match self {
             Self::Student => 180.0,
-            Self::Submitted => 72.0,
+            Self::Submitted | Self::Converted => 84.0,
             Self::Status => 76.0,
             Self::Deducted => 64.0,
-            Self::Converted => 84.0,
-            Self::Graded | Self::Content => 60.0,
-            Self::Final => 48.0,
+            Self::Graded | Self::Final => 60.0,
+            Self::Content => 72.0,
         }
     }
+
+    /// Whether a press on the header sorts by it.
+    const fn sorts(self) -> bool {
+        matches!(
+            self,
+            Self::Student | Self::Submitted | Self::Content | Self::Final
+        )
+    }
+}
+
+/// Which students the table lists.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Show {
+    #[default]
+    All,
+    Ungraded,
+    Failed,
+    Edited,
+    NotSubmitted,
+}
+
+impl Show {
+    const ALL: [Self; 5] = [
+        Self::All,
+        Self::Ungraded,
+        Self::Failed,
+        Self::Edited,
+        Self::NotSubmitted,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Ungraded => "Not graded",
+            Self::Failed => "Failed",
+            Self::Edited => "Edited",
+            Self::NotSubmitted => "Not submitted",
+        }
+    }
+
+    const fn includes(self, row: &StudentRow) -> bool {
+        match self {
+            Self::All => true,
+            Self::Ungraded => row.submitted && row.score.is_none(),
+            Self::Failed => {
+                matches!(row.converted, Cell::Failed(_)) || matches!(row.graded, Cell::Failed(_))
+            }
+            Self::Edited => row.edited,
+            Self::NotSubmitted => !row.submitted,
+        }
+    }
+}
+
+/// A column to sort by, and whether the smallest comes first.
+type Sort = Option<(Column, bool)>;
+
+/// The rows to list: `show`, then every word of `find` in the name, sorted.
+/// Without a sort they keep their order (submitted first, then by name).
+fn listed<'a>(
+    rows: &'a [StudentRow],
+    canvas: &[SubmissionRow],
+    show: Show,
+    find: &str,
+    sort: Sort,
+) -> Vec<&'a StudentRow> {
+    let words: Vec<String> = find
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let mut out: Vec<&StudentRow> = rows
+        .iter()
+        .filter(|row| show.includes(row))
+        .filter(|row| {
+            let name = row.name.to_lowercase();
+            words
+                .iter()
+                .all(|w| name.contains(w.as_str()) || row.id.to_string() == *w)
+        })
+        .collect();
+    let Some((column, ascending)) = sort else {
+        return out;
+    };
+    let fact = |row: &StudentRow| canvas.iter().find(|c| c.student_id == row.id);
+    let turn = |order: std::cmp::Ordering| if ascending { order } else { order.reverse() };
+    let score = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) => turn(a.total_cmp(&b)),
+        // No value goes last either way.
+        (a, b) => b.is_some().cmp(&a.is_some()),
+    };
+    out.sort_by(|a, b| match column {
+        Column::Submitted => {
+            let at = |row| fact(row).and_then(|f| f.submitted_at.as_deref());
+            match (at(a), at(b)) {
+                (Some(a), Some(b)) => turn(a.cmp(b)),
+                (a, b) => b.is_some().cmp(&a.is_some()),
+            }
+        }
+        Column::Content => score(a.score, b.score),
+        Column::Final => score(
+            fact(a).and_then(|f| f.final_score),
+            fact(b).and_then(|f| f.final_score),
+        ),
+        _ => turn(a.name.cmp(&b.name)),
+    });
+    out
 }
 
 /// One column's box: the name grows, the rest keep their width.
@@ -142,6 +247,8 @@ struct StudentRow {
     score: Option<f64>,
     /// Score as a share of the maximum, 0–1.
     share: Option<f64>,
+    /// The TA changed a rating or feedback.
+    edited: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -168,6 +275,12 @@ pub struct AssignmentView {
     canvas: Canvas,
     /// Table columns the TA hid; Student is always shown.
     hidden: BTreeSet<Column>,
+    /// Finds students by name (made on first render).
+    find: Option<Entity<TextInput>>,
+    show: Show,
+    sort: Sort,
+    /// The assignment `find`, `show`, and `sort` were set on.
+    listed_for: Option<u64>,
     /// Statuses read from a CSV, waiting to be sent (or why they cannot).
     import: Option<StatusImport>,
     /// How the linked rubric compares with Canvas.
@@ -226,6 +339,10 @@ impl AssignmentView {
             analysis: None,
             canvas: Canvas::default(),
             import: None,
+            find: None,
+            show: Show::All,
+            sort: None,
+            listed_for: None,
             sync: RubricSyncPanel::default(),
             hidden: Preferences::load()
                 .hidden_student_columns
@@ -538,6 +655,55 @@ impl AssignmentView {
         );
     }
 
+    /// The find field; another assignment starts with every student listed.
+    fn find_field(
+        &mut self,
+        assignment: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextInput> {
+        let field = self
+            .find
+            .get_or_insert_with(|| {
+                let field = cx.new(|cx| TextInput::new(window, cx).placeholder("Find a student…"));
+                cx.subscribe(&field, |_, _, event: &InputEvent, cx| {
+                    if *event == InputEvent::Changed {
+                        cx.notify();
+                    }
+                })
+                .detach();
+                field
+            })
+            .clone();
+        if self.listed_for != Some(assignment) {
+            self.listed_for = Some(assignment);
+            self.show = Show::All;
+            self.sort = None;
+            if !field.read(cx).text().is_empty() {
+                field.update(cx, |f, cx| f.set_text("", cx));
+            }
+        }
+        field
+    }
+
+    /// Puts the cursor in the find field.
+    pub fn focus_find(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = &self.find {
+            window.focus(&field.focus_handle(cx), cx);
+        }
+    }
+
+    /// Sorts by a column: its natural way first, then reversed, then as
+    /// listed. Scores start from the lowest, which need a look first.
+    fn sort_by(&mut self, column: Column, cx: &mut Context<Self>) {
+        self.sort = match self.sort {
+            Some((c, true)) if c == column => Some((column, false)),
+            Some((c, false)) if c == column => None,
+            _ => Some((column, true)),
+        };
+        cx.notify();
+    }
+
     /// Keeps the columns the TA left checked, and remembers them.
     fn show_columns(&mut self, visible: &[SharedString], cx: &mut Context<Self>) {
         self.hidden = Column::ALL
@@ -637,6 +803,13 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
             };
             let mut content = None;
             let mut share = None;
+            let edited = store
+                .overrides(assignment.id, student.id)
+                .is_ok_and(|edits| {
+                    edits
+                        .iter()
+                        .any(|e| e.rating.is_some() || e.feedback.is_some())
+                });
             let graded = match grade_results.iter().find(|r| r.student_id == student.id) {
                 Some(r) => match &r.outcome {
                     Ok(v) => {
@@ -668,6 +841,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                 graded,
                 score: content,
                 share,
+                edited,
             }
         })
         .collect();
@@ -711,6 +885,8 @@ impl Render for AssignmentView {
         let Some(assignment) = state.selected_assignment().cloned() else {
             return div().into_any_element();
         };
+        let find = self.find_field(assignment.id, window, cx);
+        let state = self.state.read(cx);
         let course = state
             .courses
             .iter()
@@ -735,6 +911,20 @@ impl Render for AssignmentView {
 
         let submitted = self.rows.iter().filter(|r| r.submitted).count();
         let graded = self.rows.iter().filter(|r| r.score.is_some()).count();
+        // A filter nobody matches any more (the last failure was fixed)
+        // falls back to everyone.
+        let show = if self.rows.iter().any(|r| self.show.includes(r)) {
+            self.show
+        } else {
+            Show::All
+        };
+        let rows = listed(
+            &self.rows,
+            &self.canvas.rows,
+            show,
+            find.read(cx).text(),
+            self.sort,
+        );
         let mut status = div().flex().flex_col().gap_2().child(
             div()
                 .flex()
@@ -806,11 +996,16 @@ impl Render for AssignmentView {
                     .when_some(self.import.as_ref(), |page, import| {
                         page.child(import_card(import, cx))
                     })
+                    .when(!self.rows.is_empty(), |page| {
+                        page.child(list_bar(&find, &self.rows, rows.len(), show, cx))
+                    })
                     .child(table(
                         &self.state,
-                        &self.rows,
+                        &rows,
+                        self.rows.is_empty(),
                         &self.canvas.rows,
                         &self.hidden,
+                        self.sort,
                         cx,
                     ))
                     .child(changes_section(&self.canvas.changes, &self.rows, cx)),
@@ -1399,12 +1594,61 @@ fn cell(cell: &Cell, done: &str, id: SharedString, cx: &App) -> impl IntoElement
         .child(Icon::new(icon).size(IconSize::Sm).color(color))
 }
 
+/// Above the table: find a student, and which students are listed.
+fn list_bar(
+    find: &Entity<TextInput>,
+    rows: &[StudentRow],
+    listed: usize,
+    show: Show,
+    cx: &Context<AssignmentView>,
+) -> impl IntoElement {
+    let mut shows = SegmentedControl::new("students-show", show.label()).size(ControlSize::Sm);
+    let mut choices = 0;
+    for option in Show::ALL {
+        let count = rows.iter().filter(|r| option.includes(r)).count();
+        // Only what there is: an all-graded class has no "Not graded".
+        if option == Show::All || (count > 0 && count < rows.len()) || option == show {
+            choices += 1;
+            shows = shows.segment(option.label(), format!("{} {count}", option.label()), None);
+        }
+    }
+    let this = cx.entity().downgrade();
+    let shows = shows.on_change(move |value, _, cx| {
+        let picked = Show::ALL.into_iter().find(|s| s.label() == value.as_ref());
+        if let Some(picked) = picked {
+            let _ = this.update(cx, |view, cx| {
+                view.show = picked;
+                cx.notify();
+            });
+        }
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .child(
+            div().w(px(220.)).child(
+                Input::new(find)
+                    .size(ControlSize::Sm)
+                    .prefix(Icon::new(IconName::Search).size(IconSize::Sm))
+                    .clearable(),
+            ),
+        )
+        .when(choices > 1, |bar| bar.child(shows))
+        .when(listed < rows.len(), |bar| {
+            bar.child(Caption::new(format!("{listed} of {}", rows.len())))
+        })
+}
+
 #[allow(clippy::cast_precision_loss)]
 fn table(
     state: &Entity<AppState>,
-    rows: &[StudentRow],
+    rows: &[&StudentRow],
+    no_students: bool,
     canvas: &[SubmissionRow],
     hidden: &BTreeSet<Column>,
+    sort: Sort,
     cx: &Context<AssignmentView>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -1428,21 +1672,45 @@ fn table(
                     .text_size(theme.text_size(TextSize::Xs))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.colors.fg_subtle)
+                    .flex()
+                    .items_center()
+                    .gap_0p5()
                     .child(column.label())
+                    .when_some(sort.filter(|(c, _)| c == column), |head, (_, ascending)| {
+                        head.child(
+                            Icon::new(if ascending {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .size(IconSize::Xs),
+                        )
+                    })
+                    .when(column.sorts(), |head| {
+                        let column = *column;
+                        head.cursor_pointer()
+                            .hover(|style| style.text_color(theme.colors.fg))
+                            .on_click(cx.listener(move |view, _, _, cx| view.sort_by(column, cx)))
+                    })
                     .into_any_element()
             })),
     );
     if rows.is_empty() {
-        body = body.child(div().p_6().child(Caption::new(
-            "No students yet — press Run all to fetch submissions from Canvas.",
-        )));
+        body = body.child(div().p_6().child(Caption::new(if no_students {
+            "No students yet. Press Run all to fetch submissions from Canvas."
+        } else {
+            "No student matches."
+        })));
     }
+    // Previous and next in a review follow the list as it is now.
+    let order: Rc<[u64]> = rows.iter().map(|r| r.id).collect();
     for row in rows {
         let error = match (&row.converted, &row.graded) {
             (Cell::Failed(e), _) | (_, Cell::Failed(e)) => Some(e.clone()),
             _ => None,
         };
         let open = state.clone();
+        let order = order.clone();
         let student_id = row.id;
         let fact = canvas.iter().find(|c| c.student_id == student_id);
         let mut cells = row_frame();
@@ -1569,7 +1837,7 @@ fn table(
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.colors.hover))
                 .on_click(move |_, _, cx| {
-                    open.update(cx, |s, cx| s.review(Some(student_id), cx));
+                    open.update(cx, |s, cx| s.review_in(student_id, &order, cx));
                 })
                 .border_t_1()
                 .border_color(theme.colors.border)
@@ -2146,6 +2414,47 @@ mod tests {
         }
         assert_eq!(Column::from_key("nope"), None);
         assert!(Column::ALL.iter().all(|column| column.width() > 0.0));
+    }
+
+    #[test]
+    fn the_list_filters_finds_and_sorts() {
+        let student = |id, name: &str, score: Option<f64>| StudentRow {
+            id,
+            name: name.to_owned(),
+            submitted: id != 3,
+            converted: Cell::Empty,
+            graded: if id == 2 {
+                Cell::Failed("timed out".to_owned())
+            } else {
+                Cell::Empty
+            },
+            score,
+            share: None,
+            edited: id == 1,
+        };
+        let rows = [
+            student(1, "Ada Lovelace", Some(90.0)),
+            student(2, "Alan Turing", None),
+            student(4, "Grace Hopper", Some(70.0)),
+            student(3, "Kurt Gödel", None),
+        ];
+        let ids = |show, find, sort| -> Vec<u64> {
+            listed(&rows, &[], show, find, sort)
+                .iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        assert_eq!(ids(Show::All, "", None), [1, 2, 4, 3]);
+        assert_eq!(ids(Show::Ungraded, "", None), [2]);
+        assert_eq!(ids(Show::Failed, "", None), [2]);
+        assert_eq!(ids(Show::Edited, "", None), [1]);
+        assert_eq!(ids(Show::NotSubmitted, "", None), [3]);
+        assert_eq!(ids(Show::All, "HOP grace", None), [4]);
+        assert_eq!(ids(Show::All, "2", None), [2]);
+        // Students without a score stay last either way.
+        let by = |ascending| Some((Column::Content, ascending));
+        assert_eq!(ids(Show::All, "", by(true)), [4, 1, 2, 3]);
+        assert_eq!(ids(Show::All, "", by(false)), [1, 4, 2, 3]);
     }
 
     #[test]
