@@ -34,7 +34,10 @@ use crate::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
         similarity::SimilarityView,
-        widgets::{Page, label, points, short_duration, status_look, status_tag, tag, tone_colors},
+        widgets::{
+            Page, Pressable, label, points, short_duration, status_look, status_tag, tag,
+            tone_colors,
+        },
     },
 };
 
@@ -1688,9 +1691,13 @@ fn table(
                     })
                     .when(column.sorts(), |head| {
                         let column = *column;
-                        head.cursor_pointer()
-                            .hover(|style| style.text_color(theme.colors.fg))
-                            .on_click(cx.listener(move |view, _, _, cx| view.sort_by(column, cx)))
+                        head.pressable(
+                            gpui_kit::Role::ColumnHeader,
+                            format!("Sort by {}", column.label()),
+                            cx,
+                        )
+                        .hover(|style| style.text_color(theme.colors.fg))
+                        .on_click(cx.listener(move |view, _, _, cx| view.sort_by(column, cx)))
                     })
                     .into_any_element()
             })),
@@ -1832,6 +1839,14 @@ fn table(
         body = body.child(
             div()
                 .id(SharedString::from(format!("student-{student_id}")))
+                .pressable(
+                    gpui_kit::Role::Button,
+                    row.score.map_or_else(
+                        || format!("{}, not graded", row.name),
+                        |score| format!("{}, score {score:.1}", row.name),
+                    ),
+                    cx,
+                )
                 .flex()
                 .flex_col()
                 .cursor_pointer()

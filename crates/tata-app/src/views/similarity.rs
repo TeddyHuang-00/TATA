@@ -20,7 +20,7 @@ use crate::{
     state::AppState,
     views::{
         layout::Width,
-        widgets::{label, tag},
+        widgets::{Pressable, label, tag},
     },
 };
 
@@ -182,6 +182,14 @@ fn report_view(state: &Entity<AppState>, report: &SimilarityReport, cx: &App) ->
         list = list.child(
             div()
                 .id(SharedString::from(format!("pair-{a}-{b}")))
+                .pressable(
+                    gpui_kit::Role::Button,
+                    format!(
+                        "Compare {} and {}, {:.0} % similar",
+                        pair.name_a, pair.name_b, pair.score
+                    ),
+                    cx,
+                )
                 .flex()
                 .flex_wrap()
                 .items_center()

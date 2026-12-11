@@ -26,7 +26,7 @@ use crate::{
     },
     views::{
         assignment::AssignmentView, course::CourseView, layout::Width, library::LibraryView,
-        review::ReviewView, settings::SettingsView, setup::SetupView,
+        review::ReviewView, settings::SettingsView, setup::SetupView, widgets::Pressable,
     },
 };
 
@@ -58,8 +58,14 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        // What had the focus may leave the page (a row that was opened);
+        // the shortcuts need it to be somewhere.
+        cx.on_focus_lost(window, |shell, window, cx| {
+            window.focus(&shell.focus, cx);
+        })
+        .detach();
         let assignment = cx.new(|cx| AssignmentView::new(state.clone(), cx));
         let review = cx.new(|cx| ReviewView::new(state.clone(), cx));
         let course = cx.new(|cx| CourseView::new(state.clone(), cx));
@@ -705,6 +711,14 @@ fn course_section(
             .child(
                 div()
                     .id(SharedString::from(format!("fold-{course_id}")))
+                    .pressable(
+                        gpui_kit::Role::Button,
+                        format!("Assignments of {}", short_course_name(&node.course.name)),
+                        cx,
+                    )
+                    .aria_expanded(!folded)
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
                     .p_0p5()
                     .rounded(theme.radius(Radius::Sm))
                     .cursor_pointer()
@@ -725,6 +739,14 @@ fn course_section(
             .child(
                 div()
                     .id(SharedString::from(format!("course-{course_id}")))
+                    .pressable(
+                        gpui_kit::Role::Link,
+                        short_course_name(&node.course.name),
+                        cx,
+                    )
+                    .rounded(theme.radius(Radius::Sm))
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
                     .flex_1()
                     .min_w_0()
                     .truncate()
@@ -766,6 +788,10 @@ fn course_section(
         section = section.child(
             div()
                 .id(SharedString::from(format!("assignment-{assignment_id}")))
+                .pressable(gpui_kit::Role::Link, assignment.name.clone(), cx)
+                .aria_selected(is_selected)
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
                 .ml_3()
                 .flex()
                 .items_center()

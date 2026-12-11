@@ -26,7 +26,11 @@ use tata_service::Service;
 
 use crate::{
     state::AppState,
-    views::{layout::Width, rubric_editor::RubricEditor, widgets::Page},
+    views::{
+        layout::Width,
+        rubric_editor::RubricEditor,
+        widgets::{Page, Pressable},
+    },
 };
 
 const NEW_PROMPT: &str =
@@ -494,6 +498,10 @@ impl Render for LibraryView {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("item-{name}")))
+                    .pressable(gpui_kit::Role::Button, name.clone(), cx)
+                    .aria_selected(selected)
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
                     .px_2()
                     .py_1()
                     .rounded(theme.radius(Radius::Md))

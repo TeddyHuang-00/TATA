@@ -21,7 +21,7 @@ use crate::{
         settings_form::{Level, Part, SettingsForm},
         setup::{SetupCard, SetupView},
         shell::logo,
-        widgets::Page,
+        widgets::{Page, Pressable},
     },
 };
 
@@ -331,6 +331,10 @@ impl Render for SettingsView {
             nav = nav.child(
                 div()
                     .id(SharedString::from(format!("settings-{}", section.label())))
+                    .pressable(gpui_kit::Role::Tab, section.label(), cx)
+                    .aria_selected(selected)
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
                     .px_3()
                     .py_1p5()
                     .rounded(theme.radius(Radius::Md))

@@ -132,6 +132,31 @@ pub const fn level_tone(index: usize, count: usize) -> Tone {
     }
 }
 
+/// Makes a clickable box work like a button: Tab reaches it, Enter and Space
+/// press it, and a screen reader says what it is. Call before `on_click`.
+pub trait Pressable: gpui_kit::StatefulInteractiveElement + Styled {
+    fn pressable(
+        self,
+        role: gpui_kit::Role,
+        label: impl Into<gpui_kit::SharedString>,
+        cx: &App,
+    ) -> Self {
+        let theme = cx.theme();
+        let (ring, fill) = (theme.colors.focus, theme.colors.hover);
+        self.role(role)
+            .aria_label(label)
+            .tab_index(0)
+            .cursor_pointer()
+            // The keyboard only: a click must not leave a ring behind.
+            .focus_visible(move |style| style.border_color(ring).bg(fill))
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+            })
+    }
+}
+
+impl<E: gpui_kit::StatefulInteractiveElement + Styled> Pressable for E {}
+
 /// A rating to pick: tinted by its tone, filled when chosen.
 pub fn rating_chip(
     id: gpui_kit::SharedString,
@@ -141,11 +166,14 @@ pub fn rating_chip(
     icon: Option<IconName>,
     cx: &App,
 ) -> gpui_kit::Stateful<Div> {
-    use gpui_kit::{InteractiveElement, prelude::FluentBuilder};
+    use gpui_kit::{InteractiveElement, StatefulInteractiveElement, prelude::FluentBuilder};
     let theme = cx.theme();
     let (fill, color) = tone_colors(tone, cx);
+    let text = text.into();
     div()
         .id(id)
+        .pressable(gpui_kit::Role::RadioButton, text.clone(), cx)
+        .aria_toggled(chosen.into())
         .flex()
         .flex_none()
         .items_center()
@@ -154,7 +182,6 @@ pub fn rating_chip(
         .px_3()
         .rounded(theme.radius(Radius::Md))
         .border_1()
-        .cursor_pointer()
         .text_size(theme.text_size(TextSize::Sm))
         .map(|d| {
             if chosen {
@@ -169,7 +196,7 @@ pub fn rating_chip(
             }
         })
         .when_some(icon, |d, icon| d.child(Icon::new(icon).size(IconSize::Sm)))
-        .child(text.into())
+        .child(text)
 }
 
 /// A badge that leads with an icon (Ely's `Badge` has none).

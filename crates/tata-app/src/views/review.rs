@@ -30,8 +30,8 @@ use crate::{
     views::{
         layout::Width,
         widgets::{
-            label, level_tone, message_block, points, rating_chip, short_duration, status_look,
-            status_tag, tag, tone_colors,
+            Pressable, label, level_tone, message_block, points, rating_chip, short_duration,
+            status_look, status_tag, tag, tone_colors,
         },
     },
 };
@@ -579,7 +579,7 @@ impl Render for ReviewView {
 
         // Unless the window is wide, the nav takes its own row, so the name
         // keeps room.
-        let header = if width != Width::Wide {
+        let header = if width < Width::Wide {
             div()
                 .flex()
                 .flex_col()
@@ -1200,6 +1200,14 @@ fn criteria_panel(
         if let Some(r) = reasoning {
             let header = div()
                 .id(SharedString::from(format!("cot-toggle-{}", c.criterion)))
+                .pressable(
+                    gpui_kit::Role::Button,
+                    format!("Model's reasoning for {}", c.criterion),
+                    cx,
+                )
+                .aria_expanded(expanded)
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
                 .flex()
                 .items_center()
                 .gap_1p5()

@@ -107,7 +107,7 @@ fn main() {
                     .observe_window_appearance(|window, _| window.refresh())
                     .detach();
                 cx.new(|cx| {
-                    let shell = views::shell::Shell::new(state, cx);
+                    let shell = views::shell::Shell::new(state, window, cx);
                     window.focus(shell.focus_handle(), cx);
                     shell
                 })

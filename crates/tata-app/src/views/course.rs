@@ -23,7 +23,7 @@ use crate::{
     views::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
-        widgets::{Page, label, tag},
+        widgets::{Page, Pressable, label, tag},
     },
 };
 
@@ -492,6 +492,14 @@ fn evidence_chips(
                     "ev-{row_id}-{}-{assignment}",
                     pair.map_or(0, |p| p.1)
                 )))
+                .pressable(
+                    gpui_kit::Role::Link,
+                    format!("{}, {:.0} % similar", e.assignment, e.similarity),
+                    cx,
+                )
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
+                .rounded(cx.theme().radius(Radius::Md))
                 .cursor_pointer()
                 .tooltip(Tooltip::text(format!(
                     "{} · {:.0} % similar · z {:.1}",
@@ -521,6 +529,15 @@ fn evidence_chips(
         chips = chips.child(
             div()
                 .id(SharedString::from(format!("ev-more-{}-{}", row.0, row.1)))
+                .pressable(
+                    gpui_kit::Role::Button,
+                    if open { "Show fewer" } else { "Show more" },
+                    cx,
+                )
+                .aria_expanded(open)
+                .border_1()
+                .border_color(gpui_kit::transparent_black())
+                .rounded(cx.theme().radius(Radius::Md))
                 .cursor_pointer()
                 .on_click(toggle)
                 .child(tag(
