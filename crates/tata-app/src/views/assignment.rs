@@ -187,6 +187,8 @@ struct RubricSyncPanel {
 
 /// A CSV of statuses on its way to Canvas.
 struct StatusImport {
+    /// The assignment it was read for; it is never sent to another.
+    key: AssignmentKey,
     file: String,
     preview: Result<tata_service::StatusBatch, String>,
     sending: bool,
@@ -244,7 +246,8 @@ impl AssignmentView {
             (state.selected, state.canvas_revision)
         };
         let key = selected.map(|(course_id, assignment_id)| (course_id, assignment_id, revision));
-        if key.is_some() && key != self.canvas.loaded_for && !self.canvas.loading {
+        // A read of another assignment does not hold this one up.
+        if key.is_some() && key != self.canvas.loaded_for {
             self.load_canvas(cx);
         }
     }
@@ -258,9 +261,16 @@ impl AssignmentView {
             self.canvas.error = Some("No workspace is open, so Canvas cannot be read.".to_owned());
             return;
         };
+        let target = Some((key.course_id, key.assignment_id, revision));
+        // Never show one assignment's rows on another's students.
+        if self.canvas.loaded_for.map(|(c, a, _)| (c, a))
+            != Some((key.course_id, key.assignment_id))
+        {
+            self.canvas = Canvas::default();
+        }
         self.canvas.loading = true;
         self.canvas.error = None;
-        self.canvas.loaded_for = Some((key.course_id, key.assignment_id, revision));
+        self.canvas.loaded_for = target;
         // Paint the saved rows now; the Canvas answer replaces them below.
         if let Ok(Some(rows)) = service.submissions_cached(key) {
             self.canvas.rows = rows;
@@ -273,7 +283,10 @@ impl AssignmentView {
                 let changes = service.submission_changes(key).map_err(|e| e.to_string())?;
                 Ok::<_, String>((rows, changes))
             },
-            |view: &mut Self, result, cx| {
+            move |view: &mut Self, result, cx| {
+                if view.canvas.loaded_for != target {
+                    return;
+                }
                 view.canvas.loading = false;
                 match result {
                     Ok((rows, changes)) => {
@@ -295,8 +308,13 @@ impl AssignmentView {
         };
         let revision = self.state.read(cx).revision;
         let target = Some((key.course_id, key.assignment_id, revision));
-        if self.sync.loaded_for == target || self.sync.busy {
+        let same = self.sync.loaded_for.map(|(c, a, _)| (c, a))
+            == Some((key.course_id, key.assignment_id));
+        if self.sync.loaded_for == target || (same && self.sync.busy) {
             return;
+        }
+        if !same {
+            self.sync = RubricSyncPanel::default();
         }
         self.sync.loaded_for = target;
         self.sync.armed = false;
@@ -309,7 +327,10 @@ impl AssignmentView {
         run_io(
             cx,
             async move { service.rubric_sync(key).await.map_err(|e| e.to_string()) },
-            |view: &mut Self, status, cx| {
+            move |view: &mut Self, status, cx| {
+                if view.sync.loaded_for != target {
+                    return;
+                }
                 view.sync.busy = false;
                 view.sync.status = Some(status);
                 cx.notify();
@@ -358,8 +379,10 @@ impl AssignmentView {
                 }
                 .map_err(|e| e.to_string())
             },
-            |view: &mut Self, result, cx| {
-                view.sync.busy = false;
+            move |view: &mut Self, result, cx| {
+                if view.key(cx) == Some(key) {
+                    view.sync.busy = false;
+                }
                 view.state.update(cx, |s, cx| {
                     match result {
                         Ok(text) => s.toast(
@@ -412,6 +435,7 @@ impl AssignmentView {
             Ok(requests) => requests,
             Err(e) => {
                 self.import = Some(StatusImport {
+                    key,
                     file,
                     preview: Err(e),
                     sending: false,
@@ -421,6 +445,7 @@ impl AssignmentView {
             }
         };
         self.import = Some(StatusImport {
+            key,
             file: file.clone(),
             preview: Err("Comparing with Canvas…".to_owned()),
             sending: true,
@@ -435,7 +460,12 @@ impl AssignmentView {
                     .map_err(|e| e.to_string())
             },
             move |view: &mut Self, preview, cx| {
+                // Cancelled, or another assignment is open now.
+                if view.import.as_ref().is_none_or(|i| i.key != key) {
+                    return;
+                }
                 view.import = Some(StatusImport {
+                    key,
                     file,
                     preview,
                     sending: false,
@@ -447,12 +477,14 @@ impl AssignmentView {
 
     /// Sends the previewed statuses; each is re-read from Canvas.
     fn send_status_csv(&mut self, cx: &mut Context<Self>) {
-        let (Some(key), Some(service)) = (self.key(cx), self.state.read(cx).service.clone()) else {
+        let Some(service) = self.state.read(cx).service.clone() else {
             return;
         };
         let Some(import) = self.import.as_mut() else {
             return;
         };
+        // Where it was previewed, whatever is open now.
+        let key = import.key;
         let Ok(batch) = &import.preview else {
             return;
         };
@@ -467,10 +499,13 @@ impl AssignmentView {
                     .await
                     .map_err(|e| e.to_string())
             },
-            |view: &mut Self, result, cx| {
+            move |view: &mut Self, result, cx| {
+                let shown = view.import.as_ref().is_some_and(|i| i.key == key);
                 match result {
                     Ok(batch) => {
-                        view.import = None;
+                        if shown {
+                            view.import = None;
+                        }
                         view.state.update(cx, |s, cx| {
                             s.toast(
                                 ely_core::feedback::Toast::new(format!(
@@ -482,7 +517,12 @@ impl AssignmentView {
                                 cx,
                             );
                         });
-                        view.load_canvas(cx);
+                        if view.key(cx) == Some(key) {
+                            view.load_canvas(cx);
+                        }
+                    }
+                    Err(e) if !shown => {
+                        view.state.update(cx, |s, cx| s.fail(&e, cx));
                     }
                     Err(e) => {
                         if let Some(import) = view.import.as_mut() {
@@ -528,6 +568,11 @@ impl AssignmentView {
     }
 
     fn refresh(&mut self, cx: &App) {
+        // A preview belongs to the assignment it was made for.
+        let open = self.key(cx);
+        if self.import.as_ref().is_some_and(|i| Some(i.key) != open) {
+            self.import = None;
+        }
         let state = self.state.read(cx);
         let Some(assignment) = state.selected_assignment() else {
             self.rows.clear();
