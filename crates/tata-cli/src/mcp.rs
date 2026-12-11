@@ -220,7 +220,8 @@ struct PublishParams {
     #[serde(default)]
     replace_rubric: bool,
     /// Also replace grades someone entered on Canvas by hand
-    /// (`hand_graded` in the plan).
+    /// (`hand_graded` in the plan) and scores on submissions Canvas does not
+    /// count as graded (`placeholders`).
     #[serde(default)]
     overwrite: bool,
     /// Leave students who never submitted as they are.
@@ -1012,7 +1013,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters past their due date marked missing). With confirm=false (default) nothing is sent: review the returned plan (blockers stop a send; hand_graded students are kept; ungraded_submitters submitted on Canvas but have no local grade, so fetch and grade them first), then call again with the same options plus confirm=true and its plan_id. A confirmed call verifies by re-reading Canvas. When rubric_mismatch is set, choose replace_rubric or no_rubric. grades_hidden says whether the assignment's grade posting policy is Manual: a send into an automatic one, or a change to a grade the student can already see, is refused (the instructor sets the policy or hides grades in Canvas; allow_unmuted only on their explicit request), and a send fails if Canvas released any posted grade to students (posted_at set). Posted grades stay hidden until the instructor releases them in Canvas after review.",
+        description = "Publish an assignment's grades to Canvas (rubric, scores, per-criterion comments; non-submitters past their due date marked missing). With confirm=false (default) nothing is sent: review the returned plan (blockers stop a send; hand_graded students and placeholders (a Canvas score on an ungraded submission) are kept unless overwrite; ungraded_submitters submitted on Canvas but have no local grade, so fetch and grade them first), then call again with the same options plus confirm=true and its plan_id. A confirmed call verifies by re-reading Canvas. When rubric_mismatch is set, choose replace_rubric or no_rubric. grades_hidden says whether the assignment's grade posting policy is Manual: a send into an automatic one, or a change to a grade the student can already see, is refused (the instructor sets the policy or hides grades in Canvas; allow_unmuted only on their explicit request), and a send fails if Canvas released any posted grade to students (posted_at set). Posted grades stay hidden until the instructor releases them in Canvas after review.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,

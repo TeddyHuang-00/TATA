@@ -2844,6 +2844,16 @@ impl Service {
                     planned: h.planned,
                 })
                 .collect(),
+            placeholders: plan
+                .placeholders
+                .iter()
+                .map(|p| PlaceholderRow {
+                    student_id: p.student_id,
+                    name: name(p.student_id),
+                    canvas: p.canvas,
+                    planned: p.planned,
+                })
+                .collect(),
             ungraded_submitters: plan
                 .ungraded_submitters
                 .iter()
@@ -3662,6 +3672,7 @@ fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) 
         plan.mark_missing.retain(|id| *id == student);
         plan.skipped.retain(|(id, _)| *id == student);
         plan.hand_graded.retain(|h| h.student_id == student);
+        plan.placeholders.retain(|p| p.student_id == student);
         plan.ungraded_submitters.retain(|s| s.student_id == student);
         plan.not_marked.retain(|(id, _)| *id == student);
         plan.late_deductions.retain(|id| *id == student);
@@ -3669,6 +3680,7 @@ fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) 
             && plan.mark_missing.is_empty()
             && plan.skipped.is_empty()
             && plan.hand_graded.is_empty()
+            && plan.placeholders.is_empty()
             && plan.ungraded_submitters.is_empty()
             && plan.not_marked.is_empty()
         {

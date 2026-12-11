@@ -28,6 +28,7 @@ nothing, and saves the plan under its options. Read these parts of it:
 | Held back (`skipped`) | Not on the roster, excused, no submission, not graded yet, or the rubric changed | List them with their reasons |
 | Submitted, no local grade (`ungraded_submitters`) | Canvas has a submission TATA has no grade for. This is also a blocker for a class send. | Fetch and grade them, then run the dry run again. `--student` still sends one graded student. |
 | Graded by hand (`hand_graded`) | Canvas has a score that TATA did not post | Kept. Mention them. Use `--overwrite` only on request. |
+| Placeholder (`placeholders`) | Canvas has a score (often 0) on a submission it does not count as graded | Kept. Tell the TA: nobody graded that attempt. `--overwrite --student <uid>` replaces it, on request. |
 | Mark missing (`mark_missing`) | Never submitted and past their own due date | These will be marked missing. Skip with `--no-mark-missing` if the TA prefers. |
 | Rubric | Reuses #id, attaches #id, creates one, or replaces #id | Point out a create or a replace |
 | `plan_id` | Covers every value above and the options | MCP: send it back with `confirm: true` |

@@ -696,6 +696,24 @@ fn report_view(
             ))
             .child(rows);
     }
+    if !report.placeholders.is_empty() {
+        let mut rows = list();
+        for p in &report.placeholders {
+            rows = rows.child(row(
+                p.name.clone(),
+                format!("Canvas {}", p.canvas),
+                format!("TATA {}", p.planned),
+            ));
+        }
+        column = column
+            .child(label(
+                IconName::OctagonAlert,
+                "Canvas score for an ungraded submission, kept (turn on “Replace grades entered \
+                 on Canvas” to send TATA's)",
+                cx,
+            ))
+            .child(rows);
+    }
     let names = |icon, title: String, items: Vec<String>, tone| {
         let mut chips = div().flex().flex_wrap().gap_1();
         for item in items {
@@ -893,7 +911,7 @@ fn options_view(
                  already posted), then check again.",
             ));
     }
-    if !report.hand_graded.is_empty() || options.overwrite {
+    if !report.hand_graded.is_empty() || !report.placeholders.is_empty() || options.overwrite {
         card = card
             .child(switch(
                 "publish-opt-overwrite",

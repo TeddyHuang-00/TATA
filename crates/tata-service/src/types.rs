@@ -839,7 +839,8 @@ pub struct PublishOptions {
     /// rubric.
     #[serde(default)]
     pub no_rubric: bool,
-    /// Post even over grades someone entered on Canvas by hand.
+    /// Post even over placeholder scores and grades someone entered on Canvas
+    /// by hand.
     #[serde(default)]
     pub overwrite: bool,
     /// Leave students who never submitted as they are, instead of marking
@@ -864,6 +865,18 @@ pub struct PublishOptions {
 /// A student whose Canvas grade was entered by hand, not by TATA.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct HandGradedRow {
+    pub student_id: u64,
+    pub name: String,
+    /// The score on Canvas now.
+    pub canvas: f64,
+    /// What TATA would post with `overwrite`.
+    pub planned: f64,
+}
+
+/// A student whose Canvas score belongs to a submission Canvas does not count
+/// as graded: an automatic 0, or a score left from before a resubmission.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct PlaceholderRow {
     pub student_id: u64,
     pub name: String,
     /// The score on Canvas now.
@@ -913,6 +926,10 @@ pub struct PublishReport {
     /// Graded on Canvas by hand; left alone unless `overwrite`.
     #[serde(default)]
     pub hand_graded: Vec<HandGradedRow>,
+    /// Canvas shows a score for a submission it does not count as graded
+    /// (often a 0); left alone unless `overwrite`.
+    #[serde(default)]
+    pub placeholders: Vec<PlaceholderRow>,
     /// Submitted on Canvas with no local grade. A confirmed send is refused
     /// while any remain; with `student`, only that student counts.
     #[serde(default)]

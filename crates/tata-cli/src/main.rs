@@ -246,7 +246,8 @@ enum Command {
         /// rubric.
         #[arg(long)]
         no_rubric: bool,
-        /// Also replace grades someone entered on Canvas by hand.
+        /// Also replace grades someone entered on Canvas by hand, and scores on
+        /// submissions Canvas does not count as graded.
         #[arg(long)]
         overwrite: bool,
         /// Do not mark students who never submitted as missing.
@@ -1409,6 +1410,12 @@ fn refused_send(r: &tata_service::PublishReport, one_student: bool) -> Option<St
             h.name, h.canvas
         )
     }));
+    why.extend(r.placeholders.iter().map(|p| {
+        format!(
+            "{}: Canvas {} for an ungraded submission; --overwrite --student {} replaces it",
+            p.name, p.canvas, p.student_id
+        )
+    }));
     if one_student {
         why.extend(
             r.not_marked
@@ -2169,6 +2176,18 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 for (who, why) in &r.not_marked {
                     println!("not marked missing {who}: {why}");
                 }
+                if !r.placeholders.is_empty() {
+                    println!(
+                        "kept, Canvas score for an ungraded submission (--overwrite --student \
+                         <uid> replaces it):"
+                    );
+                    for p in &r.placeholders {
+                        println!(
+                            "  {:<32} {} Canvas {} (TATA {})",
+                            p.name, p.student_id, p.canvas, p.planned
+                        );
+                    }
+                }
                 if !r.ungraded_submitters.is_empty() {
                     println!(
                         "submitted on Canvas, no local grade (fetch and grade before sending):"
@@ -2640,6 +2659,12 @@ mod tests {
                 .unwrap()
                 .contains("--overwrite")
         );
+
+        let placeholder = sent(&json!({"placeholders": [
+            {"student_id": 10, "name": "Ada", "canvas": 0.0, "planned": 9.5}
+        ]}));
+        let why = refused_send(&placeholder, true).unwrap();
+        assert!(why.contains("--overwrite --student 10"), "{why}");
 
         let not_due = sent(&json!({"not_marked": [["Alan", "not due yet"]]}));
         assert!(refused_send(&not_due, true).is_some(), "the named student");

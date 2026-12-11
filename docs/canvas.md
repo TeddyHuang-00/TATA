@@ -410,7 +410,9 @@ flowchart TD
     D -- yes --> E{Every rating fits the<br/>Canvas criteria?}
     E -- no --> X[Whole plan refused:<br/>'X' is not a rating of 'Y']
     E -- yes --> H{Canvas has a score that is not<br/>what TATA last posted,<br/>nor what it would post now?}
-    H -- "yes, no --overwrite" --> HG[Graded on Canvas by hand: kept]
+    H -- "yes, no --overwrite" --> H1{Canvas counts it<br/>as graded?}
+    H1 -- yes --> HG[Graded on Canvas by hand: kept]
+    H1 -- no --> PH[Placeholder score: kept]
     H -- "no, or --overwrite" --> P[Planned grade, marked as changing<br/>Canvas or already matching]
 
     N[Students without a current grade] --> N1[Skipped: the rubric changed after<br/>grading, or submitted but not graded yet]
@@ -435,6 +437,9 @@ Notes on the buckets:
 - **Graded by hand.** `canvas/publish.json` remembers the score TATA last posted for each student
   (kept across partial publishes). A Canvas score that is neither that nor the planned one was
   entered by someone else, so it is left alone and listed, until you choose to overwrite.
+- **Placeholder score.** Canvas shows a score, often 0, for a submission it does not count as graded
+  (never graded, or resubmitted since). It is kept like a hand grade, but listed apart because
+  nobody graded this attempt; `--overwrite --student <uid>` replaces it.
 - **Submitted, no local grade.** Read from Canvas when planning, so a submission TATA never fetched
   shows up. A send is refused until those students are fetched and graded; `--student` still sends
   one graded student.

@@ -495,6 +495,9 @@ pub struct Plan {
     /// Graded on Canvas with a score TATA did not post (someone entered it
     /// by hand): left alone unless the plan overwrites.
     pub hand_graded: Vec<HandGraded>,
+    /// Canvas shows a score for a submission it does not count as graded
+    /// (often a 0): left alone unless the plan overwrites.
+    pub placeholders: Vec<Placeholder>,
     /// Submitted on Canvas, but not among the grades the plan was made from.
     pub ungraded_submitters: Vec<UngradedSubmitter>,
     /// Never submitted: marked "missing" so Canvas's missing policy applies.
@@ -542,6 +545,17 @@ pub struct HandGraded {
     pub planned: f64,
 }
 
+/// A student whose Canvas score belongs to a submission Canvas does not count
+/// as graded: an automatic 0, or a score left from before a resubmission.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placeholder {
+    pub student_id: u64,
+    /// The score on Canvas now.
+    pub canvas: f64,
+    /// What TATA would post.
+    pub planned: f64,
+}
+
 /// Choices that shape a plan.
 #[allow(
     clippy::struct_excessive_bools,
@@ -551,7 +565,8 @@ pub struct HandGraded {
 pub struct PlanOptions {
     /// Scores only: no Canvas rubric is read, created, or verified.
     pub no_rubric: bool,
-    /// Post even over grades someone entered on Canvas by hand.
+    /// Post even over placeholder scores and grades someone entered on Canvas
+    /// by hand.
     pub overwrite: bool,
     /// The score TATA last posted for each student; a Canvas score that is
     /// not one of these was entered by someone else.
@@ -574,6 +589,7 @@ enum Placement {
     Post(PlannedGrade),
     Skip(String),
     Hand(HandGraded),
+    Placeholder(Placeholder),
 }
 
 fn place(
@@ -618,11 +634,20 @@ fn place(
             .get(&grade.student_id)
             .is_none_or(|posted| (posted - canvas).abs() > EPS)
     {
-        return Ok(Placement::Hand(HandGraded {
-            student_id: grade.student_id,
-            canvas,
-            planned: score,
-        }));
+        let student_id = grade.student_id;
+        return Ok(if sub.workflow_state == "graded" {
+            Placement::Hand(HandGraded {
+                student_id,
+                canvas,
+                planned: score,
+            })
+        } else {
+            Placement::Placeholder(Placeholder {
+                student_id,
+                canvas,
+                planned: score,
+            })
+        });
     }
     Ok(Placement::Post(PlannedGrade {
         student_id: grade.student_id,
@@ -776,6 +801,7 @@ pub async fn plan(
     let mut planned = Vec::new();
     let mut skipped = Vec::new();
     let mut hand_graded = Vec::new();
+    let mut placeholders = Vec::new();
     for grade in grades {
         match place(
             grade,
@@ -786,6 +812,7 @@ pub async fn plan(
             Placement::Post(row) => planned.push(row),
             Placement::Skip(why) => skipped.push((grade.student_id, why)),
             Placement::Hand(row) => hand_graded.push(row),
+            Placement::Placeholder(row) => placeholders.push(row),
         }
     }
     let ungraded_submitters = ungraded_submitters(&submissions, grades);
@@ -818,6 +845,7 @@ pub async fn plan(
         grades: planned,
         skipped,
         hand_graded,
+        placeholders,
         ungraded_submitters,
         mark_missing,
         not_marked,
@@ -1574,6 +1602,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_score_on_an_ungraded_submission_is_a_placeholder_not_a_hand_grade() {
+        let server = canvas_with(
+            false,
+            json!([{"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 0.0,
+                    "workflow_state": "submitted", "grade_matches_current_submission": false}]),
+        )
+        .await;
+        for write in ["POST", "PUT"] {
+            Mock::given(method(write))
+                .respond_with(ResponseTemplate::new(500))
+                .expect(0)
+                .mount(&server)
+                .await;
+        }
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        // Partial on "Load data" is 1.5 of 3: 8.5 of 10.
+        let grades = [grade(10, "partial", "correct")];
+        let options = PlanOptions {
+            no_rubric: true,
+            ..PlanOptions::default()
+        };
+        let kept = plan(&client, 1, 2, &rubric(), true, &grades, &options)
+            .await
+            .unwrap();
+        assert_eq!(kept.grades, Vec::new());
+        assert_eq!(kept.hand_graded, Vec::new(), "nobody graded it by hand");
+        assert_eq!(
+            kept.placeholders,
+            vec![Placeholder {
+                student_id: 10,
+                canvas: 0.0,
+                planned: 8.5
+            }]
+        );
+
+        let over = plan(
+            &client,
+            1,
+            2,
+            &rubric(),
+            true,
+            &grades,
+            &PlanOptions {
+                overwrite: true,
+                ..options
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!((over.grades.len(), over.placeholders.len()), (1, 0));
+        assert!(over.grades[0].differs);
+    }
+
+    #[tokio::test]
     async fn grades_entered_on_canvas_by_hand_are_kept_unless_overwritten() {
         let server = canvas(false).await;
         let client = CanvasClient::new(&server.uri(), "t").unwrap();
@@ -2109,6 +2191,7 @@ mod tests {
             }],
             skipped: Vec::new(),
             hand_graded: Vec::new(),
+            placeholders: Vec::new(),
             ungraded_submitters: Vec::new(),
             mark_missing: Vec::new(),
             not_marked: Vec::new(),

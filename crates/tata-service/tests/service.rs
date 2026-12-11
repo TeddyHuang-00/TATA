@@ -1105,6 +1105,80 @@ async fn a_class_send_is_refused_while_a_submitter_has_no_local_grade() {
     );
 }
 
+/// Canvas wrote 0 on a submission nobody graded.
+#[tokio::test]
+async fn a_plain_send_leaves_a_placeholder_score_alone() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 9.5}),
+            ),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "entered_score": 0.0,
+             "workflow_state": "submitted", "grade_matches_current_submission": false}
+        ])))
+        .mount(&canvas)
+        .await;
+    for write in ["PUT", "POST"] {
+        Mock::given(method(write))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&canvas)
+            .await;
+    }
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    for student in [None, Some(10)] {
+        let sent = publisher
+            .send_reviewed(
+                KEY,
+                PublishOptions {
+                    confirm: true,
+                    no_rubric: true,
+                    student,
+                    ..PublishOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&sent.placeholders).unwrap(),
+            json!([{"student_id": 10, "name": "Ada Lovelace", "canvas": 0.0, "planned": 9.5}])
+        );
+        assert!(sent.hand_graded.is_empty() && sent.grades.is_empty());
+        assert_eq!(sent.outcome.unwrap().posted, 0);
+    }
+    let replacing = publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                no_rubric: true,
+                overwrite: true,
+                student: Some(10),
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(replacing.placeholders.is_empty());
+    assert_eq!(replacing.grades[0].score, 9.5);
+}
+
 #[tokio::test]
 async fn publishing_lists_students_it_has_no_current_grade_for() {
     use wiremock::matchers::method;
