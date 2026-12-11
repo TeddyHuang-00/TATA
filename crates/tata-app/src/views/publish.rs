@@ -6,8 +6,9 @@ use std::time::Instant;
 use ely_core::{
     buttons::{Button, ButtonVariant},
     data_display::{Badge, Tone},
+    feedback::Toast,
     forms::Switch,
-    primitives::{Icon, IconName},
+    primitives::{Icon, IconName, Severity},
     theme::{ActiveTheme, ControlSize, IconSize, Radius, TextSize},
     typography::Caption,
 };
@@ -45,6 +46,10 @@ pub struct PublishView {
     checked_at: Option<Instant>,
     /// Why the page re-planned on its own (the plan changed before a send).
     notice: Option<String>,
+    /// Counts checks and sends, so an answer to an older one is not shown.
+    asked: u64,
+    /// The state revision the shown plan was made at.
+    planned_at: u64,
 }
 
 impl PublishView {
@@ -57,6 +62,8 @@ impl PublishView {
             options: PublishOptions::default(),
             checked_at: None,
             notice: None,
+            asked: 0,
+            planned_at: 0,
         }
     }
 
@@ -87,6 +94,9 @@ impl PublishView {
             return;
         };
         self.phase = Phase::Planning;
+        self.planned_at = self.state.read(cx).revision;
+        self.asked += 1;
+        let asked = self.asked;
         let options = PublishOptions {
             confirm: false,
             plan_id: None,
@@ -101,7 +111,11 @@ impl PublishView {
                     .await
                     .map_err(|e| e.to_string())
             },
-            |view: &mut Self, result, cx| {
+            move |view: &mut Self, result, cx| {
+                // Another assignment or other options were asked for since.
+                if view.asked != asked {
+                    return;
+                }
                 view.checked_at = Some(Instant::now());
                 view.phase = match result {
                     Ok(report) => Phase::Planned(Box::new(report)),
@@ -114,6 +128,10 @@ impl PublishView {
 
     /// Changes one choice and plans again with it.
     fn set_option(&mut self, change: impl FnOnce(&mut PublishOptions), cx: &mut Context<Self>) {
+        // A send keeps the choices it was confirmed with.
+        if matches!(self.phase, Phase::Sending(_)) {
+            return;
+        }
         change(&mut self.options);
         self.notice = None;
         self.plan(cx);
@@ -133,6 +151,13 @@ impl PublishView {
             ..self.options.clone()
         };
         self.phase = Phase::Sending(reviewed);
+        self.asked += 1;
+        let asked = self.asked;
+        let name = self
+            .state
+            .read(cx)
+            .selected_assignment()
+            .map_or_else(String::new, |a| a.name.clone());
         cx.notify();
         run_io(
             cx,
@@ -142,7 +167,18 @@ impl PublishView {
                     .await
                     .map_err(|e| e.to_string())
             },
-            |view: &mut Self, result, cx| {
+            move |view: &mut Self, result, cx| {
+                // The Students tab shows what Canvas has now.
+                view.state.update(cx, |s, cx| {
+                    s.canvas_revision += 1;
+                    cx.notify();
+                });
+                if view.asked != asked {
+                    // The TA moved on: say how it went without taking over.
+                    view.state
+                        .update(cx, |s, cx| s.toast(sent_toast(&name, &result), cx));
+                    return;
+                }
                 match result {
                     Ok(report) => view.phase = Phase::Sent(Box::new(report)),
                     // Something moved since the review: show the new plan
@@ -167,6 +203,18 @@ impl PublishView {
         cx.notify();
     }
 
+    /// Whether grades or settings changed here since the plan was made. A run
+    /// in progress changes them all the time, so it is waited out.
+    fn outdated(&self, cx: &App) -> bool {
+        let s = self.state.read(cx);
+        matches!(
+            self.phase,
+            Phase::Planned(_) | Phase::Armed(_) | Phase::Failed(_, false)
+        ) && s.revision != self.planned_at
+            && s.selected
+                .is_some_and(|(_, a)| !s.is_running(a) && s.running_elsewhere(a).is_none())
+    }
+
     fn checked(&self) -> Option<String> {
         let minutes = self.checked_at?.elapsed().as_secs() / 60;
         Some(match minutes {
@@ -189,6 +237,15 @@ impl Render for PublishView {
             }
             self.options.student = target.and_then(|t| t.2);
             self.planned_for = target;
+            self.plan(cx);
+        } else if self.outdated(cx) {
+            if matches!(self.phase, Phase::Armed(_)) {
+                self.notice = Some(
+                    "Grades or settings changed here, so the plan was made again. Read it before \
+                     sending."
+                        .to_owned(),
+                );
+            }
             self.plan(cx);
         }
         let theme = cx.theme();
@@ -357,6 +414,43 @@ fn send_label(changing: usize, missing: usize) -> String {
         (0, m) => format!("mark {m} missing"),
         (g, 0) => format!("send {g} grade(s)"),
         (g, m) => format!("send {g} grade(s) and mark {m} missing"),
+    }
+}
+
+/// Why there is nothing to send.
+const fn nothing_label(report: &PublishReport) -> &'static str {
+    if !report.grades.is_empty() {
+        "Canvas already has every grade shown here."
+    } else if report.hand_graded.is_empty() && report.placeholders.is_empty() {
+        "No grades to send yet. Grade this assignment first."
+    } else {
+        "Every grade here was entered on Canvas and is kept."
+    }
+}
+
+/// How a send went, for a TA who left the page meanwhile.
+fn sent_toast(name: &str, result: &Result<PublishReport, String>) -> Toast {
+    match result {
+        Ok(report) => {
+            let outcome = report.outcome.as_ref();
+            let matched = outcome.is_some_and(|o| o.mismatches.is_empty());
+            let toast = Toast::new(format!(
+                "{name}: sent {} grade(s)",
+                outcome.map_or(0, |o| o.posted)
+            ));
+            if matched {
+                toast
+                    .body("Read back from Canvas and matched.")
+                    .severity(Severity::Success)
+            } else {
+                toast
+                    .body("Canvas differs for some students. Open Publish to see them.")
+                    .severity(Severity::Warning)
+            }
+        }
+        Err(e) => Toast::new(format!("{name}: the send stopped"))
+            .body(e.clone())
+            .severity(Severity::Danger),
     }
 }
 
@@ -529,9 +623,7 @@ fn report_view(
                     .disabled(nothing || blocked || sending)
                     .on_click(cx.listener(|view, _, _, cx| view.arm(true, cx))),
                 )
-                .when(nothing, |d| {
-                    d.child(Caption::new("Canvas already has every grade shown here."))
-                })
+                .when(nothing, |d| d.child(Caption::new(nothing_label(report))))
                 .when(blocked && !nothing, |d| {
                     d.child(Caption::new("Resolve what is listed above first."))
                 }),
