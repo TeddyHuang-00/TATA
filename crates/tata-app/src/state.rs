@@ -364,6 +364,8 @@ pub struct AppState {
     pub course_page: Option<u64>,
     /// The library (rubrics, prompts, providers) is open.
     pub library_open: bool,
+    /// The page to go back to from Settings, the Library, or Setup.
+    return_to: Option<Place>,
     /// A problem opening the workspace, shown instead of the content.
     pub error: Option<String>,
     /// Bumped whenever grades change outside a job (TA overrides).
@@ -386,6 +388,15 @@ pub struct AppState {
     pub check_failures: BTreeMap<u64, String>,
     /// Which part of a course's page is showing.
     pub course_tab: CourseTab,
+}
+
+/// A page about a course: what is open on it.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    selected: Option<(u64, u64)>,
+    reviewing: Option<u64>,
+    comparing: Option<(u64, u64)>,
+    course_page: Option<u64>,
 }
 
 /// Progress of a course-wide similarity check.
@@ -441,6 +452,7 @@ impl AppState {
             comparing: None,
             course_page: None,
             library_open: false,
+            return_to: None,
             error: None,
             revision: 0,
             show_setup: false,
@@ -539,11 +551,41 @@ impl AppState {
 
     /// Opens Settings at `section`.
     pub fn open_settings(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.leave_page();
         self.settings = Some(section);
         self.library_open = false;
         self.show_setup = false;
+        cx.notify();
+    }
+
+    /// Puts the open course page aside for Settings, the Library, or Setup,
+    /// so shortcuts do not act on it unseen and closing them returns to it.
+    const fn leave_page(&mut self) {
+        if self.settings.is_none() && !self.library_open && !self.show_setup {
+            self.return_to = Some(Place {
+                selected: self.selected,
+                reviewing: self.reviewing,
+                comparing: self.comparing,
+                course_page: self.course_page,
+            });
+        }
         self.selected = None;
+        self.reviewing = None;
+        self.comparing = None;
         self.course_page = None;
+    }
+
+    /// Closes Settings, the Library, and Setup, back to the page before.
+    fn return_to_page(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.library_open = false;
+        self.show_setup = false;
+        if let Some(place) = self.return_to.take() {
+            self.selected = place.selected;
+            self.reviewing = place.reviewing;
+            self.comparing = place.comparing;
+            self.course_page = place.course_page;
+        }
         cx.notify();
     }
 
@@ -665,14 +707,16 @@ impl AppState {
             .map(|lock| lock.source)
     }
 
+    /// Opens Setup, or closes it back to the page before.
     pub fn open_setup(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.show_setup = open;
-        if open {
-            self.settings = None;
+        if !open {
+            self.return_to_page(cx);
+            return;
         }
-        if open {
-            self.library_open = false;
-        }
+        self.leave_page();
+        self.show_setup = true;
+        self.settings = None;
+        self.library_open = false;
         cx.notify();
     }
 
@@ -782,17 +826,18 @@ impl AppState {
         }
     }
 
-    /// Up one level: out of a review or comparison, then from a page to
-    /// its course, then to the start.
+    /// Up one level: out of Settings, the Library, or Setup to the page
+    /// before, out of a review or comparison, then from a page to its
+    /// course, then to the start.
     pub fn back(&mut self, cx: &mut Context<Self>) {
+        if self.settings.is_some() || self.library_open || self.show_setup {
+            self.return_to_page(cx);
+            return;
+        }
         if self.reviewing.is_some() {
             self.reviewing = None;
         } else if self.comparing.is_some() {
             self.comparing = None;
-        } else if self.settings.is_some() || self.library_open || self.show_setup {
-            self.settings = None;
-            self.library_open = false;
-            self.show_setup = false;
         } else if let Some((course_id, _)) = self.selected {
             self.selected = None;
             self.course_page = Some(course_id);
@@ -880,10 +925,9 @@ impl AppState {
 
     /// Opens the library of rubrics, prompts, and providers.
     pub fn open_library(&mut self, cx: &mut Context<Self>) {
+        self.leave_page();
         self.settings = None;
         self.library_open = true;
-        self.selected = None;
-        self.course_page = None;
         self.show_setup = false;
         cx.notify();
     }
@@ -895,6 +939,7 @@ impl AppState {
         self.course_page = Some(course_id);
         self.selected = None;
         self.reviewing = None;
+        self.comparing = None;
         self.show_setup = false;
         cx.notify();
     }
