@@ -278,6 +278,10 @@ pub struct AssignmentView {
     canvas: Canvas,
     /// Table columns the TA hid; Student is always shown.
     hidden: BTreeSet<Column>,
+    /// The class results show every criterion (remembered).
+    details: bool,
+    /// Assignment and tab at the last render, to start a new one at the top.
+    shown: Option<(u64, AssignmentTab)>,
     /// Finds students by name (made on first render).
     find: Option<Entity<TextInput>>,
     /// The page's scroll position, and the find field in it.
@@ -346,6 +350,8 @@ impl AssignmentView {
             analysis: None,
             canvas: Canvas::default(),
             import: None,
+            details: Preferences::load().class_details,
+            shown: None,
             find: None,
             find_anchor: ScrollAnchor::for_handle(scroll.clone()),
             scroll,
@@ -895,6 +901,11 @@ impl Render for AssignmentView {
         let Some(assignment) = state.selected_assignment().cloned() else {
             return div().into_any_element();
         };
+        let here = Some((assignment.id, self.state.read(cx).tab));
+        if self.shown != here {
+            self.shown = here;
+            self.scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+        }
         let find = self.find_field(assignment.id, window, cx);
         let state = self.state.read(cx);
         let course = state
@@ -1001,7 +1012,7 @@ impl Render for AssignmentView {
                     .children(sync_strip(&self.sync, cx))
                     .child(status)
                     .when_some(self.analysis.as_ref(), |page, a| {
-                        page.child(insights(a, cx))
+                        page.child(insights(a, self.details, cx))
                     })
                     .child(canvas_bar(&self.canvas, &self.hidden, cx))
                     .when_some(self.import.as_ref(), |page, import| {
@@ -1185,8 +1196,34 @@ fn header(
 }
 
 /// Class results at a glance: spread and how each criterion went.
-fn insights(a: &tata_service::Analysis, cx: &App) -> impl IntoElement {
+fn insights(
+    a: &tata_service::Analysis,
+    details: bool,
+    cx: &Context<AssignmentView>,
+) -> impl IntoElement {
     let theme = cx.theme();
+    let toggle = Button::new(
+        "class-details",
+        if details {
+            "Hide criteria"
+        } else {
+            "Show criteria"
+        },
+    )
+    .icon(if details {
+        IconName::ChevronUp
+    } else {
+        IconName::ChevronDown
+    })
+    .size(ControlSize::Sm)
+    .variant(ButtonVariant::Ghost)
+    .on_click(cx.listener(|view, _, _, cx| {
+        view.details = !view.details;
+        let mut prefs = Preferences::load();
+        prefs.class_details = view.details;
+        prefs.save();
+        cx.notify();
+    }));
     let mut bands = div().flex().flex_wrap().gap_1();
     for (band, n) in a.bands.iter().filter(|(_, n)| *n > 0) {
         bands = bands.child(tag(
@@ -1204,7 +1241,14 @@ fn insights(a: &tata_service::Analysis, cx: &App) -> impl IntoElement {
         .rounded(theme.radius(Radius::Lg))
         .border_1()
         .border_color(theme.colors.border)
-        .child(label(IconName::ChartColumn, "Class results", cx))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(label(IconName::ChartColumn, "Class results", cx))
+                .child(toggle),
+        )
         .child(
             div()
                 .flex()
@@ -1228,7 +1272,7 @@ fn insights(a: &tata_service::Analysis, cx: &App) -> impl IntoElement {
                 ))
                 .child(bands),
         );
-    for c in &a.criteria {
+    for c in a.criteria.iter().filter(|_| details) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let full = c.full_credit.clamp(0.0, 100.0) as u32;
         let mut ratings = div().flex().flex_wrap().gap_1();

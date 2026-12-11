@@ -119,7 +119,7 @@ grading state, and score. Hover a warning to see what conversion noticed; hover 
 full message. **Statuses from a CSV…** sets late, missing, extended, or excused for many students
 at once from lines of `uid,status[,days]`: each row is shown next to Canvas first, and nothing is
 sent until you press Set. **Export** (header) writes every grade as JSON to `export/` and the class
-report to `logs/`. **Class results** show the mean, median, range, grade bands, and how each criterion
+report to `logs/`. **Class results** show the mean, median, range, and grade bands; **Show criteria** adds how each criterion
 went.
 
 Above the table, type a name to find a student (press **/**), or list only those **Not graded**,

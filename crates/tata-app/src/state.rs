@@ -61,6 +61,9 @@ pub struct Preferences {
     /// Students-table columns the user hid; Student is always shown.
     #[serde(default)]
     pub hidden_student_columns: Vec<String>,
+    /// Class results show how each criterion went.
+    #[serde(default)]
+    pub class_details: bool,
 }
 
 /// Limits for the draggable widths.
@@ -84,6 +87,7 @@ impl Default for Preferences {
             panel_width: None,
             panel_height: None,
             hidden_student_columns: Vec::new(),
+            class_details: false,
         }
     }
 }
