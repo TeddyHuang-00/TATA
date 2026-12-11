@@ -46,8 +46,9 @@ PDFs, Word files, slides, and web pages into text, grades each student, and scor
 progress as it goes. Run it again and only what changed is redone: a new prompt regrades, a late
 submission is processed on its own. Class results show the spread and how every criterion went.
 
-Works with a **local model through [Ollama](https://ollama.com)** (free and private) or any
-OpenAI-compatible service.
+Works with a **local model through [Ollama](https://ollama.com)** (free and private), any
+OpenAI-compatible service, or the **Claude or ChatGPT plan** you already pay for, through Claude Code
+or Codex.
 
 ### Review every grade, change any of them
 
@@ -141,7 +142,12 @@ You also need a language model:
   model (e.g. `ollama pull qwen3:14b`). TATA finds it automatically.
 - **Cloud:** any OpenAI-compatible service. In **Settings → Models**, pick the provider from the
   list (its address is filled in), paste the key (kept in your system keyring), choose a model from
-  the ones the provider offers, and press **Test**.
+  the ones the provider offers, and press **Test**. Coding plans with an API key (Z.AI, Kimi,
+  Alibaba, Volcengine, and others) are in the list too.
+- **Your Claude or ChatGPT plan:** install [Claude Code](https://code.claude.com) or
+  [Codex](https://developers.openai.com/codex) and sign in once. Then pick **Claude Code** or **Codex**
+  in **Settings → Models**. TATA runs the tool on your computer with its tools turned off, and
+  grading counts against the plan's usage limits.
 
 ## 🚀 First run
 

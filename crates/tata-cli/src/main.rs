@@ -816,7 +816,15 @@ async fn model(root: &std::path::Path, action: ModelAction, json: bool) -> Resul
                     "Saved {} ({} at {}, {}).",
                     m.name, m.model, m.base_url, m.mode
                 );
-                if m.key.is_none() {
+                if let Some(agent) = tata_core::provider::Agent::from_url(&m.base_url) {
+                    println!(
+                        "It runs {} signed in to your plan (run `{}` once to sign in). \
+                         Then: tata model test {}",
+                        agent.label(),
+                        agent.program(),
+                        m.name
+                    );
+                } else if m.key.is_none() {
                     println!(
                         "If it needs a key: tata secret set {}. Then: tata model test {}",
                         m.name, m.name

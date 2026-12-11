@@ -111,6 +111,58 @@ pub struct Draft {
     pub unstated: Vec<String>,
 }
 
+/// Where structured requests go: an OpenAI-compatible server, or a coding
+/// agent on the TA's plan.
+enum Llm {
+    Http(OpenAIClient),
+    Agent(crate::agent::Agent, String),
+}
+
+impl Llm {
+    fn new(provider: &Provider, api_key: Option<String>) -> Result<Self, RubricGenError> {
+        Ok(match provider.agent() {
+            Some(agent) => Self::Agent(agent, provider.model.clone()),
+            None => Self::Http(client(provider, api_key)?),
+        })
+    }
+
+    /// One reply of type `T` to `message`, under `system`.
+    async fn extract<T: Instructor + Send + 'static>(
+        &self,
+        system: &str,
+        message: &str,
+    ) -> Result<T, RubricGenError> {
+        let llm = |e: &dyn std::fmt::Display| RubricGenError::Llm(e.to_string());
+        match self {
+            Self::Http(client) => client
+                .with_system(system)
+                .extract(message)
+                .await
+                .map_err(|e| llm(&e)),
+            Self::Agent(agent, model) => {
+                let schema = T::try_schema().map_err(|e| llm(&e))?.to_json();
+                let request = crate::agent::Request {
+                    system: system.to_owned(),
+                    user: message.to_owned(),
+                    images: Vec::new(),
+                    schema: Some(crate::agent::strict(schema)),
+                };
+                let answer =
+                    crate::agent::run(*agent, model, &request, crate::grader::REQUEST_TIMEOUT)
+                        .await
+                        .map_err(|e| llm(&e))?;
+                let value = answer
+                    .value
+                    .or_else(|| crate::grader::extract_json(&answer.text))
+                    .ok_or_else(|| llm(&"the reply was not JSON"))?;
+                let reply: T = serde_json::from_value(value).map_err(|e| llm(&e))?;
+                reply.validate().map_err(|e| llm(&e))?;
+                Ok(reply)
+            }
+        }
+    }
+}
+
 fn client(provider: &Provider, api_key: Option<String>) -> Result<OpenAIClient, RubricGenError> {
     // Keyless local servers: rstructor's local constructor sends no auth
     // header.
@@ -139,13 +191,9 @@ pub async fn draft_rubric(
     api_key: Option<String>,
     assignment: &str,
 ) -> Result<Draft, RubricGenError> {
-    let client = client(provider, api_key)?;
+    let llm = Llm::new(provider, api_key)?;
     let prompt = format!("Assignment Description:\n{assignment}");
-    let audit: UnstatedParameters = client
-        .with_system(PARAMETER_PROMPT)
-        .extract(&prompt)
-        .await
-        .map_err(|e| RubricGenError::Llm(e.to_string()))?;
+    let audit: UnstatedParameters = llm.extract(PARAMETER_PROMPT, &prompt).await?;
     let mut message = prompt;
     if !audit.unstated_parameters.is_empty() {
         message.push_str(
@@ -156,11 +204,7 @@ pub async fn draft_rubric(
             let _ = writeln!(message, "- {line}");
         }
     }
-    let draft: DraftRubric = client
-        .with_system(RUBRIC_PROMPT)
-        .extract(&message)
-        .await
-        .map_err(|e| RubricGenError::Llm(e.to_string()))?;
+    let draft: DraftRubric = llm.extract(RUBRIC_PROMPT, &message).await?;
     let rubric = Rubric {
         criteria: draft
             .criterion
@@ -270,17 +314,13 @@ pub async fn fill_gaps(
     if gaps.is_empty() {
         return Ok((rubric, Vec::new()));
     }
-    let client = client(provider, api_key)?;
+    let llm = Llm::new(provider, api_key)?;
     let message = format!(
         "Assignment Description:\n{assignment}\n\nRubric:\n{}\nWrite notes for: {}",
         rubric_text(&rubric),
         gaps.join("; ")
     );
-    let filled: FilledRubric = client
-        .with_system(FILL_PROMPT)
-        .extract(&message)
-        .await
-        .map_err(|e| RubricGenError::Llm(e.to_string()))?;
+    let filled: FilledRubric = llm.extract(FILL_PROMPT, &message).await?;
     let names = merge_notes(&mut rubric, gaps, filled)?;
     Ok((rubric, names))
 }

@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use tata_core::{
     edit::TomlFile,
-    provider::{Provider, StructuredMode},
+    provider::{Agent, Provider, StructuredMode},
     workspace::LibraryKind,
 };
 use tata_llm::{catalog::Preset, probe::TestReport};
@@ -469,7 +469,8 @@ impl ModelsView {
                     cx.notify();
                 });
             });
-        let needs_key = editor.preset.as_ref().is_none_or(|p| !p.local);
+        let agent = Agent::from_url(editor.base_url.read(cx).text());
+        let needs_key = agent.is_none() && editor.preset.as_ref().is_none_or(|p| !p.local);
         let key_hint = editor
             .preset
             .as_ref()
@@ -526,6 +527,15 @@ impl ModelsView {
                         |p| format!("{} · {}", p.name, p.base_url),
                     )),
                 ))
+                .when_some(agent, |d, agent| {
+                    d.child(Caption::new(format!(
+                        "TATA runs {} on this computer, signed in to your own plan, with its \
+                         tools turned off. Install it, then run {} once in a terminal to sign in. Grading \
+                         counts against the plan's usage limits.",
+                        agent.label(),
+                        agent.program()
+                    )))
+                })
                 .child(
                     div()
                         .flex()
@@ -536,11 +546,13 @@ impl ModelsView {
                             Input::new(&editor.name).into_any_element(),
                             None,
                         )))
-                        .child(div().flex_1().min_w(px(260.)).child(field(
-                            "Server address",
-                            Input::new(&editor.base_url).into_any_element(),
-                            None,
-                        ))),
+                        .when(agent.is_none(), |d| {
+                            d.child(div().flex_1().min_w(px(260.)).child(field(
+                                "Server address",
+                                Input::new(&editor.base_url).into_any_element(),
+                                None,
+                            )))
+                        }),
                 )
                 .when(needs_key, |d| {
                     d.child(field(
@@ -582,29 +594,29 @@ impl ModelsView {
                         ),
                 )
                 .children(load_status.map(Caption::new))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_4()
-                        .child(div().w(px(260.)).child(
-                            field(
+                .when(agent.is_none(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_4()
+                            .child(div().w(px(260.)).child(field(
                                 "Structured output",
                                 mode.into_any_element(),
                                 known.as_ref().map(|k| {
                                     format!("Recommended for this model: {}", k.mode.label())
                                 }),
-                            ),
-                        ))
-                        .child(div().w(px(220.)).child(field(
-                            "Temperature",
-                            temperature.into_any_element(),
-                            Some(format!(
-                                "{:.1} (0 grades most consistently)",
-                                editor.temperature
-                            )),
-                        ))),
-                )
+                            )))
+                            .child(div().w(px(220.)).child(field(
+                                "Temperature",
+                                temperature.into_any_element(),
+                                Some(format!(
+                                    "{:.1} (0 grades most consistently)",
+                                    editor.temperature
+                                )),
+                            ))),
+                    )
+                })
                 .children(editor.error.clone().map(|e| {
                     div()
                         .p_2()
@@ -667,6 +679,14 @@ impl Render for ModelsView {
             let provider = ws.provider(name);
             let is_default = default.as_deref() == Some(name.as_str());
             let (detail, key) = match &provider {
+                Ok(p) if p.agent().is_some() => (
+                    format!(
+                        "{} · {} on this computer",
+                        p.model,
+                        p.agent().map_or("", |a| a.label())
+                    ),
+                    "uses your plan",
+                ),
                 Ok(p) => {
                     let local =
                         p.base_url.contains("localhost") || p.base_url.contains("127.0.0.1");

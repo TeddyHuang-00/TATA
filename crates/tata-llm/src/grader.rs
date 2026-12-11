@@ -86,6 +86,8 @@ pub enum GradeError {
     TooLong,
     #[error("cannot set up grading: {0}")]
     Setup(String),
+    #[error("{0}")]
+    Agent(String),
 }
 
 /// Grades submissions against one rubric with one provider.
@@ -271,6 +273,33 @@ impl Grader {
 
     /// One chat completion, with retries for transient failures.
     async fn complete(&self, messages: &[Value]) -> Result<Reply, GradeError> {
+        if let Some(agent) = self.provider.agent() {
+            let request = crate::agent::Request::from_chat(&self.request_body(messages));
+            let run = || crate::agent::run(agent, &self.provider.model, &request, REQUEST_TIMEOUT);
+            // A failed turn (a plan's brief hiccup, a reply flagged by
+            // mistake) often goes through the second time.
+            let answer = match run().await {
+                Err(crate::agent::AgentError::Failed { message, .. }) => {
+                    tracing::warn!(message, "agent failed; trying once more");
+                    tokio::time::sleep(self.backoff).await;
+                    run().await
+                }
+                other => other,
+            }
+            .map_err(|e| GradeError::Agent(e.to_string()))?;
+            let raw = answer
+                .value
+                .as_ref()
+                .map_or_else(|| answer.text.clone(), Value::to_string);
+            return Ok(Reply {
+                value: answer.value.or_else(|| extract_json(&answer.text)),
+                raw,
+                usage: Usage {
+                    prompt_tokens: answer.prompt_tokens,
+                    completion_tokens: answer.completion_tokens,
+                },
+            });
+        }
         let url = format!(
             "{}/chat/completions",
             self.provider.base_url.trim_end_matches('/')
@@ -417,7 +446,7 @@ fn is_supported_image(mime: &str) -> bool {
 }
 
 /// Parses a JSON object from model text, tolerating code fences and prose.
-fn extract_json(text: &str) -> Option<Value> {
+pub(crate) fn extract_json(text: &str) -> Option<Value> {
     let trimmed = text.trim();
     if let Ok(value @ Value::Object(_)) = serde_json::from_str(trimmed) {
         return Some(value);

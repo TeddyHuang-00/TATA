@@ -8,6 +8,7 @@ use serde_json::json;
 use tata_core::provider::Provider;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+const AGENT_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Eq, thiserror::Error, PartialEq)]
 pub enum ProbeError {
@@ -23,6 +24,8 @@ pub enum ProbeError {
     Http { status: u16, message: String },
     #[error("the provider's answer could not be read: {0}")]
     Unreadable(String),
+    #[error("{0}")]
+    Agent(String),
 }
 
 /// A model that answered.
@@ -89,6 +92,9 @@ async fn check(
 
 /// The models the provider offers (`GET /models`), sorted.
 pub async fn list_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<String>, ProbeError> {
+    if let Some(agent) = crate::agent::Agent::from_url(base_url) {
+        return Ok(crate::agent::models(agent).await);
+    }
     let response = authorize(client()?.get(url(base_url, "models")), api_key)
         .send()
         .await
@@ -120,6 +126,20 @@ pub async fn list_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<St
 /// Asks the model for a one-word reply.
 pub async fn test(provider: &Provider, api_key: Option<&str>) -> Result<TestReport, ProbeError> {
     let started = Instant::now();
+    if let Some(agent) = provider.agent() {
+        let request = crate::agent::Request {
+            user: "Reply with the single word OK.".to_owned(),
+            ..crate::agent::Request::default()
+        };
+        // Agents start slower than an API: they load their own instructions.
+        crate::agent::run(agent, &provider.model, &request, AGENT_TIMEOUT)
+            .await
+            .map_err(|e| ProbeError::Agent(e.to_string()))?;
+        return Ok(TestReport {
+            millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            model: provider.model.clone(),
+        });
+    }
     let request = client()?
         .post(url(&provider.base_url, "chat/completions"))
         .json(&json!({

@@ -66,6 +66,7 @@ tata rubric draft 12345/67890 --save-as lab-3
 tata rename 12345/67890 "Lab 1"           # a local name (Canvas keeps its own)
 tata remove 12345/67890                   # out of TATA (importing brings it back)
 tata model presets deepseek               # provider presets
+tata model add claude --preset claude-code --model sonnet  # the TA's Claude plan, via Claude Code
 tata model available deepseek             # models the server offers
 tata model test deepseek                  # a one-word request
 tata model add deepseek --preset deepseek --model deepseek-chat  # again: keeps its key (same server)

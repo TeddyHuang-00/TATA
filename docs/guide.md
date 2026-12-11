@@ -98,6 +98,13 @@ Settings → **Models** lists the language models TATA can use.
 
 - **Add a model**: pick a provider from the list (its address is filled in), paste the key if it
   needs one (kept in the keyring), choose a model from what the provider offers, and **Test**.
+- **Your Claude or ChatGPT plan**: pick **Claude Code** or **Codex** as the provider. TATA runs
+  that tool on this computer (install it and sign in once by running `claude` or `codex` in a
+  terminal), with its shell, files, web, and plugins turned off, so text in a submission cannot
+  make it do anything but answer. No key is needed; grading counts against the plan's usage
+  limits, so keep **Students graded at once** modest. Model `default` lets the tool choose.
+  Coding plans that come with an API key (Z.AI, Kimi, Alibaba, Volcengine, …) are ordinary
+  providers in the list.
 - **Make default** sets the workspace default; courses and assignments can choose another.
 - Local models are free and private but slow on large rubrics. Keep **Students graded at once** low
   (1–2) for a local server; raise it for cloud services.

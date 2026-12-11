@@ -34,7 +34,8 @@ const OPENAI_COMPATIBLE: &[(&str, &str)] = &[
     ("cerebras", "https://api.cerebras.ai/v1"),
 ];
 
-/// Servers that run on this computer; listed first, no key needed.
+/// Servers that run on this computer, and coding agents signed in to the
+/// TA's plan; listed first, no key needed.
 const LOCAL: &[(&str, &str, &str)] = &[
     (
         "ollama",
@@ -52,6 +53,12 @@ const LOCAL: &[(&str, &str, &str)] = &[
         "llama.cpp server (this computer)",
         "http://localhost:8080/v1",
     ),
+    (
+        "claude-code",
+        "Claude Code (your Claude plan)",
+        "cli:claude",
+    ),
+    ("codex", "Codex (your ChatGPT plan)", "cli:codex"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -334,6 +341,10 @@ mod tests {
         let presets = catalog.presets();
         assert!(presets.len() > 50, "{} presets", presets.len());
         assert_eq!(presets[0].id, "ollama", "local servers first");
+        let claude = presets.iter().position(|p| p.id == "claude-code").unwrap();
+        assert!(presets[claude].local, "an agent needs no key");
+        assert_eq!(presets[claude].base_url, "cli:claude");
+        assert_eq!(presets[claude + 1].base_url, "cli:codex");
         let openai = presets.iter().find(|p| p.id == "openai").unwrap();
         assert_eq!(openai.base_url, "https://api.openai.com/v1");
         assert_eq!(openai.key_env.as_deref(), Some("OPENAI_API_KEY"));

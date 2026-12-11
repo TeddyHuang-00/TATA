@@ -9205,6 +9205,7 @@ dependencies = [
  "serde_json",
  "struct-llm",
  "tata-core",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

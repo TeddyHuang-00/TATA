@@ -19,8 +19,9 @@ serde.workspace = true
 serde_json.workspace = true
 struct-llm.workspace = true
 tata-core.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
 tracing.workspace = true
 
 [dev-dependencies]

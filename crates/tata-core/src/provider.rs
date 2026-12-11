@@ -10,6 +10,9 @@
 //! api_key = "${DEEPSEEK_API_KEY}"   # optional; ${VAR} reads the environment
 //! temperature = 0.0                 # optional
 //! ```
+//!
+//! `base_url = "cli:claude"` or `"cli:codex"` grades with a coding agent's
+//! command-line tool instead, signed in to the TA's own plan (see [`Agent`]).
 
 use std::path::Path;
 
@@ -41,6 +44,50 @@ impl StructuredMode {
             Self::ToolCall => "Tool call",
             Self::JsonSchema => "JSON schema",
             Self::Json => "JSON",
+        }
+    }
+}
+
+/// A coding agent whose command-line tool TATA runs, signed in to the TA's
+/// own plan (a Claude or a `ChatGPT` subscription), in place of an API.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Agent {
+    /// Claude Code (`claude -p`).
+    ClaudeCode,
+    /// OpenAI Codex (`codex exec`).
+    Codex,
+}
+
+impl Agent {
+    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
+
+    /// The address a provider file gives for it.
+    pub const fn url(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "cli:claude",
+            Self::Codex => "cli:codex",
+        }
+    }
+
+    /// The agent an address names, if it names one.
+    pub fn from_url(url: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|a| a.url().eq_ignore_ascii_case(url.trim()))
+    }
+
+    /// The program to run.
+    pub const fn program(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
         }
     }
 }
@@ -99,8 +146,14 @@ impl Provider {
     /// Field-level problems, for inline display.
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if !(self.base_url.starts_with("http://") || self.base_url.starts_with("https://")) {
-            out.push("base_url must start with http:// or https://".to_owned());
+        if !(self.base_url.starts_with("http://")
+            || self.base_url.starts_with("https://")
+            || self.agent().is_some())
+        {
+            out.push(
+                "base_url must start with http:// or https:// (or be cli:claude or cli:codex)"
+                    .to_owned(),
+            );
         }
         if self.model.trim().is_empty() {
             out.push("model cannot be empty".to_owned());
@@ -121,9 +174,17 @@ impl Provider {
             .map(|key| resolve_placeholders(key, env))
     }
 
-    /// Whether this looks like a local, keyless server (Ollama, LM Studio,
-    /// llama.cpp).
+    /// The coding agent this runs through, when it is one.
+    pub fn agent(&self) -> Option<Agent> {
+        Agent::from_url(&self.base_url)
+    }
+
+    /// Whether this needs no API key: a server on this computer (Ollama, LM
+    /// Studio, llama.cpp), or a coding agent signed in to a plan.
     pub fn is_local(&self) -> bool {
+        if self.agent().is_some() {
+            return true;
+        }
         let host = self
             .base_url
             .split("://")

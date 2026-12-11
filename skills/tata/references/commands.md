@@ -34,7 +34,7 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 | `tata rubric push T [--yes]` **W** | `push_rubric_to_canvas` (`confirm`) | A dry run unless confirmed. Notes go only with `publish.sync_descriptions`. |
 | `tata prompt show|save` | `get_prompt`, `save_prompt` | |
 | `tata library list|rename|delete` | `rename_library_item`, `delete_library_item` | Delete is refused while an item is in use |
-| `tata model presets|available|test|add|default` | `list_model_presets`, `list_catalog_models`, `list_available_models`, `test_model`, `save_model` | Keys are never accepted. Give `--key-env VAR`, or ask the TA to run `tata secret set`. Re-adding a model keeps its key. |
+| `tata model presets|available|test|add|default` | `list_model_presets`, `list_catalog_models`, `list_available_models`, `test_model`, `save_model` | Keys are never accepted. Give `--key-env VAR`, or ask the TA to run `tata secret set`. Re-adding a model keeps its key. Presets `claude-code` and `codex` run those tools on the TA's own plan (no key; the TA signs in to them once). |
 | `tata config show|set|reset [COURSE[/ASSIGNMENT]] key [value]` | `get_settings`, `set_setting` (`value: null` resets) | Levels: workspace < course < assignment |
 
 ## Grading and review
