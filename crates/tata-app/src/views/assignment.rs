@@ -34,7 +34,7 @@ use crate::{
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
         similarity::SimilarityView,
-        widgets::{Page, label, points, status_look, status_tag, tag, tone_colors},
+        widgets::{Page, label, points, short_duration, status_look, status_tag, tag, tone_colors},
     },
 };
 
@@ -1480,7 +1480,7 @@ fn table(
                             .id(SharedString::from(format!("status-{student_id}")))
                             .flex()
                             .min_w_0()
-                            .tooltip(Tooltip::text("no row"))
+                            .tooltip(Tooltip::text("Not read from Canvas yet"))
                             .child(
                                 Icon::new(IconName::Minus)
                                     .size(IconSize::Sm)
@@ -1491,7 +1491,7 @@ fn table(
                 }
                 Column::Deducted => column_box(Column::Deducted)
                     .text_size(theme.text_size(TextSize::Sm))
-                    .child(fact.map_or_else(
+                    .child(fact.filter(|fact| fact.points_deducted > 0.0).map_or_else(
                         || "—".to_owned(),
                         |fact| format!("{:.1}", fact.points_deducted),
                     ))
@@ -1996,8 +1996,12 @@ fn log_lines(
         .map(|line| ChangeLine {
             when: ago(now, line.at),
             who: name_of(line.student_id),
-            field: line.field.clone(),
-            value: format!("{} → {}", json_text(&line.old), json_text(&line.new)),
+            field: field_name(&line.field).to_owned(),
+            value: format!(
+                "{} → {}",
+                logged_text(&line.field, &line.old),
+                logged_text(&line.field, &line.new)
+            ),
         })
         .collect()
 }
@@ -2021,7 +2025,8 @@ fn drift_note(row: &SubmissionRow) -> Option<String> {
     if row.status != "late" && row.points_deducted > 0.0 {
         Some(format!(
             "Canvas deducts {:.1} point(s) while the status is '{}'",
-            row.points_deducted, row.status
+            row.points_deducted,
+            status_look(&row.status).2
         ))
     } else if row.status == "missing" && row.content_score.is_some() {
         Some("Graded here, but Canvas counts no submission".to_owned())
@@ -2029,6 +2034,26 @@ fn drift_note(row: &SubmissionRow) -> Option<String> {
         Some("Canvas says late but counts no lateness".to_owned())
     } else {
         None
+    }
+}
+
+/// A logged field as the table names it.
+fn field_name(field: &str) -> &str {
+    match field {
+        "status" => "Status",
+        "seconds_late" => "Lateness",
+        "points_deducted" => "Deducted",
+        other => other,
+    }
+}
+
+/// A logged value as the table shows it.
+fn logged_text(field: &str, value: &serde_json::Value) -> String {
+    match (field, value.as_str(), value.as_i64()) {
+        ("status", Some(status), _) => status_look(status).2.to_owned(),
+        ("seconds_late", _, Some(0)) => "none".to_owned(),
+        ("seconds_late", _, Some(seconds)) => short_duration(seconds),
+        _ => json_text(value),
     }
 }
 
@@ -2097,16 +2122,18 @@ mod tests {
     #[test]
     fn the_log_is_empty_when_new_and_newest_first_after() {
         assert!(log_lines(&[], 0, |_| String::new()).is_empty());
-        let lines = log_lines(
-            &[logged(100, "status"), logged(200, "seconds_late")],
-            260,
-            |_| "Ada Lovelace".to_owned(),
-        );
+        let mut lateness = logged(200, "seconds_late");
+        lateness.old = serde_json::json!(0);
+        lateness.new = serde_json::json!(43_200);
+        let lines = log_lines(&[logged(100, "status"), lateness], 260, |_| {
+            "Ada Lovelace".to_owned()
+        });
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].field, "seconds_late");
-        assert_eq!(lines[0].value, "none → late");
+        assert_eq!(lines[0].field, "Lateness");
+        assert_eq!(lines[0].value, "none → 12 h");
         assert_eq!(lines[0].when, "1 min ago");
-        assert_eq!(lines[1].field, "status");
+        assert_eq!(lines[1].field, "Status");
+        assert_eq!(lines[1].value, "On time → Late");
         assert_eq!(lines[1].who, "Ada Lovelace");
     }
 

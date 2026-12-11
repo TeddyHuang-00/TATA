@@ -30,7 +30,8 @@ use crate::{
     views::{
         layout::Width,
         widgets::{
-            label, level_tone, message_block, points, rating_chip, status_tag, tag, tone_colors,
+            label, level_tone, message_block, points, rating_chip, short_duration, status_look,
+            status_tag, tag, tone_colors,
         },
     },
 };
@@ -1412,7 +1413,11 @@ fn status_card(
             .child(
                 Button::new(
                     "late-confirm",
-                    format!("Confirm: set status {} for {}", draft.status, loaded.name),
+                    format!(
+                        "Confirm: set {} to {}",
+                        loaded.name,
+                        status_words(&draft.status, days_to_seconds(draft.days))
+                    ),
                 )
                 .icon(IconName::Send)
                 .variant(ButtonVariant::Primary)
@@ -1469,13 +1474,7 @@ fn status_card(
                 .items_center()
                 .gap_2()
                 .child(Badge::new("Canvas verified").tone(Tone::Success))
-                .child(Caption::new(format!(
-                    "{} · {} s late · {:.1} pts deducted · final {}",
-                    after.status,
-                    after.seconds_late,
-                    after.points_deducted,
-                    points(after.final_score)
-                )))
+                .child(Caption::new(outcome_words(after)))
                 .into_any_element(),
         ),
         Some(Err(e)) => Some(
@@ -1541,15 +1540,39 @@ fn days_to_seconds(days: f64) -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
-/// The armed plan in words: "status none → late · `seconds_late_override` …".
-fn preview(before: &SubmissionRow, status: &str, days: f64) -> String {
-    match days_to_seconds(days) {
-        Some(seconds) if status == "late" => format!(
-            "status {} → late · seconds_late_override {} → {seconds}",
-            before.status, before.seconds_late
-        ),
-        _ => format!("status {} → {status}", before.status),
+/// A status as a TA says it: "On time", "Late by 12 h".
+fn status_words(status: &str, seconds: Option<u64>) -> String {
+    let name = status_look(status).2;
+    match seconds.and_then(|s| i64::try_from(s).ok()) {
+        Some(s) if status == "late" && s > 0 => format!("{name} by {}", short_duration(s)),
+        _ => name.to_owned(),
     }
+}
+
+/// The planned change in words: "On time → Late by 12 h".
+fn preview(before: &SubmissionRow, status: &str, days: f64) -> String {
+    let now = status_words(&before.status, u64::try_from(before.seconds_late).ok());
+    let then = status_words(status, days_to_seconds(days));
+    if now == then {
+        format!("{now} (no change)")
+    } else {
+        format!("{now} → {then}")
+    }
+}
+
+/// What Canvas answered: "Late by 12 h · 2.0 points deducted · final 78.0".
+fn outcome_words(after: &SubmissionRow) -> String {
+    let mut parts = vec![status_words(
+        &after.status,
+        u64::try_from(after.seconds_late).ok(),
+    )];
+    if after.points_deducted > 0.0 {
+        parts.push(format!("{:.1} points deducted", after.points_deducted));
+    }
+    if after.final_score.is_some() {
+        parts.push(format!("final {}", points(after.final_score)));
+    }
+    parts.join(" · ")
 }
 
 #[cfg(test)]
@@ -1592,13 +1615,23 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_names_the_override_only_for_late() {
+    fn the_preview_counts_days_only_for_late() {
         let before = row("none", 0, 0.0);
+        assert_eq!(preview(&before, "late", 0.5), "On time → Late by 12 h");
+        assert_eq!(preview(&before, "excused", 0.5), "On time → Excused");
+        assert_eq!(preview(&before, "none", 0.5), "On time (no change)");
+    }
+
+    #[test]
+    fn the_outcome_leaves_out_what_is_nothing() {
+        let late = row("late", 43_200, 2.0);
         assert_eq!(
-            preview(&before, "late", 0.5),
-            "status none → late · seconds_late_override 0 → 43200"
+            outcome_words(&late),
+            "Late by 12 h · 2.0 points deducted · final 78.0"
         );
-        assert_eq!(preview(&before, "excused", 0.5), "status none → excused");
+        let mut excused = row("excused", 0, 0.0);
+        excused.final_score = None;
+        assert_eq!(outcome_words(&excused), "Excused");
     }
 
     #[test]

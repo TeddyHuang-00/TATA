@@ -238,7 +238,7 @@ pub fn status_tag(status: &str, seconds: i64, cx: &App) -> Div {
 
 /// Seconds as one unit: the largest whose tenth still reads, with no `2.0`.
 #[allow(clippy::cast_precision_loss)]
-fn short_duration(seconds: i64) -> String {
+pub fn short_duration(seconds: i64) -> String {
     let (value, unit) = match seconds {
         ..=90 => return format!("{seconds} s"),
         91..3_600 => (seconds as f64 / 60.0, "min"),
