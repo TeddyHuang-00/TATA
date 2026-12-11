@@ -310,28 +310,43 @@ impl SetupView {
     }
 
     fn set_default_provider(&self, name: &str, cx: &mut Context<Self>) {
-        if let Some(pipeline) = &self.state.read(cx).pipeline {
-            let _ =
-                TomlFile::open(pipeline.workspace.root().join("tata.toml")).and_then(|mut f| {
-                    f.set("grading", "provider", name)?;
-                    f.save()
-                });
-        }
+        let Some(pipeline) = self.state.read(cx).pipeline.clone() else {
+            return;
+        };
+        let saved =
+            TomlFile::open(pipeline.workspace.root().join("tata.toml")).and_then(|mut f| {
+                f.set("grading", "provider", name)?;
+                f.save()
+            });
+        self.written(saved.map_err(|e| e.to_string()), cx);
+    }
+
+    /// After a settings file was written: everything reads it again, or the
+    /// TA hears why it could not be.
+    fn written(&self, saved: Result<(), String>, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            match saved {
+                Ok(()) => s.revision += 1,
+                Err(e) => s.fail(&e, cx),
+            }
+            cx.notify();
+        });
         cx.notify();
     }
 
     fn set_ollama_model(&self, model: &str, cx: &mut Context<Self>) {
-        if let Some(pipeline) = &self.state.read(cx).pipeline {
-            let path = pipeline
-                .workspace
-                .library_path(LibraryKind::Provider, "ollama");
-            let _ = TomlFile::open(path).and_then(|mut f| {
-                // Provider files are flat: keys live at the top level.
-                f.set_top("model", model);
-                f.save()
-            });
-        }
-        cx.notify();
+        let Some(pipeline) = self.state.read(cx).pipeline.clone() else {
+            return;
+        };
+        let path = pipeline
+            .workspace
+            .library_path(LibraryKind::Provider, "ollama");
+        let saved = TomlFile::open(path).and_then(|mut f| {
+            // Provider files are flat: keys live at the top level.
+            f.set_top("model", model);
+            f.save()
+        });
+        self.written(saved.map_err(|e| e.to_string()), cx);
     }
 }
 
@@ -524,7 +539,12 @@ impl Render for SetupView {
                 .child(e.clone())
                 .into_any_element(),
         };
-        let canvas = card("1 · Connect Canvas", connected, cx)
+        // In Settings the card stands alone, so it has no number.
+        let title = match self.only {
+            Some(SetupCard::Canvas) => "Connect Canvas",
+            None => "1 · Connect Canvas",
+        };
+        let canvas = card(title, connected, cx)
             .child(
                 div()
                     .flex()
@@ -680,7 +700,40 @@ impl Render for SetupView {
                     import = import.child(match &self.assignments {
                         None => Caption::new("Loading assignments…").into_any_element(),
                         Some(Err(e)) => Caption::new(e.clone()).into_any_element(),
+                        Some(Ok(list)) if list.is_empty() => {
+                            Caption::new("This course has no assignments yet.").into_any_element()
+                        }
                         Some(Ok(list)) => {
+                            let left: Vec<_> = list
+                                .iter()
+                                .filter(|a| !imported.contains(&a.id))
+                                .map(|a| tata_service::AssignmentKey {
+                                    course_id: course.id,
+                                    assignment_id: a.id,
+                                })
+                                .collect();
+                            let importing = left
+                                .iter()
+                                .any(|k| self.state.read(cx).importing.contains(&k.assignment_id));
+                            let import_all = (left.len() > 1).then(|| {
+                                let state = self.state.clone();
+                                let label = if importing {
+                                    format!("Importing, {} left…", left.len())
+                                } else {
+                                    format!("Import all {}", left.len())
+                                };
+                                div().flex().child(
+                                    Button::new("import-all", label)
+                                        .size(ControlSize::Sm)
+                                        .icon(IconName::Download)
+                                        .variant(ButtonVariant::Secondary)
+                                        .disabled(importing)
+                                        .on_click(move |_, _, cx| {
+                                            let keys = left.clone();
+                                            state.update(cx, |s, cx| s.import(keys, cx));
+                                        }),
+                                )
+                            });
                             let mut rows = div()
                                 .id("import-list")
                                 .flex()
@@ -750,10 +803,10 @@ impl Render for SetupView {
                                                 move |_, _, cx| {
                                                     state.update(cx, |s, cx| {
                                                         s.import(
-                                                            tata_service::AssignmentKey {
+                                                            vec![tata_service::AssignmentKey {
                                                                 course_id,
                                                                 assignment_id: aid,
-                                                            },
+                                                            }],
                                                             cx,
                                                         );
                                                     });
@@ -762,7 +815,13 @@ impl Render for SetupView {
                                         ),
                                 );
                             }
-                            rows.into_any_element()
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .children(import_all)
+                                .child(rows)
+                                .into_any_element()
                         }
                     });
                 }

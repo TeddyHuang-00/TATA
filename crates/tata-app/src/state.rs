@@ -5,7 +5,11 @@
 //! running (or last ran). Pipeline work runs on the tokio runtime; its events
 //! come back over a channel and are folded into the state on the UI thread.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use ely_core::{
     feedback::{Toast, Toaster},
@@ -726,17 +730,25 @@ impl AppState {
         cx.notify();
     }
 
-    /// Adds a Canvas course and one of its assignments to the workspace.
-    /// Imports a Canvas assignment the way the CLI and MCP do: Canvas is
-    /// asked for the course and assignment, then the folders are created.
-    pub fn import(&mut self, key: tata_service::AssignmentKey, cx: &mut Context<Self>) {
+    /// Imports Canvas assignments the way the CLI and MCP do, one after the
+    /// other: Canvas is asked for the course and assignment, then the
+    /// folders are created.
+    pub fn import(&mut self, keys: Vec<tata_service::AssignmentKey>, cx: &mut Context<Self>) {
+        let fresh = keys
+            .into_iter()
+            .filter(|key| self.importing.insert(key.assignment_id))
+            .collect();
+        cx.notify();
+        self.import_next(fresh, cx);
+    }
+
+    fn import_next(&self, mut keys: VecDeque<tata_service::AssignmentKey>, cx: &Context<Self>) {
+        let Some(key) = keys.pop_front() else {
+            return;
+        };
         let Some(service) = self.service.clone() else {
             return;
         };
-        if !self.importing.insert(key.assignment_id) {
-            return;
-        }
-        cx.notify();
         run_io(
             cx,
             async move {
@@ -751,6 +763,7 @@ impl AppState {
                     state.fail(&e, cx);
                 }
                 state.reload(cx);
+                state.import_next(keys, cx);
             },
         );
     }
