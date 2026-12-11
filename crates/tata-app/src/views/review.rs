@@ -577,8 +577,9 @@ impl Render for ReviewView {
         };
         let count = |p: usize| Caption::new(format!("{} of {}", p + 1, loaded.order.len()));
 
-        // Narrow windows: the nav takes its own row, so the name keeps room.
-        let header = if stacked {
+        // Unless the window is wide, the nav takes its own row, so the name
+        // keeps room.
+        let header = if width != Width::Wide {
             div()
                 .flex()
                 .flex_col()
