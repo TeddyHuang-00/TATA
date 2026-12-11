@@ -162,6 +162,12 @@ enum Command {
         /// The new name.
         name: String,
     },
+    /// Take a course (`12345`) or assignment (`12345/67890`) out of TATA.
+    /// Canvas is not touched; grades are kept, and importing brings it back.
+    Remove {
+        /// A course id, or course/assignment ids.
+        target: String,
+    },
     /// Run pipeline stages (default: fetch, convert, grade, score).
     Run {
         target: AssignmentKey,
@@ -1232,6 +1238,18 @@ fn print_rubric_hint(target: AssignmentKey, info: &tata_service::CanvasRubricInf
     }
 }
 
+/// `12345` (a course) or `12345/67890` (an assignment of it).
+fn course_or_assignment(target: &str) -> anyhow::Result<(u64, Option<AssignmentKey>)> {
+    if target.contains('/') {
+        let key: AssignmentKey = target.parse().map_err(|e: String| anyhow::anyhow!(e))?;
+        return Ok((key.course_id, Some(key)));
+    }
+    let id = target.trim().parse().map_err(|_| {
+        anyhow::anyhow!("expected a course id or <course id>/<assignment id>, got '{target}'")
+    })?;
+    Ok((id, None))
+}
+
 fn print_assignment(s: &tata_service::AssignmentStatus) {
     println!("{} ({})", s.name, s.key);
     let g = &s.grading;
@@ -1743,22 +1761,30 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         }
         Command::Rename { target, name } => {
             let service = open(&root, Source::Cli)?;
-            if target.contains('/') {
-                let key: AssignmentKey = target.parse().map_err(|e: String| anyhow::anyhow!(e))?;
-                service.rename_assignment(key, &name)?;
-            } else {
-                let id: u64 = target.trim().parse().map_err(|_| {
-                    anyhow::anyhow!(
-                        "expected a course id or <course id>/<assignment id>, got '{target}'"
-                    )
-                })?;
-                service.rename_course(id, &name)?;
+            match course_or_assignment(&target)? {
+                (_, Some(key)) => service.rename_assignment(key, &name)?,
+                (id, None) => service.rename_course(id, &name)?,
             }
             emit(
                 json,
                 &serde_json::json!({ "target": target, "name": name.trim() }),
                 |_| {
                     println!("Renamed {target} to '{}'.", name.trim());
+                },
+            )?;
+        }
+        Command::Remove { target } => {
+            let service = open(&root, Source::Cli)?;
+            let moved = match course_or_assignment(&target)? {
+                (_, Some(key)) => service.remove_assignment(key)?,
+                (id, None) => service.remove_course(id)?,
+            };
+            emit(
+                json,
+                &serde_json::json!({ "target": target, "moved_to": moved }),
+                |_| {
+                    println!("Removed {target}; import it again to get it back.");
+                    println!("Its files are in {}.", moved.display());
                 },
             )?;
         }

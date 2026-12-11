@@ -251,6 +251,11 @@ impl Workspace {
             return Ok(existing);
         }
         let dir = self.root.join("courses").join(id.to_string());
+        let removed = self.removed_dir(id).join(COURSE_FILE);
+        if removed.is_file() && !dir.join(COURSE_FILE).exists() {
+            move_path(&removed, &dir.join(COURSE_FILE))?;
+            return self.course(id);
+        }
         let header = CourseHeader {
             id,
             name: name.to_owned(),
@@ -295,6 +300,17 @@ impl Workspace {
             return Ok(existing);
         }
         let dir = course.dir.join(id.to_string());
+        let removed = self.removed_dir(course.id).join(id.to_string());
+        if removed.join(ASSIGNMENT_FILE).is_file() && !dir.exists() {
+            move_path(&removed, &dir)?;
+            let header: AssignmentHeader = read_header(&dir.join(ASSIGNMENT_FILE), "assignment")?;
+            return Ok(Assignment {
+                id,
+                course_id: course.id,
+                name: header.name,
+                dir,
+            });
+        }
         let header = AssignmentHeader {
             id,
             name: name.to_owned(),
@@ -309,6 +325,45 @@ impl Workspace {
             name: name.to_owned(),
             dir,
         })
+    }
+
+    /// Where removed courses and assignments wait, as `<course>/<assignment>`.
+    fn removed_dir(&self, course_id: u64) -> PathBuf {
+        self.state_dir().join("removed").join(course_id.to_string())
+    }
+
+    /// Takes an assignment out of the workspace: its folder moves to
+    /// `.tata/removed`, and adding it again brings it back. Returns where
+    /// it went.
+    pub fn remove_assignment(&self, assignment: &Assignment) -> Result<PathBuf, WorkspaceError> {
+        let dest = free_path(
+            &self
+                .removed_dir(assignment.course_id)
+                .join(assignment.id.to_string()),
+        );
+        move_path(&assignment.dir, &dest)?;
+        Ok(dest)
+    }
+
+    /// Takes a course and its assignments out of the workspace, as
+    /// [`Self::remove_assignment`] does.
+    pub fn remove_course(&self, course: &Course) -> Result<PathBuf, WorkspaceError> {
+        for assignment in self.assignments(course)? {
+            self.remove_assignment(&assignment)?;
+        }
+        let dest = self.removed_dir(course.id);
+        // The course file goes last: until then the course is still listed,
+        // so a move that failed half way can be repeated.
+        let mut rest = Vec::new();
+        for entry in fs::read_dir(&course.dir).map_err(io_at(&course.dir))? {
+            rest.push(entry.map_err(io_at(&course.dir))?.file_name());
+        }
+        rest.sort_by_key(|name| name == COURSE_FILE);
+        for name in rest {
+            move_path(&course.dir.join(&name), &free_path(&dest.join(&name)))?;
+        }
+        fs::remove_dir(&course.dir).map_err(io_at(&course.dir))?;
+        Ok(dest)
     }
 
     /// Effective settings for an assignment (workspace < course < assignment).
@@ -469,6 +524,26 @@ fn write_new(path: &Path, contents: &str) -> Result<(), WorkspaceError> {
     fs::rename(&tmp, path).map_err(io_at(path))
 }
 
+/// Moves a file or folder within the workspace, creating parent folders.
+fn move_path(from: &Path, to: &Path) -> Result<(), WorkspaceError> {
+    let parent = to.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(io_at(parent))?;
+    fs::rename(from, to).map_err(io_at(from))
+}
+
+/// `path`, or with a number added when something is already there.
+fn free_path(path: &Path) -> PathBuf {
+    let mut free = path.to_owned();
+    let mut n = 2;
+    while free.exists() {
+        let mut name = path.file_name().unwrap_or_default().to_owned();
+        name.push(format!("-{n}"));
+        free = path.with_file_name(name);
+        n += 1;
+    }
+    free
+}
+
 fn subdirs(dir: &Path) -> Result<Vec<PathBuf>, WorkspaceError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -577,6 +652,36 @@ mod tests {
         assert_eq!(s.grading.rubric.as_deref(), Some("example"));
         assert_eq!(s.missing_for_grading(), Vec::<&str>::new());
         assert_eq!(lab.raw_dir(), lab.dir.join("raw"));
+    }
+
+    #[test]
+    fn removed_items_come_back_when_added_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let course = ws.add_course(1, "Course").unwrap();
+        let lab = ws.add_assignment(&course, 2, "Lab").unwrap();
+        ws.add_assignment(&course, 3, "Exam").unwrap();
+        fs::write(lab.dir.join("notes.md"), "mine").unwrap();
+
+        let dest = ws.remove_assignment(&lab).unwrap();
+        assert!(dest.starts_with(tmp.path().join(".tata/removed")));
+        assert_eq!(ws.assignments(&course).unwrap().len(), 1);
+        let again = ws.add_assignment(&course, 2, "ignored").unwrap();
+        assert_eq!(again, lab);
+        assert_eq!(
+            fs::read_to_string(lab.dir.join("notes.md")).unwrap(),
+            "mine"
+        );
+
+        fs::write(course.dir.join("extra.txt"), "x").unwrap();
+        ws.remove_course(&course).unwrap();
+        assert_eq!(ws.courses().unwrap(), vec![]);
+        assert_eq!(ws.add_course(1, "ignored").unwrap(), course);
+        assert_eq!(ws.assignments(&course).unwrap(), vec![], "one at a time");
+        assert_eq!(ws.add_assignment(&course, 2, "ignored").unwrap(), lab);
+        // Removed twice: nothing is overwritten.
+        fs::create_dir_all(tmp.path().join(".tata/removed/1/2")).unwrap();
+        assert!(ws.remove_assignment(&lab).unwrap().ends_with("2-2"));
     }
 
     #[test]

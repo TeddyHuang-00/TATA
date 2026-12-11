@@ -64,6 +64,7 @@ tata library rename rubric lab-3 lab-3-final
 tata library delete prompt tone           # refused while an assignment uses it
 tata rubric draft 12345/67890 --save-as lab-3
 tata rename 12345/67890 "Lab 1"           # a local name (Canvas keeps its own)
+tata remove 12345/67890                   # out of TATA (importing brings it back)
 tata model presets deepseek               # provider presets
 tata model available deepseek             # models the server offers
 tata model test deepseek                  # a one-word request
@@ -111,6 +112,7 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `import_assignment` | write | Add a Canvas assignment to the workspace |
 | `get_grading_setup`, `set_grading_setup` | read / write | Rubric, model, prompts, parallelism, visual grading |
 | `rename` | write | A local name for a course or assignment |
+| `remove` | write | Take a course or assignment out of TATA; importing it again brings it back |
 | `assignment_status` | read | Every student: late/missing, stage state and errors, score, edits with their source, reviewed or not |
 | `course_progress` | read | Each assignment of a course: submitted, graded, reviewed, sent, mean |
 | `get_submission` | read | The Markdown the model grades, plus file and image names |

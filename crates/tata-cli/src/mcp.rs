@@ -97,6 +97,20 @@ struct StudentTarget {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct RemoveParams {
+    /// Canvas course id.
+    course_id: u64,
+    /// Canvas assignment id; omit to remove the course and all its assignments.
+    assignment_id: Option<u64>,
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
+struct Removed {
+    /// Folder the files were moved to.
+    moved_to: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct ReviewParams {
     course_id: u64,
     assignment_id: u64,
@@ -575,6 +589,26 @@ impl TataMcp {
             None => self.service.rename_course(p.course_id, &p.name),
         };
         ok(done.map(|()| p))
+    }
+
+    #[tool(
+        description = "Take an assignment, or (omit assignment_id) a course with all its assignments, out of TATA. Only when the TA asks. Canvas is not touched; files move to the workspace's .tata/removed, grades and edits are kept, and importing again brings them back.",
+        annotations(destructive_hint = true)
+    )]
+    async fn remove(&self, Parameters(p): Parameters<RemoveParams>) -> ToolResult<Removed> {
+        let course_id = p.course_id;
+        let done = p.assignment_id.map_or_else(
+            || self.service.remove_course(course_id),
+            |assignment_id| {
+                self.service.remove_assignment(AssignmentKey {
+                    course_id,
+                    assignment_id,
+                })
+            },
+        );
+        ok(done.map(|dir| Removed {
+            moved_to: dir.display().to_string(),
+        }))
     }
 
     #[tool(

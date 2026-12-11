@@ -941,6 +941,40 @@ impl AppState {
         self.reload(cx);
     }
 
+    /// Takes a course or assignment out of TATA; importing it again brings it
+    /// back.
+    pub fn remove(&mut self, target: RenameTarget, cx: &mut Context<Self>) {
+        let Some(service) = &self.service else { return };
+        let name = self.name_of(target).unwrap_or_default();
+        let result = match target {
+            RenameTarget::Course(c) => service.remove_course(c),
+            RenameTarget::Assignment(c, a) => service.remove_assignment(AssignmentKey {
+                course_id: c,
+                assignment_id: a,
+            }),
+        };
+        match result {
+            Ok(_) => {
+                self.reviewing = None;
+                self.comparing = None;
+                self.selected = None;
+                self.course_page = match target {
+                    RenameTarget::Course(_) => None,
+                    RenameTarget::Assignment(c, _) => Some(c),
+                };
+                self.toast(
+                    Toast::new(format!("Removed {name}"))
+                        .body("Import it again to get it back, grades included.")
+                        .severity(Severity::Success),
+                    cx,
+                );
+            }
+            Err(e) => self.fail(&e.to_string(), cx),
+        }
+        self.revision += 1;
+        self.reload(cx);
+    }
+
     pub fn selected_assignment(&self) -> Option<&Assignment> {
         let (course_id, assignment_id) = self.selected?;
         self.courses

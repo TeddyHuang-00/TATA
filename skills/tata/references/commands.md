@@ -17,6 +17,7 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 | `tata assignments COURSE [--module M] [--search TEXT]` | `list_canvas_assignments` (`module`, `search`) | M is a module id or a unique part of its name |
 | `tata import T [T…]` / `tata import COURSE --search TEXT [--module M] [--yes]` | `import_assignment` | Local only. `--yes` is needed when a filter matches several assignments. |
 | `tata rename T|COURSE "Name"` | `rename` | The name in TATA only. Canvas keeps its own. |
+| `tata remove T|COURSE` | `remove` | Only when the TA asks. Canvas is not touched, and importing again brings it back, grades included. |
 
 ## Setup, library, models, settings
 

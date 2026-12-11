@@ -203,6 +203,10 @@ similarity defaults (including the rating labels students see on Canvas), and Ab
 updates). Course and assignment pages have the same
 grading and similarity fields as forms; **Reset to …** returns a field to the level above.
 
+At the bottom of a course's or assignment's Settings, **Remove** takes it out of TATA. Nothing
+changes on Canvas, and importing it again brings it back with its grades and edits. Its files wait
+in `.tata/removed` in the workspace; delete that folder to be rid of them for good.
+
 ## Keyboard shortcuts
 
 Press **?** in the app for this list. Letter keys work when no text field has focus.

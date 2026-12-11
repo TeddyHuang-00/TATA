@@ -524,6 +524,29 @@ async fn analyze_writes_json_and_markdown_artifacts() {
 }
 
 #[tokio::test]
+async fn a_removed_assignment_keeps_its_grades() {
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let store = tata_core::store::Store::open(&dir.path().join(".tata/state.db")).unwrap();
+    store.lock_run(2, Source::Cli, 1).unwrap();
+    let err = service.remove_assignment(KEY).unwrap_err().to_string();
+    assert!(err.contains("running"), "{err}");
+    store.unlock_run(2, 1).unwrap();
+
+    service.remove_assignment(KEY).unwrap();
+    assert!(matches!(
+        service.grade(KEY, 10),
+        Err(ServiceError::NotFound(_))
+    ));
+    let ws = Workspace::open(dir.path()).unwrap();
+    let course = ws.course(1).unwrap();
+    ws.add_assignment(&course, 2, "Lab").unwrap();
+    assert_eq!(service.grade(KEY, 10).unwrap().total, 10.0);
+    service.remove_course(1).unwrap();
+    assert!(service.workspace_status().unwrap().courses.is_empty());
+}
+
+#[tokio::test]
 async fn export_reuses_the_effective_grade_with_its_override() {
     let (dir, _llm, service) = fixture().await;
     graded(&service).await;

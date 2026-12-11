@@ -4,7 +4,7 @@
 //! level above gives.
 
 use ely_core::{
-    buttons::{Button, ButtonVariant},
+    buttons::{Button, ButtonVariant, ConfirmButton, ConfirmMode},
     forms::{Choice, Input, InputEvent, MultiSelect, Select, Slider, Stepper, Switch, TextInput},
     theme::{ActiveTheme, ControlSize, Radius, TextSize},
     typography::Caption,
@@ -19,7 +19,7 @@ use tata_core::{
     workspace::{LibraryKind, Workspace},
 };
 
-use crate::state::AppState;
+use crate::state::{AppState, RenameTarget};
 
 /// Which settings file the form edits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -192,6 +192,32 @@ fn row(
                 .child(div().w(px(260.)).child(control))
                 .children(reset),
         )
+}
+
+/// Takes the course or assignment out of TATA.
+fn remove_row(state: &Entity<AppState>, target: RenameTarget, cx: &App) -> impl IntoElement {
+    let state = state.clone();
+    let (title, help) = match target {
+        RenameTarget::Course(_) => (
+            "Remove this course",
+            "Takes the course and its assignments out of TATA. Canvas is not touched; importing \
+             them again brings them back, grades included.",
+        ),
+        RenameTarget::Assignment(..) => (
+            "Remove this assignment",
+            "Takes it out of TATA. Canvas is not touched; importing it again brings it back, \
+             grades included.",
+        ),
+    };
+    let button = ConfirmButton::new(
+        SharedString::from(format!("remove-{target:?}")),
+        "Remove",
+        ConfirmMode::Twice,
+    )
+    .armed_label("Click again to remove")
+    .size(ControlSize::Sm)
+    .on_confirm(move |_, cx| state.update(cx, |s, cx| s.remove(target, cx)));
+    row(title, help, button.into_any_element(), None, cx)
 }
 
 fn section(title: &'static str, cx: &App) -> impl IntoElement {
@@ -639,6 +665,13 @@ impl Render for SettingsForm {
                 ))
             })
             .child(column)
+            .map(|d| match self.level {
+                Level::Workspace => d,
+                Level::Course(c) => d.child(remove_row(&self.state, RenameTarget::Course(c), cx)),
+                Level::Assignment(c, a) => {
+                    d.child(remove_row(&self.state, RenameTarget::Assignment(c, a), cx))
+                }
+            })
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()

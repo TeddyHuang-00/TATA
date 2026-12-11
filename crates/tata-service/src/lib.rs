@@ -3032,6 +3032,35 @@ impl Service {
         Self::write_name(&assignment.config_path(), "assignment", name)
     }
 
+    /// Takes an assignment out of TATA; Canvas is not touched. Its files move
+    /// to the workspace's `.tata/removed`, its grades and edits are kept, and
+    /// importing it again brings everything back. Returns where it went.
+    pub fn remove_assignment(&self, key: AssignmentKey) -> Result<std::path::PathBuf> {
+        let assignment = self.assignment(key)?;
+        self.refuse_while_running(&assignment)?;
+        Ok(self.workspace().remove_assignment(&assignment)?)
+    }
+
+    /// Takes a course and all its assignments out of TATA, as
+    /// [`Self::remove_assignment`] does.
+    pub fn remove_course(&self, course_id: u64) -> Result<std::path::PathBuf> {
+        let course = self.workspace().course(course_id)?;
+        for assignment in self.workspace().assignments(&course)? {
+            self.refuse_while_running(&assignment)?;
+        }
+        Ok(self.workspace().remove_course(&course)?)
+    }
+
+    fn refuse_while_running(&self, assignment: &Assignment) -> Result<()> {
+        if self.pipeline.store.run_lock(assignment.id)?.is_some() {
+            return Err(ServiceError::Invalid(format!(
+                "'{}' is running; stop it first",
+                assignment.name
+            )));
+        }
+        Ok(())
+    }
+
     fn write_name(path: &std::path::Path, section: &str, name: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() {
