@@ -228,6 +228,16 @@ impl Job {
         }
     }
 
+    /// How many students failed, over every stage that finished.
+    pub fn failed(&self) -> usize {
+        self.summaries.iter().map(|(_, s)| s.failed).sum()
+    }
+
+    /// Stop was pressed; the students in progress are being finished.
+    pub fn stopping(&self) -> bool {
+        self.running && self.cancel.is_cancelled()
+    }
+
     /// Fraction of the current stage done, 0–1.
     pub fn fraction(&self) -> f32 {
         if self.total == 0 {
@@ -1462,16 +1472,29 @@ impl AppState {
                             Update::Finished(result) => {
                                 job.running = false;
                                 job.error = result.err();
-                                finished = Some((job.error.clone(), job.cancel.is_cancelled()));
+                                finished = Some((
+                                    job.error.clone(),
+                                    job.cancel.is_cancelled(),
+                                    job.failed(),
+                                ));
                             }
                         }
                     }
-                    if let Some((error, stopped)) = finished {
+                    if let Some((error, stopped, failed)) = finished {
+                        // Everything showing grades reads them again.
+                        state.revision += 1;
+                        state.canvas_revision += 1;
                         let toast = match (error, stopped) {
                             (Some(e), _) => Toast::new(format!("{name} stopped"))
                                 .body(e)
                                 .severity(Severity::Danger),
                             (None, true) => Toast::new(format!("{name} stopped")),
+                            (None, false) if failed > 0 => Toast::new(format!(
+                                "{name}: {failed} student{} failed",
+                                if failed == 1 { "" } else { "s" }
+                            ))
+                            .body("Each row says why. Run all again retries only those.")
+                            .severity(Severity::Warning),
                             (None, false) => {
                                 Toast::new(format!("{name} is done")).severity(Severity::Success)
                             }

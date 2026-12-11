@@ -718,6 +718,7 @@ impl Render for AssignmentView {
             .map_or_else(String::new, |c| short_course_name(&c.course.name));
         let job = state.jobs.get(&assignment.id);
         let running = job.is_some_and(|j| j.running);
+        let stopping = job.is_some_and(crate::state::Job::stopping);
         let theme = cx.theme();
 
         let elsewhere = state.running_elsewhere(assignment.id);
@@ -727,6 +728,7 @@ impl Render for AssignmentView {
             &assignment,
             course,
             running,
+            stopping,
             elsewhere,
             compact,
         );
@@ -743,6 +745,9 @@ impl Render for AssignmentView {
         );
         if let Some(job) = job {
             let label = match (job.running, job.stage) {
+                (true, _) if job.stopping() => {
+                    "Stopping: finishing the students in progress…".to_owned()
+                }
                 (true, Some(current)) => {
                     format!("{} · {}/{}", current.label(), job.done, job.total)
                 }
@@ -750,7 +755,10 @@ impl Render for AssignmentView {
                 (false, _) => match &job.error {
                     Some(e) => format!("Stopped: {e}"),
                     None if job.cancel.is_cancelled() => "Stopped".to_owned(),
-                    None => "Finished".to_owned(),
+                    None => match job.failed() {
+                        0 => "Finished".to_owned(),
+                        n => format!("Finished, {n} failed (see their rows)"),
+                    },
                 },
             };
             status = status
@@ -830,6 +838,7 @@ fn header(
     assignment: &Assignment,
     course: String,
     running: bool,
+    stopping: bool,
     elsewhere: Option<tata_core::store::Source>,
     compact: bool,
 ) -> Page {
@@ -847,9 +856,10 @@ fn header(
     } else if running {
         let state = app_state;
         let id = assignment.id;
-        Button::new("stop", "Stop")
+        Button::new("stop", if stopping { "Stopping…" } else { "Stop" })
             .icon(IconName::Pause)
             .variant(ButtonVariant::Outline)
+            .disabled(stopping)
             .on_click(move |_, _, cx| state.update(cx, |s, cx| s.cancel(id, cx)))
     } else {
         Button::new("run-all", "Run all")
