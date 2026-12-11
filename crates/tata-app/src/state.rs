@@ -368,6 +368,8 @@ pub struct AppState {
     return_to: Option<Place>,
     /// A problem opening the workspace, shown instead of the content.
     pub error: Option<String>,
+    /// The workspace folder, also when it could not be opened.
+    root: PathBuf,
     /// Bumped whenever grades change outside a job (TA overrides).
     pub revision: u64,
     /// The setup screen (Canvas, model, import) is open.
@@ -454,6 +456,7 @@ impl AppState {
             library_open: false,
             return_to: None,
             error: None,
+            root: PathBuf::new(),
             revision: 0,
             show_setup: false,
             renaming: None,
@@ -751,6 +754,7 @@ impl AppState {
 
     /// Opens (creating if needed) a workspace and remembers it.
     pub fn open_workspace(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.root.clone_from(&root);
         let opened = Workspace::init(&root)
             .map_err(anyhow::Error::from)
             .and_then(|ws| {
@@ -777,6 +781,20 @@ impl AppState {
         cx.notify();
     }
 
+    /// Opens the workspace again after a problem.
+    pub fn retry(&mut self, cx: &mut Context<Self>) {
+        if self.pipeline.is_some() {
+            self.reload(cx);
+        } else {
+            self.open_workspace(self.root.clone(), cx);
+        }
+    }
+
+    /// The workspace folder.
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
     /// Re-reads courses and assignments from disk.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(pipeline) = &self.pipeline else {
@@ -798,7 +816,11 @@ impl AppState {
                 .collect::<Result<Vec<_>, _>>()
         });
         match result {
-            Ok(courses) => self.courses = courses,
+            Ok(courses) => {
+                self.courses = courses;
+                // Whatever was wrong has been put right.
+                self.error = None;
+            }
             Err(e) => self.error = Some(e.to_string()),
         }
         cx.notify();

@@ -2,7 +2,7 @@
 //! right.
 
 use ely_core::{
-    buttons::{ButtonVariant, IconButton},
+    buttons::{Button, ButtonVariant, IconButton},
     feedback::{EmptyState, ToastViewport},
     forms::TextInput,
     layout::{Sidebar, resize_handle},
@@ -367,7 +367,8 @@ impl Render for Shell {
                         IconName::OctagonAlert,
                         "Workspace unavailable",
                     )
-                    .body(error.clone()),
+                    .body(error.clone())
+                    .action(error_actions(&self.state)),
                 )
                 .into_any_element()
         } else if let Some(setup) = self.setup.clone().filter(|_| state.show_setup) {
@@ -383,7 +384,7 @@ impl Render for Shell {
         } else if state.selected.is_some() {
             self.assignment.clone().into_any_element()
         } else {
-            welcome(state.courses.is_empty()).into_any_element()
+            welcome(&self.state, state.courses.is_empty()).into_any_element()
         };
 
         let frame = FocusScope::new(&self.focus)
@@ -431,11 +432,43 @@ impl Render for Shell {
     }
 }
 
-fn welcome(no_courses: bool) -> impl IntoElement {
+/// What to do about a workspace that cannot be read.
+fn error_actions(state: &Entity<AppState>) -> impl IntoElement + use<> {
+    let (retry, folder) = (state.clone(), state.clone());
+    div()
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .gap_2()
+        .child(
+            Button::new("error-retry", "Try again")
+                .icon(IconName::RefreshCw)
+                .variant(ButtonVariant::Primary)
+                .on_click(move |_, _, cx| retry.update(cx, AppState::retry)),
+        )
+        .child(
+            Button::new("error-folder", "Open folder")
+                .icon(IconName::FolderOpen)
+                .variant(ButtonVariant::Ghost)
+                .on_click(move |_, _, cx| {
+                    let root = folder.read(cx).root().to_owned();
+                    cx.open_with_system(&root);
+                }),
+        )
+}
+
+fn welcome(state: &Entity<AppState>, no_courses: bool) -> impl IntoElement + use<> {
+    let import = no_courses.then(|| {
+        let state = state.clone();
+        Button::new("welcome-import", "Import assignments")
+            .icon(IconName::Download)
+            .variant(ButtonVariant::Primary)
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.open_setup(true, cx)))
+    });
     let (title, body) = if no_courses {
         (
             "Welcome to TATA",
-            "Import a course from Canvas to get started. Its assignments will appear on the left.",
+            "Import assignments from Canvas to get started. They will appear on the left.",
         )
     } else {
         (
@@ -448,7 +481,11 @@ fn welcome(no_courses: bool) -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .child(EmptyState::new("welcome", IconName::NotebookPen, title).body(body))
+        .child(
+            EmptyState::new("welcome", IconName::NotebookPen, title)
+                .body(body)
+                .when_some(import, EmptyState::action),
+        )
 }
 
 /// Applies the display preferences: theme (following the system's when
