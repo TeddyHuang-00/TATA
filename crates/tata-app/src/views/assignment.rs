@@ -15,8 +15,8 @@ use ely_core::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Div, Entity, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    IntoElement, ParentElement, Pixels, Render, ScrollAnchor, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use tata_core::{
     edit::TomlFile,
@@ -280,6 +280,9 @@ pub struct AssignmentView {
     hidden: BTreeSet<Column>,
     /// Finds students by name (made on first render).
     find: Option<Entity<TextInput>>,
+    /// The page's scroll position, and the find field in it.
+    scroll: ScrollHandle,
+    find_anchor: ScrollAnchor,
     show: Show,
     sort: Sort,
     /// The assignment `find`, `show`, and `sort` were set on.
@@ -332,6 +335,7 @@ impl AssignmentView {
         let publish = cx.new(|cx| PublishView::new(state.clone(), cx));
         let settings =
             cx.new(|cx| SettingsForm::new(state.clone(), Level::Workspace, Part::Both, cx));
+        let scroll = ScrollHandle::new();
         let mut view = Self {
             state,
             rows: Vec::new(),
@@ -343,6 +347,8 @@ impl AssignmentView {
             canvas: Canvas::default(),
             import: None,
             find: None,
+            find_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
             show: Show::All,
             sort: None,
             listed_for: None,
@@ -693,6 +699,7 @@ impl AssignmentView {
     pub fn focus_find(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(field) = &self.find {
             window.focus(&field.focus_handle(cx), cx);
+            self.find_anchor.scroll_to(window, cx);
         }
     }
 
@@ -984,6 +991,7 @@ impl Render for AssignmentView {
 
         div()
             .id("assignment-scroll")
+            .track_scroll(&self.scroll)
             .size_full()
             .overflow_y_scroll()
             .child(match tab {
@@ -1000,7 +1008,11 @@ impl Render for AssignmentView {
                         page.child(import_card(import, cx))
                     })
                     .when(!self.rows.is_empty(), |page| {
-                        page.child(list_bar(&find, &self.rows, rows.len(), show, cx))
+                        page.child(
+                            list_bar(&find, &self.rows, rows.len(), show, cx)
+                                .id("list-bar")
+                                .anchor_scroll(Some(self.find_anchor.clone())),
+                        )
                     })
                     .child(table(
                         &self.state,
@@ -1604,7 +1616,7 @@ fn list_bar(
     listed: usize,
     show: Show,
     cx: &Context<AssignmentView>,
-) -> impl IntoElement {
+) -> Div {
     let mut shows = SegmentedControl::new("students-show", show.label()).size(ControlSize::Sm);
     let mut choices = 0;
     for option in Show::ALL {
