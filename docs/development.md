@@ -87,7 +87,7 @@ otherwise); `target/` grows large, so `cargo clean` now and then.
 
 ## Dependencies worth knowing
 
-- **gpui** comes as `gpui-pre 0.3.14` through **GPUI Kit 0.11**. **Ely** is pinned to a git
+- **gpui** comes as `gpui-pre 0.3.16` through **GPUI Kit 0.13**. **Ely** is pinned to a git
   revision (no stable API yet; the crates.io release targets an older gpui). Upgrade both together
   and check every screen.
 - `cargo-deny` flags only our direct dependencies as unmaintained (gpui brings several transitive

@@ -112,9 +112,12 @@ fn main() {
                     shell
                 })
             });
-            if let Err(err) = opened {
-                tracing::error!("window failed to open: {err:#}");
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(err) = opened.await {
+                    tracing::error!("window failed to open: {err:#}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
         });
 }
