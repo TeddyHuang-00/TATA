@@ -495,6 +495,8 @@ pub struct Plan {
     /// Graded on Canvas with a score TATA did not post (someone entered it
     /// by hand): left alone unless the plan overwrites.
     pub hand_graded: Vec<HandGraded>,
+    /// Submitted on Canvas, but not among the grades the plan was made from.
+    pub ungraded_submitters: Vec<UngradedSubmitter>,
     /// Never submitted: marked "missing" so Canvas's missing policy applies.
     pub mark_missing: Vec<u64>,
     /// Never submitted, but not marked missing: the due date has not passed
@@ -519,6 +521,15 @@ pub struct Plan {
     /// Criterion descriptions and level guidance go into a rubric this plan
     /// creates.
     pub share_descriptions: bool,
+}
+
+/// A student who submitted on Canvas and has no local grade.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UngradedSubmitter {
+    pub student_id: u64,
+    /// The student's name on Canvas, when it says.
+    pub name: Option<String>,
+    pub submitted_at: String,
 }
 
 /// A student whose Canvas grade someone entered by hand.
@@ -777,6 +788,7 @@ pub async fn plan(
             Placement::Hand(row) => hand_graded.push(row),
         }
     }
+    let ungraded_submitters = ungraded_submitters(&submissions, grades);
     let (mark_missing, not_marked) = missing_marks(&submissions, options.no_mark_missing);
     // Without a rubric to compare against (one is created on send), every
     // grade carries new rubric assessments.
@@ -806,6 +818,7 @@ pub async fn plan(
         grades: planned,
         skipped,
         hand_graded,
+        ungraded_submitters,
         mark_missing,
         not_marked,
         late_deductions,
@@ -815,6 +828,32 @@ pub async fn plan(
         notes,
         share_descriptions: options.share_descriptions,
     })
+}
+
+/// Who submitted on Canvas but is not in `grades`. Excused students need no
+/// grade.
+fn ungraded_submitters(
+    submissions: &HashMap<u64, models::Submission>,
+    grades: &[StudentGrade],
+) -> Vec<UngradedSubmitter> {
+    let mut out: Vec<UngradedSubmitter> = submissions
+        .values()
+        .filter(|s| !s.excused.unwrap_or(false))
+        .filter(|s| grades.iter().all(|g| g.student_id != s.user_id))
+        .filter_map(|s| {
+            Some(UngradedSubmitter {
+                student_id: s.user_id,
+                name: s
+                    .user
+                    .as_ref()
+                    .map(|u| u.name.clone())
+                    .filter(|name| !name.is_empty()),
+                submitted_at: s.submitted_at.clone()?,
+            })
+        })
+        .collect();
+    out.sort_unstable_by_key(|s| s.student_id);
+    out
 }
 
 /// Who never submitted and is marked missing now, and who is not (with why).
@@ -2070,6 +2109,7 @@ mod tests {
             }],
             skipped: Vec::new(),
             hand_graded: Vec::new(),
+            ungraded_submitters: Vec::new(),
             mark_missing: Vec::new(),
             not_marked: Vec::new(),
             late_deductions: Vec::new(),

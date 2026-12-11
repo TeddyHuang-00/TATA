@@ -26,6 +26,7 @@ nothing, and saves the plan under its options. Read these parts of it:
 | Cannot send yet (`blockers`) | For example a rubric mismatch, another front end running, or automatic posting | Explain each one. The TA picks the fix. |
 | Grades to post (`grades`) | Score, points per criterion, comments. Rows already matching Canvas are marked. | Summarise: how many, the range, and anything odd |
 | Held back (`skipped`) | Not on the roster, excused, no submission, not graded yet, or the rubric changed | List them with their reasons |
+| Submitted, no local grade (`ungraded_submitters`) | Canvas has a submission TATA has no grade for. This is also a blocker for a class send. | Fetch and grade them, then run the dry run again. `--student` still sends one graded student. |
 | Graded by hand (`hand_graded`) | Canvas has a score that TATA did not post | Kept. Mention them. Use `--overwrite` only on request. |
 | Mark missing (`mark_missing`) | Never submitted and past their own due date | These will be marked missing. Skip with `--no-mark-missing` if the TA prefers. |
 | Rubric | Reuses #id, attaches #id, creates one, or replaces #id | Point out a create or a replace |

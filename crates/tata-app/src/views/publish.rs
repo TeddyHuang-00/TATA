@@ -708,6 +708,21 @@ fn report_view(
             .child(label(icon, title, cx))
             .child(chips)
     };
+    if !report.ungraded_submitters.is_empty() {
+        column = column.child(names(
+            IconName::OctagonAlert,
+            format!(
+                "Submitted on Canvas, no local grade: fetch and grade before sending ({})",
+                report.ungraded_submitters.len()
+            ),
+            report
+                .ungraded_submitters
+                .iter()
+                .map(|s| s.name.clone())
+                .collect(),
+            Tone::Warning,
+        ));
+    }
     if !report.mark_missing.is_empty() {
         column = column.child(names(
             IconName::Ban,

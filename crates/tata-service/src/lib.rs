@@ -652,6 +652,20 @@ impl Service {
             .map_or_else(|| student_id.to_string(), |s| s.display_name().to_owned())
     }
 
+    /// A submitter's roster name, or Canvas's when they are not on the local
+    /// roster yet.
+    fn submitter_name(
+        &self,
+        course_id: u64,
+        submitter: &tata_canvas::publish::UngradedSubmitter,
+    ) -> String {
+        let local = self.student_name(course_id, submitter.student_id);
+        match &submitter.name {
+            Some(name) if local == submitter.student_id.to_string() => name.clone(),
+            _ => local,
+        }
+    }
+
     pub fn grade(&self, key: AssignmentKey, student_id: u64) -> Result<GradeView> {
         let assignment = self.assignment(key)?;
         let rubric_name = self.grading_setup(key)?.rubric.ok_or_else(|| {
@@ -2556,6 +2570,10 @@ impl Service {
         .map_err(publish_error)?;
         plan.skipped
             .extend(self.ungradeable(&assignment, &grades, &stale)?);
+        // A grade the rubric outgrew is still a local grade; it is held back
+        // in `skipped` with its own reason.
+        plan.ungraded_submitters
+            .retain(|s| !stale.contains(&s.student_id));
         // A scores-only run makes no rubric claim, so the recorded rubric is
         // not compared.
         // A rubric TATA itself linked or pushed is a known change.
@@ -2584,6 +2602,9 @@ impl Service {
         // touches ungraded rows or one student.
         let all_grades = plan.grades.clone();
         let already_graded = narrow_plan(&mut plan, options)?;
+        if let Some(why) = ungraded_refusal(&plan, |s| self.submitter_name(plan.course_id, s)) {
+            blockers.push(why);
+        }
         if let Some(why) =
             unmuted_refusal(&plan, options, |id| self.student_name(plan.course_id, id))
         {
@@ -2601,6 +2622,19 @@ impl Service {
             blockers,
             notes,
         })
+    }
+
+    /// Refuses a confirmed send the plan itself rules out, before anything
+    /// is written.
+    fn check_sendable(&self, prepared: &Prepared) -> Result<()> {
+        let plan = &prepared.plan;
+        let refusal = prepared
+            .manifest_check
+            .clone()
+            .err()
+            .or_else(|| plan.rubric_problem.clone())
+            .or_else(|| ungraded_refusal(plan, |s| self.submitter_name(plan.course_id, s)));
+        refusal.map_or(Ok(()), |why| Err(ServiceError::Invalid(why)))
     }
 
     /// Plans publishing an assignment's grades to Canvas. Nothing is sent
@@ -2626,19 +2660,11 @@ impl Service {
             plan,
             all_grades,
             already_graded,
-            manifest_check,
             lock,
             ..
         } = &prepared;
-        if options.confirm
-            && let Err(e) = manifest_check
-        {
-            return Err(ServiceError::Invalid(e.clone()));
-        }
-        if options.confirm
-            && let Some(problem) = &plan.rubric_problem
-        {
-            return Err(ServiceError::Invalid(problem.clone()));
+        if options.confirm {
+            self.check_sendable(&prepared)?;
         }
         let id = plan_id(plan, &options);
         let report = |dry_run, outcome| {
@@ -2816,6 +2842,15 @@ impl Service {
                     name: name(h.student_id),
                     canvas: h.canvas,
                     planned: h.planned,
+                })
+                .collect(),
+            ungraded_submitters: plan
+                .ungraded_submitters
+                .iter()
+                .map(|s| UngradedSubmitterRow {
+                    student_id: s.student_id,
+                    name: self.submitter_name(key.course_id, s),
+                    submitted_at: s.submitted_at.clone(),
                 })
                 .collect(),
             already_graded,
@@ -3627,12 +3662,14 @@ fn narrow_plan(plan: &mut tata_canvas::publish::Plan, options: &PublishOptions) 
         plan.mark_missing.retain(|id| *id == student);
         plan.skipped.retain(|(id, _)| *id == student);
         plan.hand_graded.retain(|h| h.student_id == student);
+        plan.ungraded_submitters.retain(|s| s.student_id == student);
         plan.not_marked.retain(|(id, _)| *id == student);
         plan.late_deductions.retain(|id| *id == student);
         if plan.grades.is_empty()
             && plan.mark_missing.is_empty()
             && plan.skipped.is_empty()
             && plan.hand_graded.is_empty()
+            && plan.ungraded_submitters.is_empty()
             && plan.not_marked.is_empty()
         {
             return Err(ServiceError::Invalid(format!(
@@ -4060,6 +4097,27 @@ fn publish_error(e: tata_canvas::publish::PublishError) -> ServiceError {
         tata_canvas::publish::PublishError::Canvas(c) => ServiceError::Canvas(c),
         tata_canvas::publish::PublishError::Mismatch(m) => ServiceError::Invalid(m),
     }
+}
+
+/// Why this plan would leave students who submitted without a grade, when it
+/// would.
+fn ungraded_refusal(
+    plan: &tata_canvas::publish::Plan,
+    name: impl Fn(&tata_canvas::publish::UngradedSubmitter) -> String,
+) -> Option<String> {
+    let who: Vec<String> = plan
+        .ungraded_submitters
+        .iter()
+        .map(|s| format!("{} ({})", name(s), s.student_id))
+        .collect();
+    (!who.is_empty()).then(|| {
+        format!(
+            "{} student(s) submitted on Canvas but have no local grade: {}; fetch and grade \
+             before sending, or publish the graded students one at a time with --student",
+            who.len(),
+            who.join(", ")
+        )
+    })
 }
 
 /// Why sending this plan would show grades to students before review, when

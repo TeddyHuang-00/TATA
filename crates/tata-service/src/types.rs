@@ -872,6 +872,15 @@ pub struct HandGradedRow {
     pub planned: f64,
 }
 
+/// A student who submitted on Canvas and has no local grade.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct UngradedSubmitterRow {
+    pub student_id: u64,
+    /// The roster name, else Canvas's, else the student id.
+    pub name: String,
+    pub submitted_at: String,
+}
+
 /// A publish plan, and its outcome when it was confirmed.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct PublishReport {
@@ -904,6 +913,10 @@ pub struct PublishReport {
     /// Graded on Canvas by hand; left alone unless `overwrite`.
     #[serde(default)]
     pub hand_graded: Vec<HandGradedRow>,
+    /// Submitted on Canvas with no local grade. A confirmed send is refused
+    /// while any remain; with `student`, only that student counts.
+    #[serde(default)]
+    pub ungraded_submitters: Vec<UngradedSubmitterRow>,
     /// Rows with `--ungraded-only` skipped because Canvas already graded them.
     pub already_graded: usize,
     /// Non-submitters to be marked missing so Canvas's missing policy applies.

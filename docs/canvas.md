@@ -415,6 +415,8 @@ flowchart TD
 
     N[Students without a current grade] --> N1[Skipped: the rubric changed after<br/>grading, or submitted but not graded yet]
 
+    U[Each Canvas submitter without<br/>a local grade, not excused] --> U1[Listed as ungraded: a class send<br/>is refused]
+
     R[Each Canvas row never submitted,<br/>not excused, no status a person set] --> R0{--no-mark-missing?}
     R0 -- yes --> NM[Not marked: turned off]
     R0 -- no --> R1{Their own due date<br/>passed?}
@@ -433,6 +435,9 @@ Notes on the buckets:
 - **Graded by hand.** `canvas/publish.json` remembers the score TATA last posted for each student
   (kept across partial publishes). A Canvas score that is neither that nor the planned one was
   entered by someone else, so it is left alone and listed, until you choose to overwrite.
+- **Submitted, no local grade.** Read from Canvas when planning, so a submission TATA never fetched
+  shows up. A send is refused until those students are fetched and graded; `--student` still sends
+  one graded student.
 - **Mark missing** uses each student's own due date on Canvas (extensions included). Students not
   yet due, or on an assignment without a due date, are listed instead.
 - **Late deductions** already on Canvas are listed and kept; TATA posts the content score and

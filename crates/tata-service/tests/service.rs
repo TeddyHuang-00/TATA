@@ -988,6 +988,123 @@ async fn each_reviewed_plan_can_be_sent_after_other_dry_runs() {
     );
 }
 
+/// Grace submitted after the last fetch: nothing local knows about her, so
+/// only Canvas can say the plan leaves her out.
+#[tokio::test]
+async fn a_class_send_is_refused_while_a_submitter_has_no_local_grade() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, service) = fixture().await;
+    graded(&service).await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"id": 2, "name": "Lab", "muted": true, "points_possible": 5}),
+            ),
+        )
+        .mount(&canvas)
+        .await;
+    let grace = json!({"user_id": 13, "submitted_at": "2026-11-05T23:14:54Z",
+        "workflow_state": "submitted", "user": {"id": 13, "name": "Grace Hopper"}});
+    // Two plans for the refused send; a plan, a plan, and the pre-write
+    // guard for Ada's.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "workflow_state": "submitted"},
+            grace,
+        ])))
+        .up_to_n_times(5)
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z", "workflow_state": "graded",
+             "entered_score": 5.0},
+            grace,
+        ])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let puts = async || -> Vec<String> {
+        canvas
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.method.as_str() != "GET")
+            .map(|r| r.url.path().to_owned())
+            .collect()
+    };
+
+    let class = PublishOptions {
+        no_rubric: true,
+        ..PublishOptions::default()
+    };
+    let dry = publisher.publish_grades(KEY, class.clone()).await.unwrap();
+    assert_eq!(dry.grades.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&dry.ungraded_submitters).unwrap(),
+        json!([{"student_id": 13, "name": "Grace Hopper",
+                "submitted_at": "2026-11-05T23:14:54Z"}])
+    );
+    assert!(
+        dry.blockers.iter().any(|b| b.contains("Grace Hopper (13)")),
+        "{:?}",
+        dry.blockers
+    );
+    let err = publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                plan_id: Some(dry.plan_id),
+                ..class.clone()
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Grace Hopper (13)") && err.contains("no local grade"),
+        "{err}"
+    );
+    assert_eq!(puts().await, Vec::<String>::new(), "refused before writing");
+
+    let sent = publisher
+        .send_reviewed(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                student: Some(10),
+                ..class
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.outcome.unwrap().posted_ids, [10]);
+    assert!(
+        sent.ungraded_submitters.is_empty(),
+        "Ada's run is about Ada"
+    );
+    assert_eq!(
+        puts().await,
+        ["/api/v1/courses/1/assignments/2/submissions/10"]
+    );
+}
+
 #[tokio::test]
 async fn publishing_lists_students_it_has_no_current_grade_for() {
     use wiremock::matchers::method;

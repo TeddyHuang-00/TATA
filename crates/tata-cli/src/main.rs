@@ -2169,6 +2169,17 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 for (who, why) in &r.not_marked {
                     println!("not marked missing {who}: {why}");
                 }
+                if !r.ungraded_submitters.is_empty() {
+                    println!(
+                        "submitted on Canvas, no local grade (fetch and grade before sending):"
+                    );
+                    for s in &r.ungraded_submitters {
+                        println!(
+                            "  {:<32} {} submitted {}",
+                            s.name, s.student_id, s.submitted_at
+                        );
+                    }
+                }
                 for (who, why) in &r.skipped {
                     println!("skip {who}: {why}");
                 }
