@@ -429,6 +429,10 @@ pub struct SubmissionRow {
     pub content_score: Option<f64>,
     /// `content_score` minus the deduction, never below zero.
     pub final_score: Option<f64>,
+    /// Canvas has a submission, but nothing of it is here (no downloaded or
+    /// converted files, no grade): run fetch.
+    #[serde(default)]
+    pub not_fetched: bool,
 }
 
 /// A status write: the student's row before and after.

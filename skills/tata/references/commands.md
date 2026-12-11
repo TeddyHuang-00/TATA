@@ -61,7 +61,7 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 
 | CLI | MCP | Notes |
 |---|---|---|
-| `tata submissions T` | `list_submissions` | Canvas status, lateness, deduction, and publishable score |
+| `tata submissions T` | `list_submissions` | Canvas status, lateness, deduction, publishable score, and submissions never fetched (`not fetched`) |
 | `tata late set T UID STATUS [--days N] [--yes]` **W** | `set_submission_statuses` (`confirm`) | STATUS: none, late, missing, extended, or excused. A preview without yes. |
 | `tata late apply T FILE.csv [--yes]` **W** | `set_submission_statuses` | `uid,status[,days]` lines |
 | `tata log T` | `submission_status_log` | Status changes made from TATA |

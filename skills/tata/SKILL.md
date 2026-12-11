@@ -104,10 +104,10 @@ status → import → setup → run → review (grade/override) → [similarity]
    `tata compare <target> A B`. Exclude starter code with `--template FILE`. Across a course, run
    `tata integrity <course> --check`. Report overlap as something to look into, never as a
    finding of misconduct.
-7. **Late, missing, extended, excused (optional).** `tata submissions <target>` shows each
-   student's Canvas status. To change one, run `tata late set <target> <uid> late --days 2` and
-   show the preview. Add `--yes` only after the TA approves. For many students,
-   `tata late apply <target> file.csv` takes `uid,status[,days]` lines.
+7. **Late, missing, extended, excused (optional).** `tata submissions <target>` shows each student's
+   Canvas status, and marks submissions TATA has `not fetched`. To change one, run `tata late set
+   <target> <uid> late --days 2` and show the preview. Add `--yes` only after the TA approves. For
+   many students, `tata late apply <target> file.csv` takes `uid,status[,days]` lines.
 8. **Publish.** See [references/publishing.md](references/publishing.md). In short:
    1. Run `tata publish <target>` (a dry run, saved as the plan).
    2. Read it: `visibility`, *Cannot send yet* (blockers), held back students, `hand_graded`,

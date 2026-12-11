@@ -1454,6 +1454,7 @@ mod tests {
             points_deducted: deducted,
             content_score: Some(80.0),
             final_score: Some(80.0 - deducted),
+            not_fetched: false,
         }
     }
 

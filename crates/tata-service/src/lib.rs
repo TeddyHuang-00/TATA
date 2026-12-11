@@ -8,7 +8,7 @@
 mod types;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io::Write as _,
     path::Path,
     sync::{Arc, Mutex, atomic::AtomicU64},
@@ -889,7 +889,8 @@ impl Service {
             .collect()
     }
 
-    /// The cached rows with the roster names and local scores applied.
+    /// The cached rows with the roster names, local scores, and fetch state
+    /// applied.
     fn rows_from(
         &self,
         assignment: &Assignment,
@@ -908,12 +909,22 @@ impl Service {
                 },
             );
         let totals = self.content_scores(assignment, canvas_points)?;
+        let graded: HashSet<u64> = tata_pipeline::load_grades(&self.pipeline, assignment.id)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         Ok(self
             .pipeline
             .store
             .submissions(assignment.id)?
             .iter()
-            .map(|sub| submission_row(sub, &names, &totals))
+            .map(|sub| {
+                let mut row = submission_row(sub, &names, &totals);
+                row.not_fetched = sub.submitted_at.is_some()
+                    && !graded.contains(&sub.student_id)
+                    && !has_local_files(assignment, sub.student_id);
+                row
+            })
             .collect())
     }
 
@@ -3551,6 +3562,16 @@ fn submission_status(sub: &Submission) -> String {
     }
 }
 
+/// Whether a student's submission was downloaded or converted here.
+fn has_local_files(assignment: &Assignment, student_id: u64) -> bool {
+    let raw = assignment.raw_dir().join(student_id.to_string());
+    std::fs::read_dir(raw).is_ok_and(|mut files| files.next().is_some())
+        || assignment
+            .processed_dir()
+            .join(format!("{student_id}.md"))
+            .is_file()
+}
+
 /// One stored submission as the CLI, app, and MCP see it. `totals` already
 /// hold Canvas points (see [`Service::content_scores`]); without one the
 /// score columns stay empty rather than mixing scales.
@@ -3574,6 +3595,7 @@ fn submission_row(
         points_deducted: deducted,
         content_score: content,
         final_score: content.map(|content| (content - deducted).max(0.0)),
+        not_fetched: false,
     }
 }
 

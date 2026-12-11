@@ -1441,6 +1441,17 @@ fn table(
                         |fact| format!("{:.1}", fact.points_deducted),
                     ))
                     .into_any_element(),
+                Column::Converted if fact.is_some_and(|f| f.not_fetched) => {
+                    column_box(Column::Converted)
+                        .id(SharedString::from(format!("conv-{student_id}")))
+                        .tooltip(Tooltip::text(
+                            "Submitted on Canvas, not fetched yet. Run Fetch to download it.",
+                        ))
+                        .text_size(theme.text_size(TextSize::Xs))
+                        .text_color(theme.colors.warning)
+                        .child("not fetched")
+                        .into_any_element()
+                }
                 Column::Converted => column_box(Column::Converted)
                     .child(cell(
                         &row.converted,
@@ -1999,6 +2010,7 @@ mod tests {
             points_deducted: deducted,
             content_score: Some(80.0),
             final_score: Some(80.0 - deducted),
+            not_fetched: false,
         }
     }
 

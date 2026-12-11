@@ -965,7 +965,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Every student's Canvas status (none, late, missing, extended, excused), seconds late, Canvas's late deduction, and the score TATA would publish. Reads Canvas.",
+        description = "Every student's Canvas status (none, late, missing, extended, excused), seconds late, Canvas's late deduction, the score TATA would publish, and whether a submission on Canvas was never fetched (not_fetched). Reads Canvas.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn list_submissions(&self, Parameters(t): Parameters<Target>) -> ToolResult<Submissions> {

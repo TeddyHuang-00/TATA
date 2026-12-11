@@ -1302,20 +1302,25 @@ fn print_submissions(rows: &[SubmissionRow]) {
         "student", "name", "submitted", "status", "late sec", "deduct", "content", "final"
     );
     for r in rows {
-        println!(
-            "{:>9}  {:<28} {:<10} {:<8} {:>8} {:>7} {:>7} {:>6}",
-            r.student_id,
-            r.name,
-            r.submitted_at
-                .as_deref()
-                .map_or("—", |at| at.get(..10).unwrap_or(at)),
-            r.status,
-            r.seconds_late,
-            format!("{:.1}", r.points_deducted),
-            points(r.content_score),
-            points(r.final_score),
-        );
+        println!("{}", submission_line(r));
     }
+}
+
+fn submission_line(r: &SubmissionRow) -> String {
+    format!(
+        "{:>9}  {:<28} {:<10} {:<8} {:>8} {:>7} {:>7} {:>6}{}",
+        r.student_id,
+        r.name,
+        r.submitted_at
+            .as_deref()
+            .map_or("—", |at| at.get(..10).unwrap_or(at)),
+        r.status,
+        r.seconds_late,
+        format!("{:.1}", r.points_deducted),
+        points(r.content_score),
+        points(r.final_score),
+        if r.not_fetched { "  not fetched" } else { "" },
+    )
 }
 
 fn points(value: Option<f64>) -> String {
@@ -2621,6 +2626,7 @@ mod tests {
             points_deducted: deducted,
             content_score: None,
             final_score: None,
+            not_fetched: false,
         }
     }
 
@@ -2636,6 +2642,21 @@ mod tests {
             report[k] = v.clone();
         }
         serde_json::from_value(report).unwrap()
+    }
+
+    #[test]
+    fn a_submission_never_fetched_is_marked() {
+        use super::submission_line;
+        let fetched = row("none", 0.0);
+        let not_fetched = SubmissionRow {
+            not_fetched: true,
+            ..row("none", 0.0)
+        };
+        assert!(!submission_line(&fetched).contains("not fetched"));
+        assert_eq!(
+            submission_line(&not_fetched),
+            format!("{}  not fetched", submission_line(&fetched))
+        );
     }
 
     #[test]

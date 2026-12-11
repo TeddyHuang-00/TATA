@@ -1627,6 +1627,55 @@ async fn submissions_report_scores_on_the_canvas_scale() {
     assert_eq!((alan.content_score, alan.final_score), (None, None));
 }
 
+#[tokio::test]
+async fn submissions_say_which_submitter_was_never_fetched() {
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _service) = fixture().await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": 2, "name": "Lab", "points_possible": 10})),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/2/submissions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"user_id": 10, "submitted_at": "2026-11-01T00:00:00Z"},
+            {"user_id": 11, "submitted_at": null},
+            {"user_id": 13, "submitted_at": "2026-11-05T23:14:54Z"}
+        ])))
+        .mount(&canvas)
+        .await;
+    let reader = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+    let rows = serde_json::to_value(reader.submissions(KEY).await.unwrap()).unwrap();
+    let mut marked: Vec<(u64, bool)> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["student_id"].as_u64().unwrap(),
+                r["not_fetched"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    marked.sort_unstable();
+    assert_eq!(
+        marked,
+        [(10, false), (11, false), (13, true)],
+        "10 is downloaded (not graded yet), 11 never submitted, 13 is new on Canvas"
+    );
+}
+
 /// Publish rescales a 4×10 local rubric to a 10-point Canvas assignment:
 /// each criterion is 2.5, and a ternary partial snaps half-up to 1.5. Four
 /// partials are 6.0 as published; the old ratio (20 × 10/40) showed 5.0.
