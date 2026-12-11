@@ -105,15 +105,37 @@ impl StatusDraft {
     }
 }
 
-/// Canvas's row for the student on screen, read when they open.
+/// Course, assignment, and Canvas revision of a class's rows.
+type ClassKey = (u64, u64, u64);
+
+/// Canvas's row for the student on screen. The class is read once per review
+/// and shared by every student in it.
 #[derive(Default)]
 struct CanvasStatus {
     row: Option<SubmissionRow>,
     draft: Option<StatusDraft>,
-    loading: bool,
     error: Option<String>,
-    /// What `row` was read for, so a render does not ask twice.
-    loaded_for: Option<(u64, u64, u64, u64)>,
+    /// The student `row` and `draft` are for.
+    student: Option<u64>,
+    /// Every student's row, and what they were read for.
+    rows: Vec<SubmissionRow>,
+    rows_for: Option<ClassKey>,
+    /// The read in progress.
+    loading: Option<ClassKey>,
+}
+
+impl CanvasStatus {
+    /// Puts `student`'s row on screen, keeping a change being prepared.
+    fn show(&mut self, student: u64) {
+        if self.student != Some(student) {
+            self.student = Some(student);
+            self.draft = None;
+        }
+        self.row = self.rows.iter().find(|r| r.student_id == student).cloned();
+        if self.draft.is_none() {
+            self.draft = self.row.as_ref().map(StatusDraft::new);
+        }
+    }
 }
 
 pub struct ReviewView {
@@ -129,7 +151,15 @@ pub struct ReviewView {
 
 impl ReviewView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |view: &mut Self, state, cx| {
+            if state.read(cx).reviewing.is_none() {
+                // The next review reads Canvas and the class afresh.
+                view.loaded = None;
+                view.canvas = CanvasStatus::default();
+            }
+            cx.notify();
+        })
+        .detach();
         Self {
             state,
             loaded: None,
@@ -174,10 +204,10 @@ impl ReviewView {
         self.loaded = load(state, assignment, student_id, key);
     }
 
-    /// Reads the student's Canvas row, unless already read for this student at
-    /// the current Canvas revision.
+    /// Shows the student's Canvas row, reading the class from Canvas once (and
+    /// again when a status is set from inside the app).
     fn ensure_canvas(&mut self, cx: &mut Context<Self>) {
-        let (student, key, service) = {
+        let (student, class, service) = {
             let state = self.state.read(cx);
             let (Some(student), Some(assignment)) = (state.reviewing, state.selected_assignment())
             else {
@@ -186,79 +216,60 @@ impl ReviewView {
             };
             (
                 student,
-                (
-                    assignment.course_id,
-                    assignment.id,
-                    student,
-                    state.canvas_revision,
-                ),
+                (assignment.course_id, assignment.id, state.canvas_revision),
                 state.service.clone(),
             )
         };
+        if self.canvas.rows_for == Some(class) || self.canvas.loading == Some(class) {
+            if self.canvas.student != Some(student) {
+                self.canvas.show(student);
+            }
+            return;
+        }
         if self
             .canvas
-            .draft
-            .as_ref()
-            .is_some_and(|d| d.student != student)
+            .rows_for
+            .is_some_and(|(c, a, _)| (c, a) != (class.0, class.1))
         {
             self.canvas = CanvasStatus::default();
         }
-        if self.canvas.loaded_for == Some(key) || self.canvas.loading {
+        // A failed read waits for the next student before asking again.
+        if self.canvas.error.is_some() && self.canvas.student == Some(student) {
             return;
         }
+        self.canvas.error = None;
         let Some(service) = service else {
+            self.canvas.show(student);
             self.canvas.error = Some("No workspace is open, so Canvas cannot be read.".to_owned());
-            self.canvas.loaded_for = Some(key);
             return;
         };
-        self.canvas.loading = true;
-        self.canvas.error = None;
-        self.canvas.loaded_for = Some(key);
-        let (course_id, assignment_id, ..) = key;
-        // Paint the saved row now; the Canvas answer replaces it below.
-        if let Ok(Some(rows)) = service.submissions_cached(AssignmentKey {
-            course_id,
-            assignment_id,
-        }) && let Some(row) = rows.into_iter().find(|r| r.student_id == student)
-        {
-            if self
-                .canvas
-                .draft
-                .as_ref()
-                .is_none_or(|d| d.student != student)
-            {
-                self.canvas.draft = Some(StatusDraft::new(&row));
-            }
-            self.canvas.row = Some(row);
+        let key = AssignmentKey {
+            course_id: class.0,
+            assignment_id: class.1,
+        };
+        self.canvas.loading = Some(class);
+        // Paint the saved rows now; the Canvas answer replaces them below.
+        if let Ok(Some(rows)) = service.submissions_cached(key) {
+            self.canvas.rows = rows;
         }
+        self.canvas.show(student);
         cx.notify();
-        // There is no single-row call, so this reads every row of the
-        // assignment.
         run_io(
             cx,
-            async move {
-                service
-                    .submissions(AssignmentKey {
-                        course_id,
-                        assignment_id,
-                    })
-                    .await
-                    .map_err(|e| e.to_string())
-            },
+            async move { service.submissions(key).await.map_err(|e| e.to_string()) },
             move |view: &mut Self, result, cx| {
-                view.canvas.loading = false;
+                // Left, or another class was asked for since.
+                if view.canvas.loading != Some(class) {
+                    return;
+                }
+                view.canvas.loading = None;
                 match result {
                     Ok(rows) => {
-                        let row = rows.into_iter().find(|r| r.student_id == student);
-                        if view
-                            .canvas
-                            .draft
-                            .as_ref()
-                            .is_none_or(|d| d.student != student)
-                        {
-                            view.canvas.draft = row.as_ref().map(StatusDraft::new);
+                        view.canvas.rows = rows;
+                        view.canvas.rows_for = Some(class);
+                        if let Some(student) = view.state.read(cx).reviewing {
+                            view.canvas.show(student);
                         }
-                        view.canvas.row = row;
                     }
                     Err(e) => view.canvas.error = Some(e),
                 }
@@ -295,6 +306,10 @@ impl ReviewView {
         };
         let (student, (status, days)) = (draft.student, params_for(&draft.status, draft.days));
         let status = status.to_owned();
+        let name = self
+            .loaded
+            .as_ref()
+            .map_or_else(|| student.to_string(), |l| l.name.clone());
         if let Some(draft) = self.canvas.draft.as_mut() {
             draft.sending = true;
             draft.armed = false;
@@ -318,33 +333,57 @@ impl ReviewView {
                     .map_err(|e| e.to_string())
             },
             move |view: &mut Self, result, cx| {
+                // Another student may be on screen by now.
+                let here = view.state.read(cx).selected == Some(key)
+                    && view.canvas.student == Some(student);
                 let change = match result {
                     Ok(change) => change,
                     Err(e) => {
-                        if let Some(draft) = view.canvas.draft.as_mut() {
-                            draft.sending = false;
-                            draft.outcome = Some(Err(e));
+                        match view.canvas.draft.as_mut().filter(|_| here) {
+                            Some(draft) => {
+                                draft.sending = false;
+                                draft.outcome = Some(Err(e));
+                            }
+                            None => view.state.update(cx, |s, cx| {
+                                s.fail(&format!("{name}: {e}"), cx);
+                            }),
                         }
                         cx.notify();
                         return;
                     }
                 };
-                view.canvas.row = Some(change.after.clone());
-                if let Some(draft) = view.canvas.draft.as_mut() {
-                    draft.sending = false;
-                    draft.outcome = Some(Ok(change.after));
-                }
                 // The assignment page reads Canvas again on its next render.
                 view.state.update(cx, |s, cx| {
                     s.canvas_revision += 1;
                     cx.notify();
                 });
-                view.canvas.loaded_for = Some((
+                let class = (
                     course_id,
                     assignment_id,
-                    student,
                     view.state.read(cx).canvas_revision,
-                ));
+                );
+                if view
+                    .canvas
+                    .rows_for
+                    .is_some_and(|(c, a, _)| (c, a) == (course_id, assignment_id))
+                {
+                    view.canvas.rows_for = Some(class);
+                    if let Some(row) = view
+                        .canvas
+                        .rows
+                        .iter_mut()
+                        .find(|r| r.student_id == student)
+                    {
+                        row.clone_from(&change.after);
+                    }
+                }
+                if here {
+                    view.canvas.row = Some(change.after.clone());
+                    if let Some(draft) = view.canvas.draft.as_mut() {
+                        draft.sending = false;
+                        draft.outcome = Some(Ok(change.after));
+                    }
+                }
                 cx.notify();
             },
         );
@@ -1230,7 +1269,7 @@ fn status_card(
         .border_color(theme.colors.border)
         .child(label(IconName::Clock, "Canvas status", cx));
     let Some(draft) = canvas.draft.as_ref() else {
-        let note = if canvas.loading {
+        let note = if canvas.loading.is_some() {
             "Reading Canvas…".to_owned()
         } else if let Some(e) = &canvas.error {
             e.clone()
