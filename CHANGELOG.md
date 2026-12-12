@@ -2,6 +2,45 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.8.0] - 2026-12-12
+
+### 🚀 Features
+
+- *(app)* Find, filter, and sort students
+- *(app)* Import every assignment of a course at once
+- *(app)* Keep the student table near the top
+- *(export)* Write grades.csv
+- Mark grades as reviewed
+- Show how far a course's assignments have come
+- Remove a course or assignment from TATA
+- *(app)* Switch to another workspace
+- *(llm)* Grade with a Claude or ChatGPT plan through Claude Code or Codex
+
+### 🐛 Bug Fixes
+
+- *(publish)* Refuse a class send while a submitter has no local grade
+- *(publish)* Tell placeholder scores from grades entered by hand
+- *(submissions)* Say when a submission was never fetched
+- *(app)* Keep one assignment's Canvas data off another
+- *(app)* Show the publish plan that belongs to the page
+- *(app)* Read Canvas once per review, not once per student
+- *(app)* Keep typed feedback when leaving a student
+- *(app)* Say how a run ended, and refresh what it changed
+- *(app)* Come back to the page Settings, Library, or Setup was opened from
+- *(app)* Recover from a workspace error without restarting
+- *(app)* Say Canvas statuses in plain words
+- *(app)* Keep the student's name readable in the review header
+- *(app)* Reach every list with the keyboard and a screen reader
+- *(app)* Ask before dropping unsaved library edits
+- *(app)* Scroll to the find field when / is pressed
+- *(canvas)* Say where to set the Canvas address
+- *(llm)* Leave Anthropic-only endpoints out of the provider presets
+- *(cli)* Run on a thread with room for the command parser
+
+### 📚 Documentation
+
+- *(guide)* Describe finding students and saved feedback
+
 ## [2.7.0] - 2026-12-06
 
 ### 🚀 Features
