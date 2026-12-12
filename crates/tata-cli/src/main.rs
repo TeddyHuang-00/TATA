@@ -1126,6 +1126,18 @@ fn emit<T: Serialize>(json: bool, value: &T, human: impl FnOnce(&T)) -> Result<(
 }
 
 fn main() -> ExitCode {
+    // Windows gives the main thread 1 MB of stack, which the parser for this
+    // many commands outgrows in debug builds; run on a thread with more.
+    std::thread::Builder::new()
+        .name("tata".to_owned())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(cli_main)
+        .map_or(ExitCode::FAILURE, |thread| {
+            thread.join().unwrap_or(ExitCode::FAILURE)
+        })
+}
+
+fn cli_main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
