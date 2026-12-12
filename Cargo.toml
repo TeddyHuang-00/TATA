@@ -48,7 +48,7 @@ reqwest = { version = "0.13.5", features = [
 rmcp = { version = "3.13.0", default-features = false }
 rpassword = "7.5.5"
 rstructor = { version = "0.6", default-features = false }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 rusqlite_migration = "2.9"
 schemars = "1.2.3"
 scraper = "0.29"
