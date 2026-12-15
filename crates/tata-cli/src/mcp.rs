@@ -1256,7 +1256,10 @@ impl ServerHandler for TataMcp {
 
 /// Serves until the client disconnects.
 pub(crate) async fn serve(service: Service) -> anyhow::Result<()> {
-    let running = TataMcp::new(service).serve(stdio()).await?;
-    running.waiting().await?;
+    TataMcp::new(service)
+        .serve(stdio())
+        .await?
+        .waiting()
+        .await?;
     Ok(())
 }

@@ -178,6 +178,11 @@ mod tests {
 
     use super::*;
 
+    /// Held by every test that writes and runs scripts. A child forked while
+    /// another test is still writing its script inherits the open file, and
+    /// running that script then fails with "Text file busy".
+    static SCRIPTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn script(dir: &Path, name: &str, body: &str) {
         let path = dir.join("hooks").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -194,6 +199,7 @@ mod tests {
 
     #[tokio::test]
     async fn scripts_chain_and_empty_output_keeps_payload() {
+        let _guard = SCRIPTS.lock().await;
         let dir = tempfile::tempdir().unwrap();
         script(
             dir.path(),
@@ -223,6 +229,7 @@ mod tests {
 
     #[tokio::test]
     async fn failures_and_bad_output_are_errors() {
+        let _guard = SCRIPTS.lock().await;
         let dir = tempfile::tempdir().unwrap();
         script(dir.path(), "fail.sh", "#!/bin/sh\necho oops >&2\nexit 3\n");
         script(dir.path(), "list.sh", "#!/bin/sh\necho '[1]'\n");
