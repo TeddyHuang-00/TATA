@@ -82,7 +82,7 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 url = "2.5.9"
 wiremock = "0.6.5"
-zip = { version = "9.9.0", default-features = false }
+zip = { version = "9.10.0", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
