@@ -692,6 +692,13 @@ enum QuizAction {
         /// The exported CSV.
         file: PathBuf,
     },
+    /// One question across the class: each student's answer and their grade
+    /// on it.
+    Question {
+        target: AssignmentKey,
+        /// The question, as `Q1`.
+        label: String,
+    },
     /// The reference answers (quiz/key.toml): written with every question
     /// and version left blank when missing, then checked for gaps.
     Key { target: AssignmentKey },
@@ -1328,6 +1335,48 @@ fn course_or_assignment(target: &str) -> anyhow::Result<(u64, Option<AssignmentK
         anyhow::anyhow!("expected a course id or <course id>/<assignment id>, got '{target}'")
     })?;
     Ok((id, None))
+}
+
+fn print_question(q: &tata_service::QuestionReview) {
+    let versions = if q.versions.len() == 1 {
+        String::new()
+    } else {
+        format!(" ({} versions)", q.versions.len())
+    };
+    println!("{}{versions}", q.label);
+    if q.graded_by.is_empty() {
+        println!(
+            "No rubric criterion names this question (question = \"{}\").",
+            q.label
+        );
+    }
+    for s in &q.students {
+        let ratings: Vec<String> = s
+            .criteria
+            .iter()
+            .map(|c| format!("{} {}", c.name, c.rating))
+            .collect();
+        let mark = if s.reviewed { "✓" } else { " " };
+        println!(
+            "\n{mark} {} ({}){}{}",
+            s.name,
+            s.student_id,
+            if q.versions.len() > 1 {
+                format!(" · version {}", s.item_id)
+            } else {
+                String::new()
+            },
+            if ratings.is_empty() {
+                " · not graded".to_owned()
+            } else {
+                format!(" · {}", ratings.join(", "))
+            }
+        );
+        let answer = s.answer.as_deref().unwrap_or("(no answer)");
+        for line in answer.lines() {
+            println!("    {line}");
+        }
+    }
 }
 
 fn print_participation(p: &tata_service::Participation) {
@@ -2048,6 +2097,13 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     println!("{:>8}  {}{notes}", t.id, t.title);
                 }
             })?;
+        }
+        Command::Quiz {
+            action: QuizAction::Question { target, label },
+        } => {
+            let service = open(&root, Source::Cli)?;
+            let review = service.question_review(target, &label)?;
+            emit(json, &review, print_question)?;
         }
         Command::Quiz {
             action: QuizAction::Key { target },

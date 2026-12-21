@@ -1102,10 +1102,23 @@ impl Service {
             .ok_or_else(|| {
                 ServiceError::NotFound(format!("student {student_id} is not graded yet"))
             })?;
+        let reviewed = self.pipeline.store.reviewed(assignment.id)?;
+        self.grade_view(&assignment, &rubric, student_id, &record, &reviewed)
+    }
+
+    /// One student's grade as shown, from their stored record.
+    fn grade_view(
+        &self,
+        assignment: &Assignment,
+        rubric: &tata_core::rubric::Rubric,
+        student_id: u64,
+        record: &tata_pipeline::GradeRecord,
+        reviewed: &std::collections::BTreeSet<u64>,
+    ) -> Result<GradeView> {
         let store = &self.pipeline.store;
         let scored = tata_pipeline::score_student(
             store,
-            &rubric,
+            rubric,
             assignment.id,
             student_id,
             &record.response,
@@ -1157,8 +1170,110 @@ impl Service {
             name: self.student_name(assignment.course_id, student_id),
             total: scored.report.total,
             max: scored.report.max,
-            reviewed: store.reviewed(assignment.id)?.contains(&student_id),
+            reviewed: reviewed.contains(&student_id),
             criteria,
+        })
+    }
+
+    /// One quiz question across the class: its versions, the criteria that
+    /// grade it, and every student's answer with their grade on them.
+    pub fn question_review(&self, key: AssignmentKey, label: &str) -> Result<QuestionReview> {
+        use tata_core::quiz::{self, Answers, Questions};
+        let assignment = self.assignment(key)?;
+        let questions: Questions =
+            std::fs::read_to_string(assignment.dir.join(quiz::QUESTIONS_FILE))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .ok_or_else(|| {
+                    ServiceError::Invalid(format!(
+                        "{key} has no quiz questions yet; import the quiz report first"
+                    ))
+                })?;
+        let labels: Vec<String> = questions.slots.iter().map(|s| s.label.clone()).collect();
+        let slot = questions
+            .slots
+            .into_iter()
+            .find(|s| s.label.eq_ignore_ascii_case(label.trim()))
+            .ok_or_else(|| {
+                ServiceError::NotFound(format!(
+                    "no question {label}; this quiz has {}",
+                    labels.join(", ")
+                ))
+            })?;
+        let rubric = match self.grading_setup(key)?.rubric {
+            Some(name) => Some(self.workspace().rubric(&name)?),
+            None => None,
+        };
+        let slugs: Vec<String> = rubric
+            .iter()
+            .flat_map(|r| &r.criteria)
+            .filter(|c| c.question_label().as_deref() == Some(slot.label.as_str()))
+            .filter_map(|c| c.slug().ok())
+            .collect();
+        let grades: HashMap<u64, tata_pipeline::GradeRecord> =
+            tata_pipeline::load_grades(&self.pipeline, assignment.id)?
+                .into_iter()
+                .collect();
+        let reviewed = self.pipeline.store.reviewed(assignment.id)?;
+        let mut students = Vec::new();
+        let ids = std::fs::read_dir(assignment.raw_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<u64>().ok());
+        for student_id in ids {
+            let file = assignment
+                .raw_dir()
+                .join(student_id.to_string())
+                .join(quiz::FILE);
+            let Some(answers) = std::fs::read_to_string(file)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Answers>(&t).ok())
+            else {
+                continue;
+            };
+            let answer = answers.answers.iter().find(|a| a.slot == slot.label);
+            let criteria = match (&rubric, grades.get(&student_id)) {
+                (Some(rubric), Some(record)) => self
+                    .grade_view(&assignment, rubric, student_id, record, &reviewed)
+                    .map_or_else(
+                        |_| Vec::new(),
+                        |g| {
+                            g.criteria
+                                .into_iter()
+                                .filter(|c| slugs.contains(&c.criterion))
+                                .collect()
+                        },
+                    ),
+                _ => Vec::new(),
+            };
+            students.push(QuestionAnswer {
+                student_id,
+                name: self.student_name(assignment.course_id, student_id),
+                item_id: answer.map_or_else(String::new, |a| a.item_id.clone()),
+                answer: answer
+                    .filter(|a| !a.is_blank())
+                    .and_then(|a| a.answer.as_deref())
+                    .map(tata_convert::html::to_markdown),
+                reviewed: reviewed.contains(&student_id),
+                criteria,
+            });
+        }
+        students.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(QuestionReview {
+            key,
+            label: slot.label,
+            labels,
+            versions: slot
+                .variants
+                .into_iter()
+                .map(|v| QuestionVersion {
+                    prompt: tata_convert::html::to_markdown(&v.prompt),
+                    item_id: v.item_id,
+                })
+                .collect(),
+            graded_by: slugs,
+            students,
         })
     }
 

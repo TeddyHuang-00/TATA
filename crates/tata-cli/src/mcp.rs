@@ -177,6 +177,14 @@ struct AssignmentsParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct QuestionParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// The question, as `Q1`.
+    label: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct QuizReportParams {
     course_id: u64,
     assignment_id: u64,
@@ -595,6 +603,23 @@ impl TataMcp {
             .canvas_discussions(p.course_id)
             .await
             .map(|discussions| Discussions { discussions }))
+    }
+
+    #[tool(
+        description = "One quiz question across the class, to check grading consistency: its versions (bank items), the prompt and answers as Markdown, the rubric criteria that grade it, and every student's answer (null when blank) with their ratings and feedback on those criteria. Change a grade with override_criterion.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn quiz_question(
+        &self,
+        Parameters(p): Parameters<QuestionParams>,
+    ) -> ToolResult<tata_service::QuestionReview> {
+        ok(self.service.question_review(
+            AssignmentKey {
+                course_id: p.course_id,
+                assignment_id: p.assignment_id,
+            },
+            &p.label,
+        ))
     }
 
     #[tool(

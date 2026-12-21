@@ -4540,6 +4540,32 @@ async fn a_quiz_is_graded_one_question_at_a_time() {
     assert_eq!(calls().await, 4);
     let ada = service.grade(KEY, 10).unwrap();
     assert_eq!(ada.criteria[1].feedback, None);
+
+    let q1 = service.question_review(KEY, "q1").unwrap();
+    assert_eq!(q1.labels, ["Q1", "Q2"]);
+    assert_eq!(q1.versions.len(), 2, "Agent A and Agent B");
+    assert_eq!(q1.graded_by, ["defines_an_agent"]);
+    let answers: Vec<(&str, &str, Option<&str>, Vec<&str>)> = q1
+        .students
+        .iter()
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.item_id.as_str(),
+                s.answer.as_deref(),
+                s.criteria.iter().map(|c| c.rating.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            ("Ada Lovelace", "1", Some("It acts"), vec!["correct"]),
+            ("Alan Turing", "2", Some("It senses"), vec!["correct"]),
+        ]
+    );
+    let err = service.question_review(KEY, "Q9").unwrap_err();
+    assert!(err.to_string().contains("Q1, Q2"), "{err}");
 }
 
 #[test]

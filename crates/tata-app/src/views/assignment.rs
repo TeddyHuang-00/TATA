@@ -337,6 +337,7 @@ pub struct AssignmentView {
     settings: Entity<SettingsForm>,
     /// What the assignment grades, and linking a discussion topic.
     source: Entity<crate::views::source::SourceView>,
+    questions: Entity<crate::views::questions::QuestionsView>,
     /// Class statistics, rebuilt with the rows.
     analysis: Option<tata_service::Analysis>,
     /// Canvas's submissions and this assignment's change log.
@@ -405,6 +406,7 @@ impl AssignmentView {
         let settings =
             cx.new(|cx| SettingsForm::new(state.clone(), Level::Workspace, Part::Both, cx));
         let source = cx.new(|cx| crate::views::source::SourceView::new(state.clone(), cx));
+        let questions = cx.new(|cx| crate::views::questions::QuestionsView::new(state.clone(), cx));
         let scroll = ScrollHandle::new();
         let mut view = Self {
             state,
@@ -414,6 +416,7 @@ impl AssignmentView {
             publish,
             settings,
             source,
+            questions,
             analysis: None,
             canvas: Canvas::default(),
             import: None,
@@ -1164,6 +1167,7 @@ impl Render for AssignmentView {
                 )
                 .children(job.notices.iter().map(|n| Caption::new(n.clone())));
         }
+        let quiz = matches!(assignment.source, tata_core::workspace::Source::Quiz { .. });
 
         div()
             .id("assignment-scroll")
@@ -1172,7 +1176,7 @@ impl Render for AssignmentView {
             .overflow_y_scroll()
             .child(match tab {
                 AssignmentTab::Students => page
-                    .child(tabs(&self.state, tab))
+                    .child(tabs(&self.state, tab, quiz))
                     .child(grading_setup(&self.state, &assignment, cx))
                     .children(sync_strip(&self.sync, cx))
                     .child(status)
@@ -1183,7 +1187,7 @@ impl Render for AssignmentView {
                         &self.canvas,
                         &self.hidden,
                         self.rows.iter().any(|r| r.took_part.is_some()),
-                        matches!(assignment.source, tata_core::workspace::Source::Quiz { .. }),
+                        quiz,
                         cx,
                     ))
                     .when_some(self.import.as_ref(), |page, import| {
@@ -1206,11 +1210,14 @@ impl Render for AssignmentView {
                         cx,
                     ))
                     .child(changes_section(&self.canvas.changes, &self.rows, cx)),
+                AssignmentTab::Questions => page
+                    .child(tabs(&self.state, tab, quiz))
+                    .child(self.questions.clone()),
                 AssignmentTab::Similarity => page
-                    .child(tabs(&self.state, tab))
+                    .child(tabs(&self.state, tab, quiz))
                     .child(self.similarity.clone()),
                 AssignmentTab::Publish if assignment.standalone => {
-                    page.child(tabs(&self.state, tab)).child(
+                    page.child(tabs(&self.state, tab, quiz)).child(
                         ely_core::feedback::EmptyState::new(
                             "publish-standalone",
                             IconName::MessageSquare,
@@ -1224,13 +1231,13 @@ impl Render for AssignmentView {
                     )
                 }
                 AssignmentTab::Publish => page
-                    .child(tabs(&self.state, tab))
+                    .child(tabs(&self.state, tab, quiz))
                     .child(self.publish.clone()),
                 AssignmentTab::Settings => {
                     let level = Level::Assignment(assignment.course_id, assignment.id);
                     self.settings
                         .update(cx, |form, cx| form.set_level(level, cx));
-                    page.child(tabs(&self.state, tab))
+                    page.child(tabs(&self.state, tab, quiz))
                         .child(self.source.clone())
                         .child(self.settings.clone())
                 }
@@ -1507,15 +1514,19 @@ fn insights(
     card
 }
 
-/// Students / Similarity switch.
-fn tabs(state: &Entity<AppState>, current: AssignmentTab) -> impl IntoElement {
+/// The assignment's tabs; Questions only for a quiz.
+fn tabs(state: &Entity<AppState>, current: AssignmentTab, quiz: bool) -> impl IntoElement {
     let mut row = div().flex().gap_1();
     for (tab, label, icon) in [
         (AssignmentTab::Students, "Students", IconName::Users),
+        (AssignmentTab::Questions, "Questions", IconName::ListChecks),
         (AssignmentTab::Similarity, "Similarity", IconName::Search),
         (AssignmentTab::Publish, "Publish", IconName::Upload),
         (AssignmentTab::Settings, "Settings", IconName::Settings),
     ] {
+        if tab == AssignmentTab::Questions && !quiz {
+            continue;
+        }
         let state = state.clone();
         row = row.child(
             Button::new(SharedString::from(format!("tab-{label}")), label)

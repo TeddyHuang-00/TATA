@@ -267,6 +267,8 @@ enum Update {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AssignmentTab {
     Students,
+    /// A quiz, one question across the class.
+    Questions,
     Similarity,
     Publish,
     Settings,

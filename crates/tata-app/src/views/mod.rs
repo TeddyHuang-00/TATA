@@ -6,6 +6,7 @@ pub mod layout;
 pub mod library;
 pub mod models;
 pub mod publish;
+pub mod questions;
 pub mod review;
 pub mod rubric_editor;
 pub mod settings;

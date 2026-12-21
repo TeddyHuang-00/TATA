@@ -201,6 +201,41 @@ pub struct QuizImport {
     pub blank_answers: usize,
 }
 
+/// One quiz question across the class.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct QuestionReview {
+    pub key: AssignmentKey,
+    pub label: String,
+    /// Every question of the quiz, in order, to move between them.
+    pub labels: Vec<String>,
+    /// The versions students were given (bank items); one for a fixed question.
+    pub versions: Vec<QuestionVersion>,
+    /// The rubric's criteria for this question; empty when none name it.
+    pub graded_by: Vec<String>,
+    pub students: Vec<QuestionAnswer>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct QuestionVersion {
+    pub item_id: String,
+    /// As Markdown.
+    pub prompt: String,
+}
+
+/// One student's answer to the question, with their grade on it.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct QuestionAnswer {
+    pub student_id: u64,
+    pub name: String,
+    /// The version they were given.
+    pub item_id: String,
+    /// As Markdown; `None` when they left it blank.
+    pub answer: Option<String>,
+    pub reviewed: bool,
+    /// This question's criteria; empty until graded.
+    pub criteria: Vec<CriterionGrade>,
+}
+
 /// A quiz's reference answers (`quiz/key.toml`).
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct QuizKey {

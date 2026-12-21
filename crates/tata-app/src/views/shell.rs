@@ -140,7 +140,7 @@ impl Shell {
                     AssignmentTab::Students => Some(CourseTab::Assignments),
                     AssignmentTab::Similarity => Some(CourseTab::Integrity),
                     AssignmentTab::Publish => Some(CourseTab::Settings),
-                    AssignmentTab::Settings => None,
+                    AssignmentTab::Questions | AssignmentTab::Settings => None,
                 };
                 if let Some(t) = course_tab {
                     s.course_tab = t;

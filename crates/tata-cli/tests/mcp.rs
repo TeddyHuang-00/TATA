@@ -111,6 +111,45 @@ fn mcp_changes_settings_and_the_library() {
     );
 }
 
+/// Tools the server must list (a sample of every area, not all of them).
+const EXPECTED_TOOLS: &[&str] = &[
+    "workspace_status",
+    "run_stages",
+    "set_override",
+    "get_grade",
+    "set_similarity_template",
+    "check_course_similarity",
+    "list_submissions",
+    "set_submission_statuses",
+    "submission_status_log",
+    "get_settings",
+    "set_setting",
+    "get_prompt",
+    "save_prompt",
+    "rename_library_item",
+    "delete_library_item",
+    "list_model_presets",
+    "list_catalog_models",
+    "list_available_models",
+    "test_model",
+    "save_model",
+    "get_canvas_rubric",
+    "import_canvas_rubric",
+    "link_canvas_rubric",
+    "fill_rubric_notes",
+    "rubric_sync_status",
+    "pull_canvas_rubric",
+    "push_rubric_to_canvas",
+    "list_canvas_discussions",
+    "link_discussion",
+    "import_topic",
+    "import_quiz_report",
+    "quiz_key",
+    "quiz_question",
+    "discussion_participation",
+    "discussion_thread",
+];
+
 #[test]
 fn mcp_server_lists_and_calls_tools() {
     let dir = workspace();
@@ -132,43 +171,8 @@ fn mcp_server_lists_and_calls_tools() {
     let tools = client.request("tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for expected in [
-        "workspace_status",
-        "run_stages",
-        "set_override",
-        "get_grade",
-        "set_similarity_template",
-        "check_course_similarity",
-        "list_submissions",
-        "set_submission_statuses",
-        "submission_status_log",
-        "get_settings",
-        "set_setting",
-        "get_prompt",
-        "save_prompt",
-        "rename_library_item",
-        "delete_library_item",
-        "list_model_presets",
-        "list_catalog_models",
-        "list_available_models",
-        "test_model",
-        "save_model",
-        "get_canvas_rubric",
-        "import_canvas_rubric",
-        "link_canvas_rubric",
-        "fill_rubric_notes",
-        "rubric_sync_status",
-        "pull_canvas_rubric",
-        "push_rubric_to_canvas",
-        "list_canvas_discussions",
-        "link_discussion",
-        "import_topic",
-        "import_quiz_report",
-        "quiz_key",
-        "discussion_participation",
-        "discussion_thread",
-    ] {
-        assert!(names.contains(&expected), "{names:?}");
+    for expected in EXPECTED_TOOLS {
+        assert!(names.contains(expected), "{names:?}");
     }
     let grade_tool = tools.iter().find(|t| t["name"] == "get_grade").unwrap();
     assert_eq!(grade_tool["annotations"]["readOnlyHint"], true);
