@@ -79,7 +79,10 @@ status → import → setup → run → review (grade/override) → [similarity]
 2. **Import.** Use `tata courses`, then `tata assignments <course> [--module M] [--search text]`,
    then `tata import <course>/<assignment>`. To import by filter, run
    `tata import <course> --search "Lab 3"`. When the filter matches several assignments it needs
-   `--yes`, so show the TA the matches first. Importing only writes local files.
+   `--yes`, so show the TA the matches first. Importing only writes local files. A graded
+   discussion imports like any assignment and is graded from each student's posts and replies.
+   When a course grades a discussion through an assignment that collects nothing itself, find the
+   topic with `tata discussions <course>` and run `tata discussion link <target> <topic>`.
 3. **Set up.** Run `tata setup <target>` to see the current setup, then
    `tata setup <target> --rubric NAME --provider MODEL [--prompts a,b]`. If the assignment
    already has a rubric on Canvas, prefer it:

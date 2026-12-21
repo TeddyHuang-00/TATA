@@ -15,7 +15,9 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 | `tata secret set canvas` / `set MODEL` / `clear NAME` | — | **The TA runs these themselves.** Never pipe a secret in for them. |
 | `tata courses [--all]` | `list_canvas_courses` | Teaching courses by default |
 | `tata assignments COURSE [--module M] [--search TEXT]` | `list_canvas_assignments` (`module`, `search`) | M is a module id or a unique part of its name |
-| `tata import T [T…]` / `tata import COURSE --search TEXT [--module M] [--yes]` | `import_assignment` | Local only. `--yes` is needed when a filter matches several assignments. |
+| `tata import T [T…]` / `tata import COURSE --search TEXT [--module M] [--yes]` | `import_assignment` | Local only. `--yes` is needed when a filter matches several assignments. Graded discussions and quizzes are detected (`source`). |
+| `tata discussions COURSE` | `list_canvas_discussions` | Topics, whether graded (`assignment_id`), group, and `used_by` imported assignments |
+| `tata discussion link T TOPIC` / `tata discussion unlink T` | `link_discussion` (`topic_id`, omit to unlink) | Local only. Grades an assignment that collects nothing itself from a topic's posts; fetch again afterwards. |
 | `tata rename T|COURSE "Name"` | `rename` | The name in TATA only. Canvas keeps its own. |
 | `tata remove T|COURSE` | `remove` | Only when the TA asks. Canvas is not touched, and importing again brings it back, grades included. |
 

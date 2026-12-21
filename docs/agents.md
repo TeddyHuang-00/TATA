@@ -15,6 +15,8 @@ tata courses                              # your teaching courses on Canvas
 tata import 12345/67890                   # add an assignment to the workspace
 tata assignments 12345 --module "Module 15" --search lab   # a module (id or name) and/or title text
 tata import 12345 --search "Lab 15"       # import what matches (--yes when several do)
+tata discussions 12345                    # discussion topics, graded or not, and which assignments use them
+tata discussion link 12345/67890 555      # grade an assignment from topic 555's posts (unlink to undo)
 tata setup 12345/67890 --rubric lab --provider ollama
 tata status 12345/67890                   # every student: stages, score, edits
 tata run 12345/67890                      # fetch, convert, grade, score (only what changed)
@@ -110,7 +112,9 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 |---|---|---|
 | `workspace_status` | read | Canvas connection, library items, imported assignments |
 | `list_canvas_courses`, `list_canvas_assignments` | read (Canvas) | What can be imported |
-| `import_assignment` | write | Add a Canvas assignment to the workspace |
+| `import_assignment` | write | Add a Canvas assignment to the workspace (graded discussions and quizzes are detected) |
+| `list_canvas_discussions` | read (Canvas) | A course's discussion topics and which assignments use them |
+| `link_discussion` | write | Grade an assignment from a discussion topic's posts, or unlink it |
 | `get_grading_setup`, `set_grading_setup` | read / write | Rubric, model, prompts, parallelism, visual grading |
 | `rename` | write | A local name for a course or assignment |
 | `remove` | write | Take a course or assignment out of TATA; importing it again brings it back |

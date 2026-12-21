@@ -42,6 +42,10 @@ overrides). Stages skip students whose inputs are unchanged, so rerunning is che
 after interruptions. Grading with a local model can take minutes per student.
 
 Assignments are identified by course_id + assignment_id (Canvas ids); students by student_id.
+An assignment's source says what is graded: files handed in, a discussion topic's posts (each \
+student's posts and replies, with what they answered quoted as context), or a quiz. Graded \
+discussions are detected on import; list_canvas_discussions → link_discussion grades an \
+assignment that collects nothing itself from a topic.
 
 Rules the TA expects:
 - Canvas writes (publish_grades, set_submission_statuses, push_rubric_to_canvas with confirm=true) \
@@ -170,6 +174,17 @@ struct AssignmentsParams {
     /// Only assignments whose title contains this (any case).
     #[serde(default)]
     search: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[expect(clippy::struct_field_names, reason = "Canvas id names")]
+struct LinkDiscussionParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// The discussion topic whose posts are graded; omit to grade what
+    /// students hand in on the assignment again.
+    #[serde(default)]
+    topic_id: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -459,6 +474,11 @@ struct Assignments {
 }
 
 #[derive(Debug, JsonSchema, Serialize)]
+struct Discussions {
+    discussions: Vec<tata_service::CanvasDiscussion>,
+}
+
+#[derive(Debug, JsonSchema, Serialize)]
 struct Jobs {
     jobs: Vec<JobStatus>,
 }
@@ -530,6 +550,40 @@ impl TataMcp {
             .find_canvas_assignments(p.course_id, &filter)
             .await
             .map(|assignments| Assignments { assignments }))
+    }
+
+    #[tool(
+        description = "List a Canvas course's discussion topics (announcements left out): whether each is graded (its assignment_id), a group discussion, published, and which imported assignments are graded from it (used_by).",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_canvas_discussions(
+        &self,
+        Parameters(p): Parameters<CourseParams>,
+    ) -> ToolResult<Discussions> {
+        ok(self
+            .service
+            .canvas_discussions(p.course_id)
+            .await
+            .map(|discussions| Discussions { discussions }))
+    }
+
+    #[tool(
+        description = "Grade an imported assignment from a discussion topic's posts (topic_id), e.g. an assignment that collects nothing itself; omit topic_id to grade what students hand in on the assignment again. Graded discussions are detected on import and need no link. Run fetch afterwards.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn link_discussion(
+        &self,
+        Parameters(p): Parameters<LinkDiscussionParams>,
+    ) -> ToolResult<AssignmentInfo> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self.service.link_discussion(key, p.topic_id).await)
     }
 
     #[tool(

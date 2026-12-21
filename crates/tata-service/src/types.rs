@@ -159,6 +159,20 @@ pub struct CanvasAssignment {
     pub source: WorkSource,
 }
 
+/// A discussion topic as Canvas lists it.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct CanvasDiscussion {
+    pub id: u64,
+    pub title: String,
+    /// The assignment that grades it, for a graded discussion.
+    pub assignment_id: Option<u64>,
+    /// Each group discusses in its own copy.
+    pub group: bool,
+    pub published: bool,
+    /// Assignments in this workspace whose work is this topic's posts.
+    pub used_by: Vec<AssignmentKey>,
+}
+
 /// Narrows a course's Canvas assignments; absent fields match everything.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(default)]

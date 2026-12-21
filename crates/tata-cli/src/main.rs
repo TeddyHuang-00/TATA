@@ -113,6 +113,14 @@ enum Command {
         #[command(flatten)]
         filter: FilterArgs,
     },
+    /// List a course's Canvas discussion topics, and which assignments here
+    /// are graded from each.
+    Discussions { course: u64 },
+    /// Grade an assignment from a discussion topic's posts.
+    Discussion {
+        #[command(subcommand)]
+        action: DiscussionAction,
+    },
     /// Import Canvas assignments: <course id>/<assignment id> pairs, or a
     /// course id with --module and/or --search.
     Import {
@@ -666,6 +674,19 @@ enum ConfigAction {
         #[command(flatten)]
         at: LevelArgs,
     },
+}
+
+#[derive(Subcommand)]
+enum DiscussionAction {
+    /// Grade the assignment from this topic's posts (for an assignment that
+    /// collects nothing itself). The next fetch reads the topic.
+    Link {
+        target: AssignmentKey,
+        /// The discussion topic id (see `tata discussions <course>`).
+        topic: u64,
+    },
+    /// Grade the assignment from what students hand in on it again.
+    Unlink { target: AssignmentKey },
 }
 
 #[derive(Subcommand)]
@@ -1907,6 +1928,47 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         Command::Submissions { target } => {
             let rows = open(&root, Source::Cli)?.submissions(target).await?;
             emit(json, &rows, |rows| print_submissions(rows))?;
+        }
+        Command::Discussions { course } => {
+            let list = open(&root, Source::Cli)?.canvas_discussions(course).await?;
+            emit(json, &list, |list| {
+                for t in list {
+                    let mut notes = Vec::new();
+                    if let Some(a) = t.assignment_id {
+                        notes.push(format!("graded as {course}/{a}"));
+                    }
+                    if t.group {
+                        notes.push("group".to_owned());
+                    }
+                    if !t.published {
+                        notes.push("unpublished".to_owned());
+                    }
+                    for key in &t.used_by {
+                        notes.push(format!("used by {key}"));
+                    }
+                    let notes = if notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  [{}]", notes.join(", "))
+                    };
+                    println!("{:>8}  {}{notes}", t.id, t.title);
+                }
+            })?;
+        }
+        Command::Discussion { action } => {
+            let service = open(&root, Source::Cli)?;
+            let info = match action {
+                DiscussionAction::Link { target, topic } => {
+                    service.link_discussion(target, Some(topic)).await?
+                }
+                DiscussionAction::Unlink { target } => {
+                    service.link_discussion(target, None).await?
+                }
+            };
+            emit(json, &info, |a| {
+                println!("{}  {}{}", a.key, a.name, kind_tag(a.source));
+                println!("Run fetch to read the students' work again.");
+            })?;
         }
         Command::Late { action } => match action {
             LateAction::Set {

@@ -205,6 +205,78 @@ impl Service {
             .collect())
     }
 
+    /// A course's discussion topics (announcements left out), with the
+    /// workspace assignments graded from each.
+    pub async fn canvas_discussions(&self, course_id: u64) -> Result<Vec<CanvasDiscussion>> {
+        let ws = self.workspace();
+        let local = ws
+            .course(course_id)
+            .ok()
+            .and_then(|c| ws.assignments(&c).ok())
+            .unwrap_or_default();
+        Ok(self
+            .canvas()?
+            .discussion_topics(course_id)
+            .await?
+            .into_iter()
+            .map(|t| CanvasDiscussion {
+                used_by: local
+                    .iter()
+                    .filter(|a| {
+                        a.source == tata_core::workspace::Source::Discussion { topic_id: t.id }
+                    })
+                    .map(|a| AssignmentKey {
+                        course_id,
+                        assignment_id: a.id,
+                    })
+                    .collect(),
+                id: t.id,
+                title: t.title,
+                assignment_id: t.assignment_id,
+                group: t.group_category_id.is_some(),
+                published: t.published,
+            })
+            .collect())
+    }
+
+    /// Grades an assignment from a discussion topic's posts (`Some`), or
+    /// from what students hand in on the assignment again (`None`). The next
+    /// fetch replaces the students' files.
+    pub async fn link_discussion(
+        &self,
+        key: AssignmentKey,
+        topic_id: Option<u64>,
+    ) -> Result<AssignmentInfo> {
+        let assignment = self.assignment(key)?;
+        if self.pipeline.store.run_lock(assignment.id)?.is_some() {
+            return Err(ServiceError::Invalid(format!(
+                "{key} is running; wait for it to finish or cancel it first"
+            )));
+        }
+        let source = match topic_id {
+            Some(topic_id) => {
+                // Fails with a clear message when the topic is not there.
+                let topic = self
+                    .canvas()?
+                    .discussion_topic(key.course_id, topic_id)
+                    .await?;
+                if topic.is_announcement {
+                    return Err(ServiceError::Invalid(format!(
+                        "{topic_id} is an announcement, not a discussion"
+                    )));
+                }
+                tata_core::workspace::Source::Discussion { topic_id }
+            }
+            None => tata_core::workspace::Source::Submission,
+        };
+        let changed = self.workspace().set_source(&assignment, source)?;
+        Ok(AssignmentInfo {
+            key,
+            name: changed.name,
+            source: changed.source.into(),
+        })
+    }
+
     /// A course's Canvas assignments in one module and/or whose title
     /// contains some text.
     pub async fn find_canvas_assignments(

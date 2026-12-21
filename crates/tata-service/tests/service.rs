@@ -4091,3 +4091,60 @@ async fn importing_says_what_students_hand_in() {
         json!({"kind": "discussion", "topic_id": 30})
     );
 }
+
+#[tokio::test]
+async fn an_assignment_can_be_graded_from_a_discussion_topic() {
+    use tata_service::WorkSource;
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _) = fixture().await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/discussion_topics"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 7, "title": "Week 1", "published": true},
+            {"id": 8, "title": "Groups", "group_category_id": 3, "assignment_id": 9},
+            {"id": 6, "title": "Welcome", "is_announcement": true}
+        ])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/discussion_topics/7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 7, "title": "Week 1"})))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/discussion_topics/404"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&canvas)
+        .await;
+    let service = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+
+    let linked = service.link_discussion(KEY, Some(7)).await.unwrap();
+    assert_eq!(linked.source, WorkSource::Discussion { topic_id: 7 });
+    let topics = service.canvas_discussions(1).await.unwrap();
+    let seen: Vec<_> = topics
+        .iter()
+        .map(|t| (t.id, t.group, t.assignment_id, t.used_by.clone()))
+        .collect();
+    assert_eq!(
+        seen,
+        [(7, false, None, vec![KEY]), (8, true, Some(9), vec![])]
+    );
+
+    let err = service.link_discussion(KEY, Some(404)).await.unwrap_err();
+    assert!(err.to_string().contains("could not find"), "{err}");
+    assert_eq!(
+        service.assignment_status(KEY).unwrap().source,
+        WorkSource::Discussion { topic_id: 7 },
+        "a failed link changes nothing"
+    );
+
+    let back = service.link_discussion(KEY, None).await.unwrap();
+    assert_eq!(back.source, WorkSource::Assignment);
+}

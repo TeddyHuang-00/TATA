@@ -160,6 +160,8 @@ fn mcp_server_lists_and_calls_tools() {
         "rubric_sync_status",
         "pull_canvas_rubric",
         "push_rubric_to_canvas",
+        "list_canvas_discussions",
+        "link_discussion",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }

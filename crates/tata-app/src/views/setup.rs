@@ -769,12 +769,7 @@ impl Render for SetupView {
                                                         .text_size(theme.text_size(TextSize::Sm))
                                                         .child(a.name.clone()),
                                                 )
-                                                .child(Caption::new(a.due_at.clone().map_or_else(
-                                                    || "No due date".to_owned(),
-                                                    |d| {
-                                                        format!("Due {}", d.get(..10).unwrap_or(&d))
-                                                    },
-                                                ))),
+                                                .child(Caption::new(import_caption(a))),
                                         )
                                         .child(
                                             Button::new(
@@ -862,5 +857,21 @@ impl Render for SetupView {
                     ),
             )
             .into_any_element()
+    }
+}
+
+/// "Due 2026-11-01 · Discussion": when it is due, and what students hand in
+/// when that is not files.
+fn import_caption(a: &models::Assignment) -> String {
+    let due = a.due_at.as_deref().map_or_else(
+        || "No due date".to_owned(),
+        |d| format!("Due {}", d.get(..10).unwrap_or(d)),
+    );
+    match a.kind() {
+        models::AssignmentKind::Submission => due,
+        models::AssignmentKind::Discussion { .. } => format!("{due} · Discussion"),
+        models::AssignmentKind::Quiz { .. } | models::AssignmentKind::NewQuiz => {
+            format!("{due} · Quiz")
+        }
     }
 }

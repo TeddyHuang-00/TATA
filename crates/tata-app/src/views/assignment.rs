@@ -278,6 +278,8 @@ pub struct AssignmentView {
     publish: Entity<PublishView>,
     /// This assignment's settings (overrides of the course and workspace).
     settings: Entity<SettingsForm>,
+    /// What the assignment grades, and linking a discussion topic.
+    source: Entity<crate::views::source::SourceView>,
     /// Class statistics, rebuilt with the rows.
     analysis: Option<tata_service::Analysis>,
     /// Canvas's submissions and this assignment's change log.
@@ -345,6 +347,7 @@ impl AssignmentView {
         let publish = cx.new(|cx| PublishView::new(state.clone(), cx));
         let settings =
             cx.new(|cx| SettingsForm::new(state.clone(), Level::Workspace, Part::Both, cx));
+        let source = cx.new(|cx| crate::views::source::SourceView::new(state.clone(), cx));
         let scroll = ScrollHandle::new();
         let mut view = Self {
             state,
@@ -353,6 +356,7 @@ impl AssignmentView {
             similarity,
             publish,
             settings,
+            source,
             analysis: None,
             canvas: Canvas::default(),
             import: None,
@@ -1060,6 +1064,7 @@ impl Render for AssignmentView {
                     self.settings
                         .update(cx, |form, cx| form.set_level(level, cx));
                     page.child(tabs(&self.state, tab))
+                        .child(self.source.clone())
                         .child(self.settings.clone())
                 }
             })
