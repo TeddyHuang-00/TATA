@@ -62,6 +62,8 @@ struct Card {
     scale: Entity<TextInput>,
     /// The criterion's own levels, lowest first (`rating = "levels"`).
     levels: Vec<LevelRow>,
+    /// The question it belongs to, kept as loaded.
+    question: Option<String>,
 }
 
 /// One of a criterion's own levels being edited.
@@ -200,6 +202,7 @@ impl RubricEditor {
         });
         Card {
             key: self.next_key,
+            question: c.question.clone(),
             name: Self::input(&c.name, |i| i.placeholder("Criterion name"), window, cx),
             desc: Self::input(
                 &c.desc,
@@ -240,6 +243,7 @@ impl RubricEditor {
             grading: Grading::Standard,
             custom_scale: None,
             levels: Vec::new(),
+            question: None,
         };
         let card = self.card(&blank, window, cx);
         self.cards.push(card);
@@ -303,6 +307,7 @@ impl RubricEditor {
                         } else {
                             Vec::new()
                         },
+                        question: c.question.clone(),
                     }
                 })
                 .collect(),

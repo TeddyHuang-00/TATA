@@ -217,6 +217,7 @@ pub async fn draft_rubric(
                 grading: Grading::Standard,
                 custom_scale: None,
                 levels: Vec::new(),
+                question: None,
             })
             .collect(),
     };

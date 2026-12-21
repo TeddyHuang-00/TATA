@@ -29,6 +29,9 @@
 //! points = 4
 //! guidance = "Both axes labelled and the trend visible."
 //! ```
+//!
+//! Criteria can be grouped by question (`question = "Q3"`), as a quiz's
+//! are; older rubrics name them `"Q3.1 …"` instead, which still works.
 
 use std::{collections::HashSet, fmt, path::Path, str::FromStr};
 
@@ -261,6 +264,11 @@ pub struct Criterion {
     /// `rating = "levels"`.
     #[serde(default, rename = "level", skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<CustomLevel>,
+    /// The question this criterion belongs to (e.g. `"Q3"` on a quiz).
+    /// Criteria of one question are shown together, and a question left
+    /// blank is reported as one row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 impl Criterion {
@@ -595,6 +603,7 @@ mod tests {
             grading,
             custom_scale: None,
             levels: Vec::new(),
+            question: None,
         }
     }
 

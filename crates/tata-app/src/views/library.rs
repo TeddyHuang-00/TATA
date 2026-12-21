@@ -46,6 +46,7 @@ fn starter_rubric() -> Rubric {
         grading: Grading::Standard,
         custom_scale: None,
         levels: Vec::new(),
+        question: None,
     };
     Rubric {
         criteria: vec![criterion("First criterion"), criterion("Second criterion")],

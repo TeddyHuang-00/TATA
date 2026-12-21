@@ -221,6 +221,7 @@ pub fn to_local(canvas: &CanvasRubric) -> Imported {
             grading: Grading::Standard,
             custom_scale: None,
             levels,
+            question: None,
         });
     }
     Imported {

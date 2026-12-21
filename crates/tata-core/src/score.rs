@@ -69,6 +69,8 @@ pub struct ScoreRow {
     pub feedback: Option<String>,
     pub points: f64,
     pub max_points: f64,
+    /// The question the criterion belongs to, if any.
+    pub question: Option<String>,
 }
 
 impl ScoreRow {
@@ -122,6 +124,7 @@ pub fn score(rubric: &Rubric, response: &GradeResponse) -> Result<ScoreReport, S
             feedback: grade.feedback.clone(),
             points,
             max_points: criterion.pts,
+            question: criterion.question.clone(),
         });
     }
     let total = rows.iter().map(|r| r.points).sum();
@@ -142,6 +145,19 @@ fn question_number(name: &str) -> Option<u32> {
     rest[..digits_end].parse().ok()
 }
 
+impl ScoreRow {
+    /// The question this row belongs to: the criterion's own, else read
+    /// from a name like `"Q3.1 …"`.
+    pub fn question_label(&self) -> Option<String> {
+        self.question
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_owned)
+            .or_else(|| question_number(&self.name).map(|q| format!("Q{q}")))
+    }
+}
+
 fn is_blank(row: &ScoreRow) -> bool {
     row.feedback.as_deref().map(str::trim) == Some(NOT_ANSWERED)
 }
@@ -159,37 +175,40 @@ impl ScoreReport {
     /// Rows as shown to students: every criterion, except that an exam
     /// question whose criteria were all left blank collapses into one row.
     fn display_rows(&self, detail: ReportDetail) -> Vec<DisplayRow<'_>> {
-        let mut by_question: BTreeMap<u32, Vec<&ScoreRow>> = BTreeMap::new();
+        let mut by_question: BTreeMap<String, Vec<&ScoreRow>> = BTreeMap::new();
         for row in &self.rows {
-            if let Some(q) = question_number(&row.name) {
+            if let Some(q) = row.question_label() {
                 by_question.entry(q).or_default().push(row);
             }
         }
-        let blank: BTreeMap<u32, f64> = by_question
+        let blank: BTreeMap<String, f64> = by_question
             .into_iter()
             .filter(|(_, rows)| rows.iter().all(|r| is_blank(r)))
             .map(|(q, rows)| (q, rows.iter().map(|r| r.max_points).sum()))
             .collect();
 
         let mut shown = Vec::new();
-        let mut folded = Vec::new();
+        let mut folded: Vec<String> = Vec::new();
         for row in &self.rows {
             if detail == ReportDetail::Slim && row.is_full_marks() {
                 continue;
             }
-            match question_number(&row.name).and_then(|q| blank.get(&q).map(|m| (q, *m))) {
+            let blank_question = row
+                .question_label()
+                .and_then(|q| blank.get(&q).map(|m| (q, *m)));
+            match blank_question {
                 Some((q, max_points)) => {
                     if folded.contains(&q) {
                         continue;
                     }
-                    folded.push(q);
                     shown.push(DisplayRow {
-                        name: format!("Q{q}"),
+                        name: q.clone(),
                         rating: &row.rating,
                         feedback: Some(NOT_ANSWERED),
                         points: 0.0,
                         max_points,
                     });
+                    folded.push(q);
                 }
                 None => shown.push(DisplayRow {
                     name: row.name.clone(),
@@ -368,6 +387,32 @@ mod tests {
         assert!(text.contains("### Q2 (0.0/20 pts)"));
         assert!(!text.contains("Q2.1") && !text.contains("Q2.2"));
         assert!(text.ends_with("### Total Score: 10.0/40.0"));
+    }
+
+    #[test]
+    fn a_question_field_groups_criteria_whatever_their_names() {
+        let rubric: Rubric = "[[criterion]]\nname='Accuracy'\ndesc='d'\nrating='binary'\npts=3\n\
+             question='Q4'\n\
+             [[criterion]]\nname='Interpretation'\ndesc='d'\nrating='binary'\npts=2\n\
+             question='Q4'\n"
+            .parse()
+            .unwrap();
+        let blank = |rating: &str| CriterionGrade {
+            rating: rating.into(),
+            feedback: Some(NOT_ANSWERED.into()),
+            chain_of_thought: None,
+        };
+        let response = BTreeMap::from([
+            ("accuracy".into(), blank("incorrect")),
+            ("interpretation".into(), blank("incorrect")),
+        ]);
+        let report = score(&rubric, &response).unwrap();
+        assert_eq!(report.rows[0].question_label().as_deref(), Some("Q4"));
+        let text = md(&report);
+        assert!(text.contains("### Q4 (0.0/5 pts)"), "{text}");
+        assert!(!text.contains("Accuracy"));
+        // The field survives a round trip through TOML.
+        assert!(rubric.to_toml().contains("question = \"Q4\""));
     }
 
     #[test]

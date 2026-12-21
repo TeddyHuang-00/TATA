@@ -3932,6 +3932,8 @@ fn keep_local_notes(
             .iter()
             .find(|c| c.id == linked.canvas_id)
             .map_or("", |c| c.long_description.trim());
+        // Canvas has no notion of questions: keep the local grouping.
+        new.question.clone_from(&before.question);
         if !before.desc.trim().is_empty()
             && (before.desc.trim() != canvas_said || new.desc.is_empty())
         {
