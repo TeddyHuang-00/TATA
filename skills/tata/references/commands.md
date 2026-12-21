@@ -18,6 +18,7 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 | `tata import T [T…]` / `tata import COURSE --search TEXT [--module M] [--yes]` | `import_assignment` | Local only. `--yes` is needed when a filter matches several assignments. Graded discussions and quizzes are detected (`source`). |
 | `tata discussions COURSE` | `list_canvas_discussions` | Topics, whether graded (`assignment_id`), group, and `used_by` imported assignments |
 | `tata discussion link T TOPIC` / `tata discussion unlink T` | `link_discussion` (`topic_id`, omit to unlink) | Local only. Grades an assignment that collects nothing itself from a topic's posts; fetch again afterwards. |
+| `tata discussion participation T` | `discussion_participation` | Posts, replies, words, late entries, replies received, and `meets` against `discussion.required_posts` / `required_replies` / `min_words` (set with `tata config set`) |
 | `tata rename T|COURSE "Name"` | `rename` | The name in TATA only. Canvas keeps its own. |
 | `tata remove T|COURSE` | `remove` | Only when the TA asks. Canvas is not touched, and importing again brings it back, grades included. |
 

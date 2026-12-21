@@ -19,14 +19,7 @@ pub fn convert(json: &str) -> Result<String, ConvertError> {
 }
 
 pub fn render(posts: &Posts) -> String {
-    let due = posts
-        .due_at
-        .as_deref()
-        .and_then(|d| d.parse::<jiff::Timestamp>().ok());
-    let late = |e: &Entry| {
-        due.zip(e.created_at.as_deref().and_then(|c| c.parse().ok()))
-            .is_some_and(|(due, at): (jiff::Timestamp, jiff::Timestamp)| at > due)
-    };
+    let late = |e: &Entry| posts.is_late(e);
     let mut out = vec![format!("# {}: {}", posts.topic, posts.author)];
     out.push(summary(
         posts,

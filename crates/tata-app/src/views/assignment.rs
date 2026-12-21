@@ -46,6 +46,7 @@ use crate::{
 enum Column {
     Student,
     Submitted,
+    TookPart,
     Status,
     Deducted,
     Converted,
@@ -55,9 +56,10 @@ enum Column {
 }
 
 impl Column {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Student,
         Self::Submitted,
+        Self::TookPart,
         Self::Status,
         Self::Deducted,
         Self::Converted,
@@ -70,6 +72,7 @@ impl Column {
         match self {
             Self::Student => "Student",
             Self::Submitted => "Submitted",
+            Self::TookPart => "Took part",
             Self::Status => "Status",
             Self::Deducted => "Deducted",
             Self::Converted => "Converted",
@@ -84,6 +87,7 @@ impl Column {
         match self {
             Self::Student => "student",
             Self::Submitted => "submitted",
+            Self::TookPart => "took_part",
             Self::Status => "status",
             Self::Deducted => "deducted",
             Self::Converted => "converted",
@@ -102,6 +106,7 @@ impl Column {
         match self {
             Self::Student => "The student's name",
             Self::Submitted => "When Canvas recorded the submission",
+            Self::TookPart => "Posts + replies in the discussion; red when short of what is asked",
             Self::Status => "The late policy state on Canvas",
             Self::Deducted => "Points Canvas removes for lateness",
             Self::Converted => "Converted here into a gradeable submission",
@@ -116,7 +121,7 @@ impl Column {
         match self {
             Self::Student => 180.0,
             Self::Submitted | Self::Converted => 84.0,
-            Self::Status => 76.0,
+            Self::Status | Self::TookPart => 76.0,
             Self::Deducted => 64.0,
             Self::Graded | Self::Final => 60.0,
             Self::Content => 72.0,
@@ -127,7 +132,7 @@ impl Column {
     const fn sorts(self) -> bool {
         matches!(
             self,
-            Self::Student | Self::Submitted | Self::Content | Self::Final
+            Self::Student | Self::Submitted | Self::TookPart | Self::Content | Self::Final
         )
     }
 }
@@ -224,6 +229,13 @@ fn listed<'a>(
                 (a, b) => b.is_some().cmp(&a.is_some()),
             }
         }
+        Column::TookPart => {
+            let n = |row: &StudentRow| row.took_part.as_ref().map(|t| t.posts + t.replies);
+            match (n(a), n(b)) {
+                (Some(x), Some(y)) => turn(x.cmp(&y)),
+                (x, y) => y.is_some().cmp(&x.is_some()),
+            }
+        }
         Column::Content => score(a.score, b.score),
         Column::Final => score(
             fact(a).and_then(|f| f.final_score),
@@ -232,6 +244,49 @@ fn listed<'a>(
         _ => turn(a.name.cmp(&b.name)),
     });
     out
+}
+
+/// "posts + replies", red when short of what the discussion asks for; the
+/// tooltip gives the rest.
+fn took_part_cell(row: &StudentRow, cx: &Context<AssignmentView>) -> gpui_kit::AnyElement {
+    let theme = cx.theme();
+    let cell = column_box(Column::TookPart)
+        .id(SharedString::from(format!("took-{}", row.id)))
+        .text_size(theme.text_size(TextSize::Sm));
+    let Some(t) = &row.took_part else {
+        return cell.child("—").into_any_element();
+    };
+    let plural = |n: u32, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut lines = vec![format!(
+        "{}, {}",
+        plural(t.posts, "post", "posts"),
+        plural(t.replies, "reply", "replies")
+    )];
+    if (t.counted_posts, t.counted_replies) != (t.posts, t.replies) {
+        lines.push(format!(
+            "{} long enough to count",
+            t.counted_posts + t.counted_replies
+        ));
+    }
+    lines.push(plural(t.words, "word", "words"));
+    if t.late > 0 {
+        lines.push(format!("{} after the due date", t.late));
+    }
+    lines.push(format!(
+        "{} from classmates",
+        plural(t.replies_received, "reply", "replies")
+    ));
+    match t.meets {
+        Some(true) => lines.push("Meets what is asked".to_owned()),
+        Some(false) => lines.push("Short of what is asked".to_owned()),
+        None => {}
+    }
+    cell.tooltip(Tooltip::text(lines.join("\n")))
+        .when(t.meets == Some(false), |c| {
+            c.text_color(theme.colors.danger)
+        })
+        .child(format!("{} + {}", t.posts, t.replies))
+        .into_any_element()
 }
 
 /// One column's box: the name grows, the rest keep their width.
@@ -258,6 +313,8 @@ struct StudentRow {
     edited: bool,
     /// The TA marked the grade reviewed.
     reviewed: bool,
+    /// How they took part, for an assignment graded from a discussion.
+    took_part: Option<tata_service::ParticipationRow>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -811,6 +868,21 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
         .and_then(|name| pipeline.workspace.rubric(&name).ok());
     let job = state.jobs.get(&assignment.id);
     let reviewed = store.reviewed(assignment.id)?;
+    let participation = matches!(
+        assignment.source,
+        tata_core::workspace::Source::Discussion { .. }
+    )
+    .then(|| {
+        state.service.as_ref().and_then(|service| {
+            service
+                .participation(tata_service::AssignmentKey {
+                    course_id: assignment.course_id,
+                    assignment_id: assignment.id,
+                })
+                .ok()
+        })
+    })
+    .flatten();
 
     let mut rows: Vec<StudentRow> = roster
         .iter()
@@ -870,6 +942,16 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                 share,
                 edited,
                 reviewed: reviewed.contains(&student.id),
+                took_part: participation.as_ref().map(|p| {
+                    p.students
+                        .iter()
+                        .find(|r| r.student_id == student.id)
+                        .cloned()
+                        .unwrap_or_else(|| tata_service::ParticipationRow {
+                            student_id: student.id,
+                            ..Default::default()
+                        })
+                }),
             }
         })
         .collect();
@@ -1032,7 +1114,12 @@ impl Render for AssignmentView {
                     .when_some(self.analysis.as_ref(), |page, a| {
                         page.child(insights(a, self.details, cx))
                     })
-                    .child(canvas_bar(&self.canvas, &self.hidden, cx))
+                    .child(canvas_bar(
+                        &self.canvas,
+                        &self.hidden,
+                        self.rows.iter().any(|r| r.took_part.is_some()),
+                        cx,
+                    ))
                     .when_some(self.import.as_ref(), |page, import| {
                         page.child(import_card(import, cx))
                     })
@@ -1736,10 +1823,12 @@ fn table(
     cx: &Context<AssignmentView>,
 ) -> impl IntoElement {
     let theme = cx.theme();
+    let discussion = rows.iter().any(|row| row.took_part.is_some());
     let visible: Vec<Column> = Column::ALL
         .iter()
         .copied()
         .filter(|column| !hidden.contains(column))
+        .filter(|column| discussion || *column != Column::TookPart)
         .collect();
     // The grid keeps these widths; the table, not the page, scrolls sideways
     // when the window cannot hold them.
@@ -1837,6 +1926,7 @@ fn table(
                     };
                     submitted.into_any_element()
                 }
+                Column::TookPart => took_part_cell(row, cx),
                 Column::Status => {
                     let status = match fact {
                         Some(fact) => div()
@@ -2008,6 +2098,7 @@ fn claims_horizontal(delta: gpui_kit::Point<Pixels>) -> bool {
 fn canvas_bar(
     canvas: &Canvas,
     hidden: &BTreeSet<Column>,
+    discussion: bool,
     cx: &Context<AssignmentView>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -2020,14 +2111,17 @@ fn canvas_bar(
         .on_click(move |_, _, cx| {
             let _ = this.update(cx, AssignmentView::load_canvas);
         });
+    let offered = |column: &&Column| {
+        **column != Column::Student && (discussion || **column != Column::TookPart)
+    };
     let choices: Vec<Choice> = Column::ALL
         .iter()
-        .filter(|column| **column != Column::Student)
+        .filter(offered)
         .map(|column| Choice::new(column.key(), column.label()))
         .collect();
     let selected: Vec<SharedString> = Column::ALL
         .iter()
-        .filter(|column| **column != Column::Student && !hidden.contains(*column))
+        .filter(|column| offered(column) && !hidden.contains(*column))
         .map(|column| SharedString::from(column.key()))
         .collect();
     let view = cx.entity().downgrade();
@@ -2519,7 +2613,7 @@ mod tests {
 
     #[test]
     fn columns_keep_their_names_and_student_stays() {
-        assert_eq!(Column::ALL.len(), 8);
+        assert_eq!(Column::ALL.len(), 9);
         assert_eq!(Column::ALL[0], Column::Student);
         for column in Column::ALL {
             assert_eq!(Column::from_key(column.key()), Some(column));
@@ -2544,6 +2638,7 @@ mod tests {
             share: None,
             edited: id == 1,
             reviewed: id == 4,
+            took_part: None,
         };
         let rows = [
             student(1, "Ada Lovelace", Some(90.0)),

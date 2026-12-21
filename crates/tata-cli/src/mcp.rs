@@ -587,6 +587,17 @@ impl TataMcp {
     }
 
     #[tool(
+        description = "How each student took part in a discussion assignment, from the last fetch: posts, replies, counted_posts/counted_replies (entries with at least min_words words), words, late entries, replies_received, and meets (whether they meet the discussion.required_posts/required_replies settings; null when none are set). Students who never posted are listed with zeros.",
+        annotations(read_only_hint = true)
+    )]
+    async fn discussion_participation(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<tata_service::Participation> {
+        ok(self.service.participation(t.key()))
+    }
+
+    #[tool(
         description = "Import a Canvas assignment (and its course) into the workspace.",
         annotations(
             destructive_hint = false,

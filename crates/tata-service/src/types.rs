@@ -173,6 +173,47 @@ pub struct CanvasDiscussion {
     pub used_by: Vec<AssignmentKey>,
 }
 
+/// How every student took part in a discussion.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct Participation {
+    pub key: AssignmentKey,
+    /// The topic's title, once fetched.
+    pub topic: Option<String>,
+    /// What each student is asked for (`discussion.*` settings); zero means
+    /// nothing is required.
+    pub required_posts: u32,
+    pub required_replies: u32,
+    /// Words an entry needs to count.
+    pub min_words: u32,
+    /// Every student on the roster, by name; those who never posted have
+    /// zeros.
+    pub students: Vec<ParticipationRow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+pub struct ParticipationRow {
+    pub student_id: u64,
+    pub name: String,
+    /// Posts that start a thread.
+    pub posts: u32,
+    /// Replies to others (and in their own threads).
+    pub replies: u32,
+    /// Posts and replies long enough to count (`min_words`).
+    pub counted_posts: u32,
+    pub counted_replies: u32,
+    /// Words in all their entries.
+    pub words: u32,
+    /// Entries written after their due date.
+    pub late: u32,
+    /// Replies classmates wrote to their entries.
+    pub replies_received: u32,
+    /// When they last wrote (RFC 3339).
+    pub last_at: Option<String>,
+    /// Whether the counted entries meet the requirements; `None` when
+    /// nothing is required.
+    pub meets: Option<bool>,
+}
+
 /// Narrows a course's Canvas assignments; absent fields match everything.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
 #[serde(default)]

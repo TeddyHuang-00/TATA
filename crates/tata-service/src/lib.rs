@@ -230,6 +230,58 @@ impl Service {
         Ok(())
     }
 
+    /// How each student took part in a discussion assignment, from the last
+    /// fetch: posts, replies, words, lateness, and whether they meet the
+    /// `discussion.*` requirements.
+    pub fn participation(&self, key: AssignmentKey) -> Result<Participation> {
+        use tata_core::discussion::{self, Posts};
+        let assignment = self.assignment(key)?;
+        if !matches!(
+            assignment.source,
+            tata_core::workspace::Source::Discussion { .. }
+        ) {
+            return Err(ServiceError::Invalid(format!(
+                "{key} is not graded from a discussion; link a topic first"
+            )));
+        }
+        let rules = self.workspace().settings(&assignment)?.discussion;
+        let thread: Option<discussion::Thread> =
+            std::fs::read_to_string(assignment.dir.join(discussion::THREAD_FILE))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok());
+        let store = &self.pipeline.store;
+        let on_roster: HashSet<u64> = store
+            .submissions(assignment.id)?
+            .into_iter()
+            .map(|s| s.student_id)
+            .collect();
+        let mut students: Vec<ParticipationRow> = store
+            .students(key.course_id)?
+            .into_iter()
+            .filter(|s| on_roster.contains(&s.id))
+            .map(|student| {
+                let path = assignment
+                    .raw_dir()
+                    .join(student.id.to_string())
+                    .join(discussion::FILE);
+                let posts: Posts = std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or_default();
+                participation_row(&student, &posts, thread.as_ref(), rules)
+            })
+            .collect();
+        students.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(Participation {
+            key,
+            topic: thread.map(|t| t.topic),
+            required_posts: rules.required_posts,
+            required_replies: rules.required_replies,
+            min_words: rules.min_words,
+            students,
+        })
+    }
+
     /// A course's discussion topics (announcements left out), with the
     /// workspace assignments graded from each.
     pub async fn canvas_discussions(&self, course_id: u64) -> Result<Vec<CanvasDiscussion>> {
@@ -4727,6 +4779,54 @@ fn contains_words(haystack: &str, needle: &str) -> bool {
             let after = haystack[at + needle.len()..].chars().next();
             !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
         })
+}
+
+/// One student's counts in a discussion.
+fn participation_row(
+    student: &tata_core::store::Student,
+    posts: &tata_core::discussion::Posts,
+    thread: Option<&tata_core::discussion::Thread>,
+    rules: tata_core::settings::Discussion,
+) -> ParticipationRow {
+    let words = |html: &str| {
+        u32::try_from(
+            tata_convert::html::to_markdown(html)
+                .split_whitespace()
+                .filter(|w| w.chars().any(char::is_alphanumeric))
+                .count(),
+        )
+        .unwrap_or(u32::MAX)
+    };
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let counted = |entries: Vec<&tata_core::discussion::Entry>| {
+        count(
+            entries
+                .into_iter()
+                .filter(|e| words(&e.message) >= rules.min_words)
+                .count(),
+        )
+    };
+    let counted_posts = counted(posts.posts().collect());
+    let counted_replies = counted(posts.replies().collect());
+    ParticipationRow {
+        student_id: student.id,
+        name: student.display_name().to_owned(),
+        posts: count(posts.posts().count()),
+        replies: count(posts.replies().count()),
+        counted_posts,
+        counted_replies,
+        words: posts.entries.iter().map(|e| words(&e.message)).sum(),
+        late: count(posts.entries.iter().filter(|e| posts.is_late(e)).count()),
+        replies_received: thread.map_or(0, |t| count(t.replies_to(student.id).count())),
+        last_at: posts
+            .entries
+            .iter()
+            .filter_map(|e| e.created_at.clone())
+            .max(),
+        meets: rules.is_set().then_some(
+            counted_posts >= rules.required_posts && counted_replies >= rules.required_replies,
+        ),
+    }
 }
 
 #[cfg(test)]

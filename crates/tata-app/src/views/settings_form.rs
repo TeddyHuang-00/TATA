@@ -220,6 +220,26 @@ fn remove_row(state: &Entity<AppState>, target: RenameTarget, cx: &App) -> impl 
     row(title, help, button.into_any_element(), None, cx)
 }
 
+impl SettingsForm {
+    /// Discussion requirements make sense course-wide, and for an
+    /// assignment only when it grades a discussion.
+    fn shows_discussions(&self, cx: &App) -> bool {
+        let Level::Assignment(course_id, assignment_id) = self.level else {
+            return true;
+        };
+        self.state
+            .read(cx)
+            .courses
+            .iter()
+            .filter(|n| n.course.id == course_id)
+            .flat_map(|n| &n.assignments)
+            .any(|a| {
+                a.id == assignment_id
+                    && matches!(a.source, tata_core::workspace::Source::Discussion { .. })
+            })
+    }
+}
+
 fn section(title: &'static str, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
@@ -562,6 +582,72 @@ impl Render for SettingsForm {
                 }),
                 cx,
             ));
+        }
+
+        if matches!(self.part, Part::Grading | Part::Both) && self.shows_discussions(cx) {
+            column = column.child(section("Discussions", cx));
+            #[allow(clippy::type_complexity)]
+            let rows: [(
+                &'static str,
+                &'static str,
+                &'static str,
+                &'static str,
+                u32,
+                u32,
+            ); 3] = [
+                (
+                    "set-required-posts",
+                    "required_posts",
+                    "Posts asked for",
+                    "Posts that start a thread each student should write. 0 asks for none.",
+                    e.discussion.required_posts,
+                    p.discussion.required_posts,
+                ),
+                (
+                    "set-required-replies",
+                    "required_replies",
+                    "Replies asked for",
+                    "Replies to classmates each student should write. 0 asks for none.",
+                    e.discussion.required_replies,
+                    p.discussion.required_replies,
+                ),
+                (
+                    "set-min-words",
+                    "min_words",
+                    "Words to count",
+                    "A post or reply shorter than this does not count toward what is asked for. \
+                     0 counts every entry.",
+                    e.discussion.min_words,
+                    p.discussion.min_words,
+                ),
+            ];
+            for (id, key, title, help, value, parent) in rows {
+                let stepper = Stepper::new(id, f64::from(value))
+                    .range(0.0, if key == "min_words" { 500.0 } else { 20.0 })
+                    .step(if key == "min_words" { 10.0 } else { 1.0 })
+                    .on_change(by_value(
+                        cx,
+                        move |form: &mut Self, v: f64, cx: &mut Context<Self>| {
+                            #[allow(clippy::cast_possible_truncation)]
+                            let n = v.round().max(0.0) as i64;
+                            form.write("discussion", key, Some(n.into()), cx);
+                        },
+                    ));
+                column = column.child(row(
+                    title,
+                    help,
+                    stepper.into_any_element(),
+                    here("discussion", key).then(|| {
+                        let reset_id = match key {
+                            "required_posts" => "reset-required-posts",
+                            "required_replies" => "reset-required-replies",
+                            _ => "reset-min-words",
+                        };
+                        reset(reset_id, "discussion", key, parent.to_string(), cx)
+                    }),
+                    cx,
+                ));
+            }
         }
 
         if matches!(self.part, Part::Similarity | Part::Both) {

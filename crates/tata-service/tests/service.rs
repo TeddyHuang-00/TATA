@@ -4160,3 +4160,113 @@ async fn an_assignment_can_be_graded_from_a_discussion_topic() {
     let back = service.link_discussion(KEY, None).await.unwrap();
     assert_eq!(back.source, WorkSource::Assignment);
 }
+
+#[test]
+fn participation_counts_what_each_student_wrote() {
+    use tata_core::discussion::{Context, Entry, Posts, Thread, ThreadEntry};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (dir, _llm, service) = rt.block_on(fixture());
+    let ws = Workspace::open(dir.path()).unwrap();
+    let course = ws.course(1).unwrap();
+    let lab = ws.assignments(&course).unwrap().remove(0);
+    let err = service.participation(KEY).unwrap_err();
+    assert!(
+        err.to_string().contains("not graded from a discussion"),
+        "{err}"
+    );
+    let forum = ws
+        .set_source(
+            &lab,
+            tata_core::workspace::Source::Discussion { topic_id: 5 },
+        )
+        .unwrap();
+    std::fs::remove_dir_all(forum.raw_dir()).unwrap();
+
+    let entry = |id: u64, reply: bool, text: &str, at: &str| Entry {
+        id,
+        parent: reply.then(Context::default),
+        created_at: Some(at.to_owned()),
+        message: format!("<p>{text}</p>"),
+        ..Entry::default()
+    };
+    let ada = Posts {
+        topic: "Week 1".into(),
+        author: "Ada Lovelace".into(),
+        due_at: Some("2026-11-05T00:00:00Z".into()),
+        entries: vec![
+            entry(
+                1,
+                false,
+                "A long enough first post here",
+                "2026-11-01T00:00:00Z",
+            ),
+            entry(2, true, "Agreed!", "2026-11-02T00:00:00Z"),
+            entry(
+                3,
+                true,
+                "I would add one more example here",
+                "2026-11-06T00:00:00Z",
+            ),
+        ],
+    };
+    let raw = forum.raw_dir().join("10");
+    std::fs::create_dir_all(&raw).unwrap();
+    std::fs::write(
+        raw.join("discussion.json"),
+        serde_json::to_string(&ada).unwrap(),
+    )
+    .unwrap();
+    let thread = Thread {
+        topic: "Week 1".into(),
+        entries: vec![
+            ThreadEntry {
+                id: 1,
+                author_id: 10,
+                author: "Ada".into(),
+                ..ThreadEntry::default()
+            },
+            ThreadEntry {
+                id: 9,
+                author_id: 12,
+                author: "Bo".into(),
+                parent_id: Some(1),
+                ..ThreadEntry::default()
+            },
+        ],
+    };
+    std::fs::write(
+        forum.dir.join("thread.json"),
+        serde_json::to_string(&thread).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        forum.config_path(),
+        std::fs::read_to_string(forum.config_path()).unwrap()
+            + "\n[discussion]\nrequired_posts = 1\nrequired_replies = 2\nmin_words = 3\n",
+    )
+    .unwrap();
+
+    let p = service.participation(KEY).unwrap();
+    assert_eq!(p.topic.as_deref(), Some("Week 1"));
+    assert_eq!(
+        (p.required_posts, p.required_replies, p.min_words),
+        (1, 2, 3)
+    );
+    let names: Vec<&str> = p.students.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Ada Lovelace", "Alan Turing"],
+        "everyone on the roster"
+    );
+    let a = &p.students[0];
+    assert_eq!(
+        (a.posts, a.replies, a.counted_posts, a.counted_replies),
+        (1, 2, 1, 1)
+    );
+    assert_eq!((a.late, a.replies_received, a.words), (1, 1, 14));
+    assert_eq!(a.meets, Some(false), "\"Agreed!\" is too short to count");
+    assert_eq!(a.last_at.as_deref(), Some("2026-11-06T00:00:00Z"));
+    let b = &p.students[1];
+    assert_eq!((b.posts, b.replies, b.meets), (0, 0, Some(false)));
+}

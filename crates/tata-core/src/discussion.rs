@@ -117,6 +117,15 @@ impl Posts {
     pub fn replies(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| e.is_reply())
     }
+
+    /// Whether `entry` came after the student's due date (never, without
+    /// one).
+    pub fn is_late(&self, entry: &Entry) -> bool {
+        let parse = |t: Option<&str>| t.and_then(|t| t.parse::<jiff::Timestamp>().ok());
+        parse(self.due_at.as_deref())
+            .zip(parse(entry.created_at.as_deref()))
+            .is_some_and(|(due, at)| at > due)
+    }
 }
 
 /// Text inside context markers removed, for comparing students' own words.
@@ -147,6 +156,23 @@ mod tests {
         assert_eq!(strip_context("plain"), "plain");
         // An unclosed marker drops the rest rather than leaking context.
         assert_eq!(strip_context(&format!("a{CONTEXT_START}b")), "a");
+    }
+
+    #[test]
+    fn lateness_follows_the_students_due_date() {
+        let entry = |at: &str| Entry {
+            created_at: Some(at.to_owned()),
+            ..Entry::default()
+        };
+        let mut posts = Posts::default();
+        assert!(
+            !posts.is_late(&entry("2030-01-01T00:00:00Z")),
+            "no due date"
+        );
+        posts.due_at = Some("2026-11-05T04:59:00Z".to_owned());
+        assert!(posts.is_late(&entry("2026-11-05T05:00:00Z")));
+        assert!(!posts.is_late(&entry("2026-11-05T04:59:00Z")));
+        assert!(!posts.is_late(&Entry::default()), "no time, not late");
     }
 
     #[test]

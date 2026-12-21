@@ -33,8 +33,29 @@ pub struct Settings {
     pub plagiarism: Plagiarism,
     pub publish: Publish,
     pub hooks: Hooks,
+    pub discussion: Discussion,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exam: Option<Exam>,
+}
+
+/// What a discussion asks of each student, for participation checks. Zero
+/// means no requirement.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Discussion {
+    /// Posts that start a thread.
+    pub required_posts: u32,
+    /// Replies to others.
+    pub required_replies: u32,
+    /// Words an entry needs to count toward the requirements.
+    pub min_words: u32,
+}
+
+impl Discussion {
+    /// Whether anything is required at all.
+    pub const fn is_set(&self) -> bool {
+        self.required_posts > 0 || self.required_replies > 0
+    }
 }
 
 /// Turning raw submissions into Markdown.
@@ -391,13 +412,14 @@ impl Settings {
 }
 
 /// Section names that are settings (everything else in a file is identity).
-pub const SECTIONS: [&str; 7] = [
+pub const SECTIONS: [&str; 8] = [
     "processing",
     "grading",
     "scoring",
     "plagiarism",
     "publish",
     "hooks",
+    "discussion",
     "exam",
 ];
 

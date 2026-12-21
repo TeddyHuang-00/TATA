@@ -687,6 +687,9 @@ enum DiscussionAction {
     },
     /// Grade the assignment from what students hand in on it again.
     Unlink { target: AssignmentKey },
+    /// How each student took part: posts, replies, words, late entries,
+    /// replies received, and whether they meet `discussion.*` requirements.
+    Participation { target: AssignmentKey },
 }
 
 #[derive(Subcommand)]
@@ -1289,6 +1292,61 @@ fn course_or_assignment(target: &str) -> anyhow::Result<(u64, Option<AssignmentK
         anyhow::anyhow!("expected a course id or <course id>/<assignment id>, got '{target}'")
     })?;
     Ok((id, None))
+}
+
+fn print_participation(p: &tata_service::Participation) {
+    println!(
+        "{}{}",
+        p.key,
+        p.topic
+            .as_deref()
+            .map_or_else(String::new, |t| format!("  {t}"))
+    );
+    let mut asks = Vec::new();
+    if p.required_posts > 0 {
+        asks.push(format!("{} post(s)", p.required_posts));
+    }
+    if p.required_replies > 0 {
+        asks.push(format!("{} reply(ies)", p.required_replies));
+    }
+    if asks.is_empty() {
+        println!("No requirements set (discussion.required_posts / required_replies).");
+    } else {
+        let words = if p.min_words > 0 {
+            format!(", each at least {} words", p.min_words)
+        } else {
+            String::new()
+        };
+        println!("Asks for {}{words}.", asks.join(" and "));
+    }
+    println!(
+        "{:>10}  {:<28} {:>5} {:>7} {:>6} {:>4} {:>8}  meets",
+        "id", "student", "posts", "replies", "words", "late", "received"
+    );
+    for s in &p.students {
+        let counted = |n: u32, c: u32| {
+            if n == c {
+                n.to_string()
+            } else {
+                format!("{c}/{n}")
+            }
+        };
+        println!(
+            "{:>10}  {:<28} {:>5} {:>7} {:>6} {:>4} {:>8}  {}",
+            s.student_id,
+            s.name,
+            counted(s.posts, s.counted_posts),
+            counted(s.replies, s.counted_replies),
+            s.words,
+            s.late,
+            s.replies_received,
+            match s.meets {
+                Some(true) => "yes",
+                Some(false) => "NO",
+                None => "-",
+            }
+        );
+    }
 }
 
 /// `  [discussion]` or `  [quiz]`; nothing for a plain assignment.
@@ -1963,6 +2021,11 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 }
                 DiscussionAction::Unlink { target } => {
                     service.link_discussion(target, None).await?
+                }
+                DiscussionAction::Participation { target } => {
+                    let p = service.participation(target)?;
+                    emit(json, &p, print_participation)?;
+                    return Ok(ExitCode::SUCCESS);
                 }
             };
             emit(json, &info, |a| {
