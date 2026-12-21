@@ -122,7 +122,9 @@ Notes:
 
 ## Known limits
 
-- **Exam mode** (grading exams per question from a keys file) exists only in v1 (`prototype` tag).
+- **Quizzes** are read from the Student Analysis CSV the TA downloads; Canvas has no API for a
+  New Quiz's answers or per-question scores. Per-question sending to classic quizzes uses the quiz
+  submissions API and does not detect scores entered on Canvas by hand.
 - **Discussion entries** are read as of the last fetch; replies posted later need another fetch,
   and a reply's quoted context is clipped at 4000 bytes.
 - **Embedding similarity** (catching paraphrase) is not implemented; fingerprints and class-wide

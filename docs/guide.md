@@ -196,6 +196,38 @@ then shows **Took part**: posts + replies, in red when short of what is asked; i
 words, late entries, and replies from classmates. In review, **Whole thread** shows the
 conversation with the student's entries marked.
 
+## Grading quizzes
+
+A **quiz** (classic or New Quizzes) is detected when you import its assignment. Canvas does not hand
+out answers to fetch, so download the quiz's **Student Analysis** report (the quiz's Reports, or
+New Quizzes' *Build → Reports*) and press **Import quiz report…** on the Students tab
+(`tata quiz import`). Questions drawn from a bank become *versions* of one question (Q1, Q2, …),
+and each student's submission lists their answer under each question. Importing again replaces
+every answer.
+
+- **Grade one question at a time.** Give each rubric criterion the question it grades
+  (`question = "Q3"`, or a name like `Q3.1 …`). Each answer is then graded on its own, against
+  that question's criteria only. A blank answer gets the lowest level without asking the model, and
+  a changed answer regrades only its question. Criteria without a question grade the whole quiz.
+- **Reference answers.** **Reference answers…** on the Settings tab (`tata quiz key`) writes
+  `quiz/key.toml` with every question and version left blank, opens it, and says what is still
+  missing. A question's answer applies to all its versions; a version's answer is added for
+  students who got that version. A question without one is graded from the rubric alone.
+- **Check consistency.** The **Questions** tab shows one question across the class: its prompt
+  (pick a version to compare only those answers), how each criterion was rated, and every answer
+  with its ratings, which you can change in place. Filter to *Lost points* or *Not reviewed*;
+  **Open** goes to the student's full review.
+- **Send it to Canvas.** Canvas scores a quiz from its questions, so a total sent to a quiz is
+  replaced when a question is graded there; Publish refuses one unless you turn on *Post totals to
+  this quiz anyway*. Instead:
+  - **Classic quizzes:** *Question scores on Canvas* on the Questions tab (`tata quiz publish`)
+    writes each graded question's score and comment to the student's attempt, scaled to the
+    question's points on Canvas. Check what would be sent first; Canvas then totals the attempt.
+  - **New Quizzes** have no API for this: **Export** writes `export/quiz-questions.csv`, one row
+    per student and question with the points and comment, to enter in the quiz's grader.
+
+v1 exams come over with `tata migrate` as quizzes, with their answer keys.
+
 ## Similarity and academic integrity
 
 The **Similarity** tab compares every pair of submissions for shared code and prose.
