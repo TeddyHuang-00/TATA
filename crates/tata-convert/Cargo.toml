@@ -11,11 +11,13 @@ publish = false
 anytomd.workspace = true
 base64.workspace = true
 htmd.workspace = true
+jiff = { workspace = true, features = ["std"] }
 lazy-regex.workspace = true
 pdf_oxide = { workspace = true, features = ["rendering"] }
 scraper.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tata-core.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 zip.workspace = true
