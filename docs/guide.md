@@ -286,11 +286,13 @@ in `.tata/removed` in the workspace; delete that folder to be rid of them for go
 
 ## Keyboard shortcuts
 
-Press **?** in the app for this list. Letter keys work when no text field has focus.
+Press **?** in the app for this list, or **Ctrl+K** (⌘K on macOS) to find any command by name and
+run it. Letter keys work when no text field has focus.
 
 | Keys | Action |
 |---|---|
 | ? | Show shortcuts |
+| Ctrl+K | Find any command |
 | Esc / Backspace | Back up one level (in a text field, Esc leaves the field) |
 | , | Settings |
 | L | Library |

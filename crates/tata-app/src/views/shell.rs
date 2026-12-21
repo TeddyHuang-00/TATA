@@ -57,6 +57,10 @@ pub struct Shell {
     folded_now: bool,
     /// The shortcut overlay is open.
     show_keys: bool,
+    /// The command palette is open.
+    show_palette: bool,
+    /// Palette commands run lately, newest first.
+    recent_commands: Vec<SharedString>,
 }
 
 impl Shell {
@@ -104,6 +108,8 @@ impl Shell {
             rename_field: None,
             folded_now: false,
             show_keys: false,
+            show_palette: false,
+            recent_commands: Vec::new(),
         }
     }
 
@@ -167,6 +173,10 @@ impl Shell {
                 } else {
                     shell.state.update(cx, AppState::back);
                 }
+            }))
+            .on_action(cx.listener(|shell, _: &keys::OpenPalette, _, cx| {
+                shell.show_palette = !shell.show_palette;
+                cx.notify();
             }))
             .on_action(cx.listener(|shell, _: &keys::ShowShortcuts, _, cx| {
                 shell.show_keys = !shell.show_keys;
@@ -260,6 +270,51 @@ impl Shell {
     }
 
     /// The `?` overlay listing [`keys::SHORTCUTS`].
+    /// Every command by name (Ctrl+K), for what has no button in sight or a
+    /// shortcut not yet learned.
+    fn palette(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        use ely_core::navigation::{Command, CommandPalette};
+        if !self.show_palette {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        let close = this.clone();
+        let mut palette = CommandPalette::new("palette", move |_, cx| {
+            let _ = close.update(cx, |shell, cx| {
+                shell.show_palette = false;
+                cx.notify();
+            });
+        });
+        let mut groups: Vec<(&str, Vec<Command>)> = Vec::new();
+        for &(value, label, keys, group) in keys::COMMANDS {
+            let command = Command::new(value, label).keys(keys);
+            match groups.iter_mut().find(|(g, _)| *g == group) {
+                Some((_, commands)) => commands.push(command),
+                None => groups.push((group, vec![command])),
+            }
+        }
+        for (title, commands) in groups {
+            palette = palette.group(title, commands);
+        }
+        let palette =
+            palette
+                .recent(self.recent_commands.clone())
+                .on_run(move |value, window, cx| {
+                    let _ = this.update(cx, |shell, cx| {
+                        shell.recent_commands.retain(|v| v != value);
+                        shell.recent_commands.insert(0, value.clone());
+                        shell.recent_commands.truncate(3);
+                        shell.show_palette = false;
+                        window.focus(&shell.focus, cx);
+                        cx.notify();
+                    });
+                    if let Some(action) = keys::palette_action(value) {
+                        window.dispatch_action(action, cx);
+                    }
+                });
+        Some(palette.into_any_element())
+    }
+
     fn shortcuts_dialog(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.show_keys {
             return None;
@@ -400,6 +455,7 @@ impl Render for Shell {
         };
         let rename = self.rename_dialog(window, cx);
         let shortcuts = self.shortcuts_dialog(cx);
+        let palette = self.palette(cx);
         let colors = &cx.theme().colors;
         let state = self.state.read(cx);
         let sidebar_width = state.sidebar_width;
@@ -465,6 +521,7 @@ impl Render for Shell {
             .child(div().flex_1().h_full().min_w_0().child(content))
             .children(rename)
             .children(shortcuts)
+            .children(palette)
             .child(ToastViewport::new("toasts", &state.toaster));
         let resize = self.state.clone();
         let save = self.state.clone();
