@@ -50,8 +50,16 @@ const SEED: &[(&str, &str)] = &[
         include_str!("../assets/prompts/exam.md"),
     ),
     (
+        "library/prompts/discussion.md",
+        include_str!("../assets/prompts/discussion.md"),
+    ),
+    (
         "library/rubrics/example.toml",
         include_str!("../assets/rubrics/example.toml"),
+    ),
+    (
+        "library/rubrics/discussion.toml",
+        include_str!("../assets/rubrics/discussion.toml"),
     ),
     (
         "library/providers/ollama.toml",
@@ -580,6 +588,25 @@ impl Workspace {
         Ok(Rubric::load(&self.library_path(LibraryKind::Rubric, name))?)
     }
 
+    /// The bundled prompt that suits work from `source`, written into the
+    /// library when it is not there. `None` for plain assignments.
+    pub fn prompt_for(&self, source: Source) -> Result<Option<&'static str>, WorkspaceError> {
+        let name = match source {
+            Source::Submission => return Ok(None),
+            Source::Discussion { .. } => "discussion",
+            Source::Quiz { .. } => "exam",
+        };
+        let path = self.library_path(LibraryKind::Prompt, name);
+        if !path.exists()
+            && let Some((_, contents)) = SEED
+                .iter()
+                .find(|(rel, _)| *rel == format!("library/prompts/{name}.md"))
+        {
+            write_new(&path, contents)?;
+        }
+        Ok(Some(name))
+    }
+
     pub fn prompt(&self, name: &str) -> Result<String, WorkspaceError> {
         let path = self.library_path(LibraryKind::Prompt, name);
         fs::read_to_string(&path).map_err(io_at(&path))
@@ -711,7 +738,7 @@ mod tests {
         let ws = Workspace::init(tmp.path()).unwrap();
         assert_eq!(
             ws.library_names(LibraryKind::Prompt).unwrap(),
-            ["exam", "lab", "system"]
+            ["discussion", "exam", "lab", "system"]
         );
         assert_eq!(ws.rubric("example").unwrap().criteria.len(), 2);
         let ollama = ws.provider("ollama").unwrap();

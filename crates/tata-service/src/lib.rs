@@ -205,6 +205,31 @@ impl Service {
             .collect())
     }
 
+    /// Adds the prompt suited to a discussion or quiz to the assignment's
+    /// prompts, unless the assignment already chose its own.
+    fn add_source_prompt(&self, assignment: &Assignment) -> Result<()> {
+        let ws = self.workspace();
+        let Some(name) = ws.prompt_for(assignment.source)? else {
+            return Ok(());
+        };
+        let mut file = TomlFile::open(assignment.config_path())?;
+        if file.get("grading", "prompts").is_some() {
+            return Ok(());
+        }
+        let mut prompts = ws.settings(assignment)?.grading.prompts;
+        if prompts.iter().any(|p| p == name) {
+            return Ok(());
+        }
+        prompts.push(name.to_owned());
+        let mut array = tata_core::edit::Array::new();
+        for p in &prompts {
+            array.push(p.as_str());
+        }
+        file.set("grading", "prompts", array)?;
+        file.save()?;
+        Ok(())
+    }
+
     /// A course's discussion topics (announcements left out), with the
     /// workspace assignments graded from each.
     pub async fn canvas_discussions(&self, course_id: u64) -> Result<Vec<CanvasDiscussion>> {
@@ -270,6 +295,7 @@ impl Service {
             None => tata_core::workspace::Source::Submission,
         };
         let changed = self.workspace().set_source(&assignment, source)?;
+        self.add_source_prompt(&changed)?;
         Ok(AssignmentInfo {
             key,
             name: changed.name,
@@ -373,6 +399,7 @@ impl Service {
         let source = WorkSource::from(assignment.kind());
         let added =
             ws.add_assignment_from(&local, assignment.id, &assignment.name, source.into())?;
+        self.add_source_prompt(&added)?;
         // So the rubric on Canvas can be offered before the first fetch.
         tata_canvas::fetch::save_attached_rubric(
             &added.dir,

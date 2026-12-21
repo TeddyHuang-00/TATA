@@ -1,0 +1,24 @@
+# A starting point for grading a discussion: one post that answers the
+# prompt, and replies that engage with classmates. Adjust the points and
+# descriptions to the topic's own requirements.
+
+[[criterion]]
+name = "Answers the prompt"
+desc = "The post addresses every part of the topic's prompt with the student's own reasoning or experience, and uses the course's concepts correctly where the prompt asks for them."
+pts = 6
+rating = "ternary"
+grading = "half up"
+
+[[criterion]]
+name = "Supports the point"
+desc = "The post backs its main point with an example, evidence, a source, or a clear explanation of why."
+pts = 4
+rating = "ternary"
+grading = "half up"
+
+[[criterion]]
+name = "Engages with classmates"
+desc = "Replies respond to the ideas in the posts they answer by adding a point, question, example, or respectful disagreement. Agreement or praise alone does not engage."
+pts = 6
+rating = "ternary"
+grading = "half up"

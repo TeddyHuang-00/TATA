@@ -191,7 +191,10 @@ fn mcp_server_lists_and_calls_tools() {
     }
 
     let status = client.tool("workspace_status", json!({}));
-    assert_eq!(status["structuredContent"]["rubrics"], json!(["example"]));
+    assert_eq!(
+        status["structuredContent"]["rubrics"],
+        json!(["discussion", "example"])
+    );
 
     let check = client.tool(
         "validate_rubric",

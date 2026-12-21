@@ -4078,8 +4078,15 @@ async fn importing_says_what_students_hand_in() {
         course_id: 1,
         assignment_id: 3,
     };
+    // A workspace that predates the discussion prompt gets it on import.
+    std::fs::remove_file(dir.path().join("library/prompts/discussion.md")).unwrap();
     let added = service.import_assignment(key).await.unwrap();
     assert_eq!(added.source, WorkSource::Discussion { topic_id: 30 });
+    assert!(dir.path().join("library/prompts/discussion.md").is_file());
+    assert_eq!(
+        service.grading_setup(key).unwrap().prompts,
+        ["system", "discussion"]
+    );
     assert_eq!(
         service.assignment_status(key).unwrap().source,
         added.source,
@@ -4127,6 +4134,11 @@ async fn an_assignment_can_be_graded_from_a_discussion_topic() {
 
     let linked = service.link_discussion(KEY, Some(7)).await.unwrap();
     assert_eq!(linked.source, WorkSource::Discussion { topic_id: 7 });
+    assert_eq!(
+        service.grading_setup(KEY).unwrap().prompts,
+        ["system", "discussion"],
+        "the discussion prompt is added"
+    );
     let topics = service.canvas_discussions(1).await.unwrap();
     let seen: Vec<_> = topics
         .iter()
