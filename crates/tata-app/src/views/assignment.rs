@@ -1311,6 +1311,17 @@ fn header(
     // The single stages: icons with tooltips in the header, or labelled
     // buttons on a row of their own on narrow windows.
     let disabled = running || elsewhere.is_some();
+    // A disabled control says why, and what frees it.
+    let busy = elsewhere.map_or_else(
+        || "A run is going; wait for it or press Stop".to_owned(),
+        |source| {
+            format!(
+                "{} is running this assignment; wait for it to finish",
+                source.label()
+            )
+        },
+    );
+    let tip = |text: String| if disabled { busy.clone() } else { text };
     let run_one = |stage: Stage| {
         let state = state.clone();
         let target = assignment.clone();
@@ -1371,7 +1382,9 @@ fn header(
         );
         let page = page.action(
             IconButton::new("grade-all-again", IconName::RotateCcw)
-                .tooltip("Grade everyone again, even unchanged (edits are kept)")
+                .tooltip(tip(
+                    "Grade everyone again, even unchanged (edits are kept)".to_owned()
+                ))
                 .variant(ButtonVariant::Ghost)
                 .disabled(disabled)
                 .on_click(again),
@@ -1388,7 +1401,7 @@ fn header(
                     SharedString::from(format!("stage-{}", stage.label())),
                     stage_icon(stage),
                 )
-                .tooltip(format!("{} only ({key})", stage.label()))
+                .tooltip(tip(format!("{} only ({key})", stage.label())))
                 .variant(ButtonVariant::Ghost)
                 .disabled(disabled)
                 .on_click(run_one(stage)),
