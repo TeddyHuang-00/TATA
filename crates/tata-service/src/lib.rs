@@ -2996,12 +2996,15 @@ impl Service {
         })?;
         let dir = assignment.dir.join("export");
         std::fs::create_dir_all(&dir)?;
+        let parsed = self.workspace().rubric(&rubric)?;
+        let reviewed = self.pipeline.store.reviewed(assignment.id)?;
         let mut students = 0;
         let mut skipped = 0;
         let mut written = Vec::new();
         let mut grades = Vec::new();
-        for (student_id, _) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
-            let grade = match self.grade(key, student_id) {
+        for (student_id, record) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
+            let grade = match self.grade_view(&assignment, &parsed, student_id, &record, &reviewed)
+            {
                 Ok(grade) => grade,
                 // A grade that no longer fits the rubric is not effective.
                 Err(ServiceError::Invalid(_)) => {
@@ -3041,11 +3044,34 @@ impl Service {
         let tmp = path.with_extension("part~");
         std::fs::write(&tmp, grades_csv(&grades))?;
         std::fs::rename(&tmp, &path)?;
+        let by_question = matches!(assignment.source, tata_core::workspace::Source::Quiz { .. })
+            && parsed.criteria.iter().any(|c| c.question_label().is_some());
+        let questions_path = dir.join(QUIZ_QUESTIONS_CSV);
+        if by_question {
+            let versions = |id: u64| {
+                let file = assignment
+                    .raw_dir()
+                    .join(id.to_string())
+                    .join(tata_core::quiz::FILE);
+                std::fs::read_to_string(file)
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<tata_core::quiz::Answers>(&t).ok())
+                    .map_or_else(HashMap::new, |a| {
+                        a.answers.into_iter().map(|a| (a.slot, a.item_id)).collect()
+                    })
+            };
+            let tmp = questions_path.with_extension("part~");
+            std::fs::write(&tmp, quiz_questions_csv(&grades, &parsed, versions))?;
+            std::fs::rename(&tmp, &questions_path)?;
+        } else if questions_path.exists() {
+            std::fs::remove_file(&questions_path)?;
+        }
         let manifest = ExportManifest {
             key,
             rubric,
             students,
             skipped,
+            quiz_questions: by_question,
             exported_at: now_secs(),
         };
         let json = serde_json::to_string_pretty(&manifest)
@@ -4075,6 +4101,70 @@ fn grades_csv(grades: &[GradeView]) -> String {
     out
 }
 
+/// One row per student and question: the points, the version they were
+/// given, and the comment to enter beside that question in Canvas's grader.
+fn quiz_questions_csv(
+    grades: &[GradeView],
+    rubric: &tata_core::rubric::Rubric,
+    versions: impl Fn(u64) -> HashMap<String, String>,
+) -> String {
+    let mut labels: Vec<String> = Vec::new();
+    let mut question_of = HashMap::new();
+    for c in &rubric.criteria {
+        if let (Some(label), Ok(slug)) = (c.question_label(), c.slug()) {
+            if !labels.contains(&label) {
+                labels.push(label.clone());
+            }
+            question_of.insert(slug, label);
+        }
+    }
+    let mut out = String::from("\u{feff}");
+    let header = [
+        "Student", "ID", "Question", "Version", "Points", "Out of", "Comment",
+    ];
+    out.push_str(&header.join(","));
+    out.push_str("\r\n");
+    for g in grades {
+        let versions = versions(g.student_id);
+        for label in &labels {
+            let criteria: Vec<&CriterionGrade> = g
+                .criteria
+                .iter()
+                .filter(|c| question_of.get(&c.criterion) == Some(label))
+                .collect();
+            let points: f64 = criteria.iter().map(|c| c.points).sum();
+            let max: f64 = criteria.iter().map(|c| c.max_points).sum();
+            let comments: Vec<String> = criteria
+                .iter()
+                .filter_map(|c| {
+                    let f = c.feedback.as_deref()?.trim();
+                    (!f.is_empty()).then(|| {
+                        if criteria.len() == 1 {
+                            f.to_owned()
+                        } else {
+                            format!("{}: {f}", c.name)
+                        }
+                    })
+                })
+                .collect();
+            let comment = comments.join("\n\n");
+            let row = [
+                g.name.clone(),
+                g.student_id.to_string(),
+                label.clone(),
+                versions.get(label).cloned().unwrap_or_default(),
+                csv_number(points),
+                csv_number(max),
+                comment,
+            ];
+            let cells: Vec<String> = row.iter().map(|cell| csv_cell(cell)).collect();
+            out.push_str(&cells.join(","));
+            out.push_str("\r\n");
+        }
+    }
+    out
+}
+
 /// Points without floating-point noise (0.3, not 0.30000000000000004).
 fn csv_number(x: f64) -> String {
     ((x * 1e4).round() / 1e4).to_string()
@@ -4136,6 +4226,8 @@ fn now_secs() -> i64 {
 
 /// The spreadsheet of an export, in `export/`.
 const GRADES_CSV: &str = "grades.csv";
+/// A quiz graded per question: one row per student and question.
+const QUIZ_QUESTIONS_CSV: &str = "quiz-questions.csv";
 
 const CHANGE_LOG: &str = "submission_changes.jsonl";
 

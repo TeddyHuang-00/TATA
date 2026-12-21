@@ -58,7 +58,7 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 | `tata override T UID CRIT --rating L [--feedback "…"]` / `--clear` | `set_override` | Recorded as an edit from the CLI or MCP |
 | `tata review T UID… [--clear]` | `set_reviewed` | Only when the TA says they looked at the grade. Grading again or an override undoes it. |
 | `tata analyze T` | `analyze_assignment` (`write`) | Class statistics, per criterion |
-| `tata export T` | `export_grades` | JSON and `grades.csv` under `export/` |
+| `tata export T` | `export_grades` | JSON and `grades.csv` under `export/`; for a quiz graded per question also `quiz-questions.csv` (points and comment per question) |
 
 ## Integrity
 

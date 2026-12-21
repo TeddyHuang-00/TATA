@@ -952,7 +952,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Write every graded student's effective grade (overrides applied, model verdicts and reasoning kept) as export/<student id>.json, all of them as export/grades.csv (a row per student), plus export/manifest.json, and return the manifest.",
+        description = "Write every graded student's effective grade (overrides applied, model verdicts and reasoning kept) as export/<student id>.json, all of them as export/grades.csv (a row per student), for a quiz graded per question export/quiz-questions.csv (a row per student and question with its comment, to enter in Canvas's grader), plus export/manifest.json, and return the manifest.",
         annotations(destructive_hint = false, idempotent_hint = true)
     )]
     async fn export_grades(&self, Parameters(t): Parameters<Target>) -> ToolResult<ExportManifest> {

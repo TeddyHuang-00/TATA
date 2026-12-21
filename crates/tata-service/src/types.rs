@@ -1280,6 +1280,9 @@ pub struct ExportManifest {
     pub students: usize,
     /// Graded students left out because their grade no longer fits the rubric.
     pub skipped: usize,
+    /// A quiz graded per question: `quiz-questions.csv` was written too.
+    #[serde(default)]
+    pub quiz_questions: bool,
     /// Unix seconds.
     pub exported_at: i64,
 }

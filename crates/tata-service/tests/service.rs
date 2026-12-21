@@ -4566,6 +4566,20 @@ async fn a_quiz_is_graded_one_question_at_a_time() {
     );
     let err = service.question_review(KEY, "Q9").unwrap_err();
     assert!(err.to_string().contains("Q1, Q2"), "{err}");
+
+    service.export_grades(KEY).unwrap();
+    let sheet = std::fs::read_to_string(lab.dir.join("export/quiz-questions.csv")).unwrap();
+    let lines: Vec<&str> = sheet.trim_start_matches('\u{feff}').lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "Student,ID,Question,Version,Points,Out of,Comment",
+            "Ada Lovelace,10,Q1,1,4,4,",
+            "Ada Lovelace,10,Q2,3,0,2,",
+            "Alan Turing,11,Q1,2,4,4,",
+            "Alan Turing,11,Q2,3,0,2,",
+        ]
+    );
 }
 
 #[test]

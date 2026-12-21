@@ -153,7 +153,7 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `list_model_presets`, `list_catalog_models`, `list_available_models`, `test_model`, `save_model` | read / write | Models; keys are never accepted (name an environment variable, or `tata secret set`) |
 | `get_canvas_rubric`, `import_canvas_rubric`, `link_canvas_rubric`, `fill_rubric_notes` | read / write | Grade with the instructor's Canvas rubric |
 | `rubric_sync_status`, `pull_canvas_rubric`, `push_rubric_to_canvas` | read / write (Canvas) | Keep a linked rubric in step; `push_rubric_to_canvas` is a dry run unless `confirm: true`, and reads the rubric back. See [canvas.md](canvas.md#rubrics-on-canvas-import-link-sync) |
-| `export_grades` | write | Every effective grade as JSON, and `grades.csv`, under `export/` |
+| `export_grades` | write | Every effective grade as JSON, and `grades.csv` (plus `quiz-questions.csv` for a quiz graded per question), under `export/` |
 | `publish_grades` | write (Canvas) | A dry run unless `confirm: true` with the dry run's `plan_id`; takes every CLI option |
 
 A typical agent loop: `workspace_status` → `set_grading_setup` → `run_stages` and poll

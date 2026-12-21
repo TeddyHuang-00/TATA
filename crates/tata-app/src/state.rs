@@ -1167,8 +1167,13 @@ impl AppState {
                 self.toast(
                     Toast::new(format!("Exported {} grade(s)", manifest.students))
                         .body(format!(
-                            "grades.csv opens in a spreadsheet; the class report is in \
-                             logs/meta_analysis.md.{skipped}"
+                            "grades.csv opens in a spreadsheet{}; the class report is in \
+                             logs/meta_analysis.md.{skipped}",
+                            if manifest.quiz_questions {
+                                ", and quiz-questions.csv has each question's points and comment"
+                            } else {
+                                ""
+                            }
                         ))
                         .severity(Severity::Success),
                     cx,

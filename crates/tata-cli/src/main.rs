@@ -2465,6 +2465,12 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     "Exported {} grade(s) to export/, with grades.csv for a spreadsheet ({} skipped).",
                     m.students, m.skipped
                 );
+                if m.quiz_questions {
+                    println!(
+                        "quiz-questions.csv has each question's points and comment, to enter in \
+                         Canvas's grader."
+                    );
+                }
             })?;
         }
         Command::Publish {
