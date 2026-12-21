@@ -32,6 +32,7 @@
       "matchManagers": ["cargo"],
       "matchPackageNames": ["gpui-kit", "https://github.com/ELY-Open-Source/Ely-GPUI-Components"],
       "groupName": "GPUI stack",
+      "separateMajorMinor": false,
       "schedule": ["before 3am on monday"]
     }
   ]
