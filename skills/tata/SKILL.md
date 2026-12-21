@@ -82,7 +82,11 @@ status → import → setup → run → review (grade/override) → [similarity]
    `--yes`, so show the TA the matches first. Importing only writes local files. A graded
    discussion imports like any assignment and is graded from each student's posts and replies.
    When a course grades a discussion through an assignment that collects nothing itself, find the
-   topic with `tata discussions <course>` and run `tata discussion link <target> <topic>`.
+   topic with `tata discussions <course>` and run `tata discussion link <target> <topic>`. An
+   ungraded topic imports on its own with `tata discussion import <course> <topic>`; nothing is
+   ever published for it. For discussions, `tata discussion participation <target>` counts each
+   student's posts and replies against the `discussion.*` settings, and a rubric criterion with
+   `[criterion.each]` rates every reply on its own.
 3. **Set up.** Run `tata setup <target>` to see the current setup, then
    `tata setup <target> --rubric NAME --provider MODEL [--prompts a,b]`. If the assignment
    already has a rubric on Canvas, prefer it:

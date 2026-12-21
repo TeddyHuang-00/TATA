@@ -172,6 +172,30 @@ nothing changed (your edits are kept); the assignment header's ↺ does the same
 between students with **←/→** (or **[ / ]**), in the order the Students tab lists them; drag the edge
 between the two panes to resize them.
 
+## Grading discussions
+
+A **graded discussion** is detected when you import its assignment: its subtitle says
+*Discussion*, and fetching reads each student's posts and replies instead of handed-in files. Each
+student's submission lists their entries in order, each reply with the post it answers quoted as
+context, so feedback can say "your reply to Alan". The quoted posts are never graded, and
+similarity leaves them out. Group discussions are read from every group.
+
+- **An assignment that collects nothing itself** (graded from a discussion elsewhere): on its
+  Settings tab, under *What is graded*, choose the topic in **Grade from a discussion**, then
+  fetch again. **Grade handed-in work instead** undoes it.
+- **An ungraded topic**: Setup lists the course's **Ungraded discussions**; import one to see who
+  took part and draft feedback. No Canvas assignment grades it, so nothing is published.
+
+Importing or linking adds the bundled **discussion** prompt, and the Library has a **discussion**
+rubric to start from: one post that answers the prompt, and replies rated one by one (see *Rate one
+by one* above).
+
+The Settings tab's **Discussions** section says what is asked of each student: **Posts asked for**,
+**Replies asked for**, and **Words to count** (shorter entries do not count). The students' table
+then shows **Took part**: posts + replies, in red when short of what is asked; its tooltip adds
+words, late entries, and replies from classmates. In review, **Whole thread** shows the
+conversation with the student's entries marked.
+
 ## Similarity and academic integrity
 
 The **Similarity** tab compares every pair of submissions for shared code and prose.
