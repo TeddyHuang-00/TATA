@@ -11,6 +11,7 @@ pub mod html;
 pub mod notebook;
 pub mod office;
 pub mod pdf;
+pub mod quiz;
 pub mod render;
 
 use std::{
@@ -62,6 +63,8 @@ pub enum Format {
     Link,
     /// A student's discussion entries (`discussion.json`).
     Discussion,
+    /// A student's quiz answers (`quiz.json`).
+    Quiz,
     Docx,
     Pptx,
     Xlsx,
@@ -75,6 +78,9 @@ impl Format {
         let name = path.file_name()?.to_str()?.to_ascii_lowercase();
         if name == "submission-url.txt" {
             return Some(Self::Link);
+        }
+        if name == tata_core::quiz::FILE {
+            return Some(Self::Quiz);
         }
         if name == tata_core::discussion::FILE {
             return Some(Self::Discussion);
@@ -246,6 +252,10 @@ pub fn convert_file(path: &Path, options: Options) -> Result<Converted, ConvertE
             markdown: discussion::convert(&text_of(&read(path)?))?,
             ..Converted::default()
         },
+        Format::Quiz => Converted {
+            markdown: quiz::convert(&text_of(&read(path)?))?,
+            ..Converted::default()
+        },
         Format::Image(mime) => Converted {
             markdown: notebook::figure_marker(1),
             images: vec![Image {
@@ -357,7 +367,7 @@ pub fn convert_submission(dir: &Path, options: Options) -> Result<Converted, Con
                 format!("*[{name} could not be converted: {err}]*")
             }
         };
-        if multiple && Format::of(path) != Some(Format::Discussion) {
+        if multiple && !matches!(Format::of(path), Some(Format::Discussion | Format::Quiz)) {
             sections.push(format!("## {name}\n\n{body}"));
         } else {
             sections.push(body);
@@ -383,7 +393,9 @@ pub fn submission_files(dir: &Path) -> Result<Vec<PathBuf>, ConvertError> {
         let name = p
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let first = name.starts_with("submission") || name == tata_core::discussion::FILE;
+        let first = name.starts_with("submission")
+            || name == tata_core::discussion::FILE
+            || name == tata_core::quiz::FILE;
         (!first, name.to_lowercase())
     });
     Ok(files)
