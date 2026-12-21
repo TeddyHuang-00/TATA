@@ -9,7 +9,10 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 use crate::{
-    models::{Assignment, Course, Module, ModuleItem, Profile, Rubric, Submission},
+    models::{
+        Assignment, Course, DiscussionTopic, DiscussionView, GroupTopicChild, Module, ModuleItem,
+        Profile, Rubric, Submission,
+    },
     params::SubmissionParams,
 };
 
@@ -164,6 +167,52 @@ impl CanvasClient {
             &[],
         )
         .await
+    }
+
+    /// A course's discussion topics, graded or not; announcements left out.
+    pub async fn discussion_topics(
+        &self,
+        course_id: u64,
+    ) -> Result<Vec<DiscussionTopic>, CanvasError> {
+        let topics: Vec<DiscussionTopic> = self
+            .get_all(
+                &format!("courses/{course_id}/discussion_topics"),
+                &[("order_by", "position")],
+            )
+            .await?;
+        Ok(topics.into_iter().filter(|t| !t.is_announcement).collect())
+    }
+
+    pub async fn discussion_topic(
+        &self,
+        course_id: u64,
+        topic_id: u64,
+    ) -> Result<DiscussionTopic, CanvasError> {
+        self.get_one(
+            &format!("courses/{course_id}/discussion_topics/{topic_id}"),
+            &[],
+        )
+        .await
+    }
+
+    /// The whole thread of a topic. A group discussion's posts live in the
+    /// groups' own copies: pass `group` to read one.
+    pub async fn discussion_view(
+        &self,
+        course_id: u64,
+        topic_id: u64,
+        group: Option<GroupTopicChild>,
+    ) -> Result<DiscussionView, CanvasError> {
+        let path = group.map_or_else(
+            || format!("courses/{course_id}/discussion_topics/{topic_id}/view"),
+            |child| {
+                format!(
+                    "groups/{}/discussion_topics/{}/view",
+                    child.group_id, child.id
+                )
+            },
+        );
+        self.get_one(&path, &[("include_new_entries", "1")]).await
     }
 
     /// Every student's current submission, with user names and attachments.
@@ -597,6 +646,38 @@ mod tests {
         let courses = client(&server).courses().await.unwrap();
         let ids: Vec<_> = courses.iter().map(|c| c.id).collect();
         assert_eq!(ids, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn discussions_leave_out_announcements_and_read_group_copies() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/discussion_topics"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": 5, "title": "Week 1", "assignment_id": 50},
+                {"id": 6, "title": "News", "is_announcement": true},
+                {"id": 7, "title": "Open forum"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/groups/30/discussion_topics/8/view"))
+            .and(query_param("include_new_entries", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "participants": [], "view": [{"id": 1, "user_id": 2, "message": "hi"}]
+            })))
+            .mount(&server)
+            .await;
+        let c = client(&server);
+        let topics = c.discussion_topics(1).await.unwrap();
+        let ids: Vec<_> = topics.iter().map(|t| (t.id, t.is_graded())).collect();
+        assert_eq!(ids, [(5, true), (7, false)]);
+        let child = GroupTopicChild {
+            id: 8,
+            group_id: 30,
+        };
+        let view = c.discussion_view(1, 5, Some(child)).await.unwrap();
+        assert_eq!(view.entries().len(), 1);
     }
 
     #[tokio::test]

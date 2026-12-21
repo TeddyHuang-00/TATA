@@ -70,6 +70,7 @@ pub struct Enrollment {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+#[expect(clippy::struct_field_names, reason = "Canvas API field names")]
 pub struct Assignment {
     pub id: u64,
     pub name: String,
@@ -100,6 +101,181 @@ pub struct Assignment {
     /// The attached rubric's criteria, with their rating ids.
     #[serde(default)]
     pub rubric: Option<Vec<RubricCriterion>>,
+    /// The topic of a graded discussion.
+    #[serde(default)]
+    pub discussion_topic: Option<DiscussionTopic>,
+    /// The classic quiz behind a quiz assignment.
+    #[serde(default)]
+    pub quiz_id: Option<u64>,
+    /// A New Quizzes assignment (an external tool, not a classic quiz).
+    #[serde(default)]
+    pub is_quiz_lti_assignment: bool,
+}
+
+/// What an assignment collects from students, as far as TATA treats it
+/// differently.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AssignmentKind {
+    /// Files, text, or a URL handed in on the assignment.
+    Submission,
+    /// Posts in a graded discussion topic.
+    Discussion { topic_id: u64 },
+    /// A classic quiz.
+    Quiz { quiz_id: u64 },
+    /// A New Quizzes quiz.
+    NewQuiz,
+}
+
+impl Assignment {
+    /// What students hand in, from the fields Canvas sends.
+    pub const fn kind(&self) -> AssignmentKind {
+        if let Some(topic) = &self.discussion_topic {
+            return AssignmentKind::Discussion { topic_id: topic.id };
+        }
+        if let Some(quiz_id) = self.quiz_id {
+            return AssignmentKind::Quiz { quiz_id };
+        }
+        if self.is_quiz_lti_assignment {
+            return AssignmentKind::NewQuiz;
+        }
+        AssignmentKind::Submission
+    }
+}
+
+/// `GET /api/v1/courses/:id/discussion_topics/:topic_id`
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct DiscussionTopic {
+    pub id: u64,
+    #[serde(default)]
+    pub title: String,
+    /// The prompt, as HTML.
+    #[serde(default)]
+    pub message: Option<String>,
+    /// Set when the topic is graded.
+    #[serde(default)]
+    pub assignment_id: Option<u64>,
+    /// Set for a group discussion: each group has its own copy.
+    #[serde(default)]
+    pub group_category_id: Option<u64>,
+    /// The per-group copies of a group discussion.
+    #[serde(default)]
+    pub group_topic_children: Vec<GroupTopicChild>,
+    #[serde(default)]
+    pub published: bool,
+    #[serde(default)]
+    pub posted_at: Option<String>,
+    /// Students must post before they see others' posts.
+    #[serde(default)]
+    pub require_initial_post: Option<bool>,
+    /// `announcement`s are discussion topics too; TATA leaves them out.
+    #[serde(default)]
+    pub is_announcement: bool,
+}
+
+impl DiscussionTopic {
+    pub const fn is_graded(&self) -> bool {
+        self.assignment_id.is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+pub struct GroupTopicChild {
+    /// The group's own topic id.
+    pub id: u64,
+    pub group_id: u64,
+}
+
+/// `GET /api/v1/courses/:id/discussion_topics/:topic_id/view`: the whole
+/// thread at once.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct DiscussionView {
+    #[serde(default)]
+    pub participants: Vec<Participant>,
+    /// Top-level entries, each with its replies nested.
+    #[serde(default)]
+    pub view: Vec<DiscussionEntry>,
+    /// Entries too recent to be in `view` yet (with
+    /// `include_new_entries=1`), flat with `parent_id`.
+    #[serde(default)]
+    pub new_entries: Vec<DiscussionEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct Participant {
+    pub id: u64,
+    #[serde(default)]
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DiscussionEntry {
+    pub id: u64,
+    /// Absent on deleted entries.
+    #[serde(default)]
+    pub user_id: Option<u64>,
+    #[serde(default)]
+    pub parent_id: Option<u64>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub deleted: bool,
+    /// Files attached to the post.
+    #[serde(default, alias = "attachments", deserialize_with = "one_or_many")]
+    pub attachment: Vec<Attachment>,
+    #[serde(default)]
+    pub replies: Vec<Self>,
+}
+
+/// Canvas sends an entry's file as `attachment` (one object) in the topic
+/// view and as `attachments` (a list) elsewhere.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Attachment>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(Attachment),
+        Many(Vec<Attachment>),
+    }
+    Ok(match Option::<OneOrMany>::deserialize(d)? {
+        None => Vec::new(),
+        Some(OneOrMany::One(a)) => vec![a],
+        Some(OneOrMany::Many(v)) => v,
+    })
+}
+
+impl DiscussionView {
+    /// Every live entry once, flat, each with its `parent_id` set; replies
+    /// carry no nested children. New entries replace their older copies.
+    pub fn entries(&self) -> Vec<DiscussionEntry> {
+        fn walk(entry: &DiscussionEntry, parent: Option<u64>, out: &mut Vec<DiscussionEntry>) {
+            let mut flat = entry.clone();
+            flat.parent_id = entry.parent_id.or(parent);
+            flat.replies = Vec::new();
+            out.push(flat);
+            for reply in &entry.replies {
+                walk(reply, Some(entry.id), out);
+            }
+        }
+        let mut out = Vec::new();
+        for entry in &self.view {
+            walk(entry, None, &mut out);
+        }
+        for entry in &self.new_entries {
+            let mut fresh = Vec::new();
+            walk(entry, entry.parent_id, &mut fresh);
+            for e in fresh {
+                match out.iter_mut().find(|o| o.id == e.id) {
+                    Some(old) => *old = e,
+                    None => out.push(e),
+                }
+            }
+        }
+        out.retain(|e| !e.deleted && e.user_id.is_some());
+        out
+    }
 }
 
 impl Assignment {
@@ -298,6 +474,62 @@ mod tests {
         // No posting policy given: the muted flag is all there is.
         assert!(assignment(None, Some(true)).grades_hidden());
         assert!(!assignment(None, None).grades_hidden());
+    }
+
+    #[test]
+    fn assignment_kind_follows_canvas_fields() {
+        let kind = |extra: serde_json::Value| {
+            let mut value = serde_json::json!({"id": 1, "name": "X"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<Assignment>(value).unwrap().kind()
+        };
+        assert_eq!(kind(serde_json::json!({})), AssignmentKind::Submission);
+        assert_eq!(
+            kind(serde_json::json!({"discussion_topic": {"id": 7, "title": "T"}})),
+            AssignmentKind::Discussion { topic_id: 7 }
+        );
+        assert_eq!(
+            kind(serde_json::json!({"quiz_id": 9})),
+            AssignmentKind::Quiz { quiz_id: 9 }
+        );
+        assert_eq!(
+            kind(serde_json::json!({"is_quiz_lti_assignment": true})),
+            AssignmentKind::NewQuiz
+        );
+    }
+
+    #[test]
+    fn discussion_view_flattens_threads_and_takes_new_entries() {
+        let view: DiscussionView = serde_json::from_value(serde_json::json!({
+            "participants": [{"id": 1, "display_name": "Ada"}],
+            "view": [
+                {"id": 10, "user_id": 1, "message": "<p>post</p>",
+                 "attachment": {"id": 5, "display_name": "a.pdf", "url": "https://x/a"},
+                 "replies": [
+                    {"id": 11, "user_id": 2, "message": "reply", "replies": [
+                        {"id": 12, "user_id": 1, "message": "nested"}
+                    ]},
+                    {"id": 13, "deleted": true}
+                 ]}
+            ],
+            "new_entries": [
+                {"id": 12, "user_id": 1, "parent_id": 11, "message": "edited"},
+                {"id": 14, "user_id": 3, "parent_id": 10, "message": "new"}
+            ]
+        }))
+        .unwrap();
+        let entries = view.entries();
+        let ids: Vec<(u64, Option<u64>)> = entries.iter().map(|e| (e.id, e.parent_id)).collect();
+        assert_eq!(
+            ids,
+            [(10, None), (11, Some(10)), (12, Some(11)), (14, Some(10))]
+        );
+        assert_eq!(entries[0].attachment.len(), 1);
+        assert_eq!(entries[2].message.as_deref(), Some("edited"));
+        assert!(entries.iter().all(|e| e.replies.is_empty()));
     }
 
     #[test]
