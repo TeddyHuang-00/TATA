@@ -889,7 +889,14 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
         .map(|student| {
             let sub = submission_meta.iter().find(|s| s.student_id == student.id);
             // A student with no Canvas row yet still gets a table row.
-            let submitted = sub.is_some_and(|s| s.submitted_at.is_some());
+            // Posting in a linked discussion counts, though Canvas shows no
+            // submission on the assignment.
+            let posted = participation.as_ref().is_some_and(|p| {
+                p.students
+                    .iter()
+                    .any(|r| r.student_id == student.id && r.posts + r.replies > 0)
+            });
+            let submitted = posted || sub.is_some_and(|s| s.submitted_at.is_some());
             let converted = match convert_results.iter().find(|r| r.student_id == student.id) {
                 Some(r) => match &r.outcome {
                     Ok(v) => {

@@ -10,7 +10,7 @@
 //! Invalid otherwise) — never criterion descriptions, prompts, or the model's
 //! reasoning. Feedback is the effective feedback (a TA's edit when present).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::json;
 use tata_core::rubric::{Criterion, CustomLevel, RatingLevel, RatingScale, Rubric};
@@ -582,6 +582,10 @@ pub struct PlanOptions {
     pub reuse: Option<u64>,
     /// Put criterion descriptions and level guidance on Canvas.
     pub share_descriptions: bool,
+    /// Students who handed their work in somewhere other than this
+    /// assignment (posting in a discussion it is linked to): they count as
+    /// submitted though Canvas shows no submission.
+    pub handed_in_elsewhere: HashSet<u64>,
 }
 
 /// Where one locally graded student lands in a plan.
@@ -604,7 +608,7 @@ fn place(
     if sub.excused.unwrap_or(false) {
         return Ok(Placement::Skip("excused on Canvas".to_owned()));
     }
-    if sub.submitted_at.is_none() {
+    if sub.submitted_at.is_none() && !options.handed_in_elsewhere.contains(&sub.user_id) {
         return Ok(Placement::Skip("no submission on Canvas".to_owned()));
     }
     let mut per = Vec::with_capacity(criteria.len());
@@ -816,7 +820,7 @@ pub async fn plan(
         }
     }
     let ungraded_submitters = ungraded_submitters(&submissions, grades);
-    let (mark_missing, not_marked) = missing_marks(&submissions, options.no_mark_missing);
+    let (mark_missing, not_marked) = missing_marks(&submissions, options);
     // Without a rubric to compare against (one is created on send), every
     // grade carries new rubric assessments.
     let ids = if no_rubric { Some(Vec::new()) } else { ids };
@@ -887,17 +891,18 @@ fn ungraded_submitters(
 /// Who never submitted and is marked missing now, and who is not (with why).
 fn missing_marks(
     submissions: &HashMap<u64, models::Submission>,
-    leave_alone: bool,
+    options: &PlanOptions,
 ) -> (Vec<u64>, Vec<(u64, String)>) {
     let now = jiff::Timestamp::now();
     let mut mark = Vec::new();
     let mut not = Vec::new();
     for sub in submissions.values().filter(|s| {
         s.submitted_at.is_none()
+            && !options.handed_in_elsewhere.contains(&s.user_id)
             && !s.excused.unwrap_or(false)
             && s.late_policy_status.as_deref().is_none_or(str::is_empty)
     }) {
-        match missing_mark(sub, now, leave_alone) {
+        match missing_mark(sub, now, options.no_mark_missing) {
             Ok(()) => mark.push(sub.user_id),
             Err(why) => not.push((sub.user_id, why)),
         }
@@ -1916,6 +1921,37 @@ mod tests {
             vec![12, 14],
             "only rows Canvas has no status for are marked missing"
         );
+    }
+
+    #[tokio::test]
+    async fn posting_in_a_linked_discussion_counts_as_submitting() {
+        let server = canvas_with(
+            false,
+            json!([
+                {"user_id": 10, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z"},
+                {"user_id": 11, "submitted_at": null, "cached_due_date": "2020-01-01T00:00:00Z"}
+            ]),
+        )
+        .await;
+        let client = CanvasClient::new(&server.uri(), "t").unwrap();
+        let options = PlanOptions {
+            handed_in_elsewhere: HashSet::from([10]),
+            ..PlanOptions::default()
+        };
+        let planned = plan(
+            &client,
+            1,
+            2,
+            &rubric(),
+            true,
+            &[grade(10, "partial", "correct")],
+            &options,
+        )
+        .await
+        .unwrap();
+        assert_eq!(planned.grades.len(), 1, "{:?}", planned.skipped);
+        assert_eq!(planned.grades[0].student_id, 10);
+        assert_eq!(planned.mark_missing, vec![11], "the poster is not missing");
     }
 
     #[tokio::test]

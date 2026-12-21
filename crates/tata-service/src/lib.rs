@@ -2806,6 +2806,7 @@ impl Service {
                 .filter(|l| l.library_rubric == rubric_name),
             reuse: self.sibling_rubric(&assignment, &rubric_name),
             share_descriptions: settings.publish.sync_descriptions,
+            handed_in_elsewhere: discussion_posters(&assignment),
         };
         let mut plan = tata_canvas::publish::plan(
             &client,
@@ -4827,6 +4828,27 @@ fn participation_row(
             counted_posts >= rules.required_posts && counted_replies >= rules.required_replies,
         ),
     }
+}
+
+/// Students with at least one entry in the discussion an assignment grades,
+/// from the last fetch; empty for other assignments. An assignment linked
+/// to a topic shows no submissions on Canvas, so these count as submitted.
+fn discussion_posters(assignment: &Assignment) -> HashSet<u64> {
+    use tata_core::{discussion, workspace::Source};
+    if !matches!(assignment.source, Source::Discussion { .. }) {
+        return HashSet::new();
+    }
+    let Ok(dirs) = std::fs::read_dir(assignment.raw_dir()) else {
+        return HashSet::new();
+    };
+    dirs.flatten()
+        .filter_map(|dir| {
+            let id: u64 = dir.file_name().to_str()?.parse().ok()?;
+            let text = std::fs::read_to_string(dir.path().join(discussion::FILE)).ok()?;
+            let posts: discussion::Posts = serde_json::from_str(&text).ok()?;
+            (!posts.entries.is_empty()).then_some(id)
+        })
+        .collect()
 }
 
 #[cfg(test)]
