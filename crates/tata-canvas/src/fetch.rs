@@ -17,9 +17,10 @@ use std::{
 
 use futures::StreamExt;
 use tata_core::{
+    discussion,
     hash::InputHash,
     store::{self, Stage, Store},
-    workspace::Assignment,
+    workspace::{Assignment, Source as WorkSource},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -150,6 +151,52 @@ impl Plan {
     }
 }
 
+impl Plan {
+    /// A student's part of a discussion: `discussion.json` and the files
+    /// attached to their entries. Nothing when they have not posted.
+    fn discussion(submission: &Submission, thread: &crate::discussion::Thread) -> Self {
+        let student_id = submission.user_id;
+        let name = submission
+            .user
+            .as_ref()
+            .map(|u| u.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| thread.name_of(student_id))
+            .unwrap_or_else(|| format!("Student {student_id}"));
+        let mut taken = HashSet::from([discussion::FILE.to_owned()]);
+        let mut files = Vec::new();
+        let mut hash = InputHash::new().text("discussion");
+        let (mut posts, attachments) = thread.posts_of(student_id, &name);
+        posts.due_at.clone_from(&submission.cached_due_date);
+        for (entry, attachment) in attachments {
+            let file = unique_name(&sanitize_file_name(attachment.name()), &mut taken);
+            hash = hash
+                .text("attachment")
+                .text(&attachment.id.to_string())
+                .text(&file)
+                .text(attachment.updated_at.as_deref().unwrap_or_default())
+                .text(&attachment.size.to_string());
+            if let Some(e) = posts.entries.iter_mut().find(|e| e.id == entry) {
+                e.attachments.push(file.clone());
+            }
+            files.push((file, Source::Download(attachment)));
+        }
+        if posts.entries.is_empty() {
+            files.clear();
+        } else {
+            let json = serde_json::to_string_pretty(&posts).unwrap_or_default();
+            hash = hash.text(&json);
+            files.insert(0, (discussion::FILE.to_owned(), Source::Text(json)));
+        }
+        Self {
+            student_id,
+            name,
+            files,
+            hash: hash.finish(),
+        }
+    }
+}
+
 /// Fetches every submission of `assignment` into its `raw/` folder.
 ///
 /// `on_event` is called from the fetching task as each student finishes.
@@ -166,7 +213,6 @@ pub async fn fetch_assignment(
     let details = client
         .assignment(assignment.course_id, assignment.id)
         .await?;
-    save_description(&assignment.dir, details.description.as_deref()).await?;
     save_attached_rubric(
         &assignment.dir,
         crate::rubric::CanvasRubric::attached(&details).as_ref(),
@@ -176,6 +222,23 @@ pub async fn fetch_assignment(
     let submissions = client
         .submissions(assignment.course_id, assignment.id)
         .await?;
+    let plans: Vec<Plan> = match assignment.source {
+        WorkSource::Discussion { topic_id } => {
+            let thread =
+                crate::discussion::Thread::read(client, assignment.course_id, topic_id).await?;
+            let instructions = thread.instructions(details.description.as_deref());
+            save_description(&assignment.dir, Some(&instructions)).await?;
+            save_thread(&assignment.dir, &thread).await?;
+            submissions
+                .iter()
+                .map(|s| Plan::discussion(s, &thread))
+                .collect()
+        }
+        WorkSource::Submission | WorkSource::Quiz { .. } => {
+            save_description(&assignment.dir, details.description.as_deref()).await?;
+            submissions.iter().map(Plan::new).collect()
+        }
+    };
     on_event(FetchEvent::Listed {
         total: submissions.len(),
     });
@@ -194,7 +257,6 @@ pub async fn fetch_assignment(
         return Ok(summary);
     }
 
-    let plans: Vec<Plan> = submissions.iter().map(Plan::new).collect();
     // Students whose folders must survive the prune below.
     let keep: HashSet<u64> = plans
         .iter()
@@ -366,6 +428,20 @@ pub fn record_metadata(
         .collect();
     store.upsert_submissions(assignment.id, &rows)?;
     Ok(())
+}
+
+/// The whole thread as `thread.json` next to `raw/`, for reading posts in
+/// their context.
+async fn save_thread(dir: &Path, thread: &crate::discussion::Thread) -> Result<(), FetchError> {
+    let path = dir.join(discussion::THREAD_FILE);
+    let text = serde_json::to_string_pretty(&thread.to_saved()).map_err(|e| FetchError::Io {
+        path: path.clone(),
+        source: std::io::Error::other(e),
+    })?;
+    tokio::fs::create_dir_all(dir).await.map_err(io_err(dir))?;
+    tokio::fs::write(&path, text + "\n")
+        .await
+        .map_err(io_err(&path))
 }
 
 async fn save_description(dir: &Path, description: Option<&str>) -> Result<(), FetchError> {
@@ -601,6 +677,100 @@ mod tests {
 
         let (again, _) = run(&f).await;
         assert_eq!((again.downloaded, again.unchanged), (0, 2));
+    }
+
+    #[tokio::test]
+    async fn a_discussion_gives_each_poster_their_entries_with_context() {
+        let mut f = fixture().await;
+        let ws = Workspace::open(f.assignment.dir.ancestors().nth(3).unwrap()).unwrap();
+        f.assignment = ws
+            .set_source(&f.assignment, WorkSource::Discussion { topic_id: 5 })
+            .unwrap();
+        let subs = json!([
+            {"user_id": 10, "user": {"id": 10, "name": "Ada Lovelace"},
+             "cached_due_date": "2026-11-05T04:59:00Z", "workflow_state": "unsubmitted"},
+            {"user_id": 11, "user": {"id": 11, "name": "Alan Turing"}, "workflow_state": "unsubmitted"},
+            {"user_id": 12, "user": {"id": 12, "name": "Grace Hopper"}, "workflow_state": "unsubmitted"}
+        ]);
+        mount(&f.server, &subs).await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/discussion_topics/5"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"id": 5, "title": "Week 1", "message": "<p>Discuss.</p>"}),
+                ),
+            )
+            .mount(&f.server)
+            .await;
+        let view = |reply: &str| {
+            json!({
+                "participants": [{"id": 10, "display_name": "Ada Lovelace"},
+                                 {"id": 11, "display_name": "Alan Turing"},
+                                 {"id": 99, "display_name": "The TA"}],
+                "view": [
+                    {"id": 1, "user_id": 11, "message": "<p>Alan's post</p>",
+                     "created_at": "2026-11-01T10:00:00Z", "replies": [
+                        {"id": 2, "user_id": 10, "message": reply,
+                         "created_at": "2026-11-02T10:00:00Z"}
+                    ]},
+                    {"id": 3, "user_id": 99, "message": "Nice work, all.",
+                     "created_at": "2026-11-03T10:00:00Z"}
+                ]
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/discussion_topics/5/view"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(view("<p>Good point</p>")))
+            .mount(&f.server)
+            .await;
+
+        let (summary, _) = run(&f).await;
+        assert_eq!((summary.downloaded, summary.no_submission), (2, 1));
+        let raw = f.assignment.raw_dir();
+        let ada: discussion::Posts = serde_json::from_str(
+            &std::fs::read_to_string(raw.join("10").join(discussion::FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ada.topic, "Week 1");
+        assert_eq!(ada.due_at.as_deref(), Some("2026-11-05T04:59:00Z"));
+        assert_eq!(ada.entries.len(), 1);
+        let parent = ada.entries[0].parent.as_ref().unwrap();
+        assert_eq!(parent.author, "Alan Turing");
+        assert!(!raw.join("12").exists(), "Grace never posted");
+        assert!(!raw.join("99").exists(), "only students are graded");
+        let description = std::fs::read_to_string(f.assignment.dir.join(DESCRIPTION_FILE)).unwrap();
+        assert!(description.starts_with("<h1>Week 1</h1>\n<p>Discuss.</p>"));
+        assert!(
+            description.contains("<p>Do it</p>"),
+            "the assignment's own text is kept"
+        );
+        let thread: discussion::Thread = serde_json::from_str(
+            &std::fs::read_to_string(f.assignment.dir.join(discussion::THREAD_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(thread.entries.len(), 3);
+
+        let (again, _) = run(&f).await;
+        assert_eq!((again.downloaded, again.unchanged), (0, 2));
+
+        // Editing a reply fetches that student again.
+        mount(&f.server, &subs).await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/discussion_topics/5"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"id": 5, "title": "Week 1", "message": "<p>Discuss.</p>"}),
+                ),
+            )
+            .mount(&f.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/discussion_topics/5/view"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(view("<p>Better point</p>")))
+            .mount(&f.server)
+            .await;
+        let (edited, _) = run(&f).await;
+        assert_eq!((edited.downloaded, edited.unchanged), (1, 1));
     }
 
     #[tokio::test]
