@@ -163,6 +163,7 @@ fn mcp_server_lists_and_calls_tools() {
         "list_canvas_discussions",
         "link_discussion",
         "import_topic",
+        "import_quiz_report",
         "discussion_participation",
         "discussion_thread",
     ] {

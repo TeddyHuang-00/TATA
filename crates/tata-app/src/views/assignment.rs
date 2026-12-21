@@ -615,6 +615,48 @@ impl AssignmentView {
         );
     }
 
+    /// Asks for a quiz's Student Analysis export and saves its answers.
+    #[expect(clippy::unused_self, reason = "called as a view method from the bar")]
+    fn pick_quiz_report(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import answers".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| view.import_quiz_report(&path, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn import_quiz_report(&self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let (Some(key), Some(service)) = (self.key(cx), self.state.read(cx).service.clone()) else {
+            return;
+        };
+        let result = service.import_quiz_report(key, path);
+        self.state.update(cx, |s, cx| {
+            match result {
+                Ok(q) => s.toast(
+                    ely_core::feedback::Toast::new(format!(
+                        "Imported {} students' answers to {} questions",
+                        q.students,
+                        q.questions.len()
+                    ))
+                    .body("Convert and grade next; grading takes one question at a time.")
+                    .severity(ely_core::primitives::Severity::Success),
+                    cx,
+                ),
+                Err(e) => s.fail(&e.to_string(), cx),
+            }
+            s.reload(cx);
+        });
+    }
+
     /// Asks for a CSV of `uid,status[,days]` and previews it against Canvas.
     fn pick_status_csv(&mut self, cx: &mut Context<Self>) {
         // A new file replaces any preview still open.
@@ -1141,6 +1183,7 @@ impl Render for AssignmentView {
                         &self.canvas,
                         &self.hidden,
                         self.rows.iter().any(|r| r.took_part.is_some()),
+                        matches!(assignment.source, tata_core::workspace::Source::Quiz { .. }),
                         cx,
                     ))
                     .when_some(self.import.as_ref(), |page, import| {
@@ -2139,6 +2182,7 @@ fn canvas_bar(
     canvas: &Canvas,
     hidden: &BTreeSet<Column>,
     discussion: bool,
+    quiz: bool,
     cx: &Context<AssignmentView>,
 ) -> impl IntoElement {
     let theme = cx.theme();
@@ -2192,6 +2236,18 @@ fn canvas_bar(
         .items_center()
         .gap_3()
         .child(refresh)
+        .when(quiz, |bar| {
+            let this = cx.entity().downgrade();
+            bar.child(
+                Button::new("quiz-report", "Import quiz report…")
+                    .icon(IconName::ListChecks)
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .on_click(move |_, _, cx| {
+                        let _ = this.update(cx, AssignmentView::pick_quiz_report);
+                    }),
+            )
+        })
         .child(columns)
         .child(csv)
         .when_some(canvas.error.clone(), |bar, e| {

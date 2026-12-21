@@ -83,6 +83,14 @@ pub(crate) async fn run(
             message: "Canvas listed no submissions; existing files were kept.".to_owned(),
         });
     }
+    if result.quiz {
+        sink(Event::Notice {
+            stage: Stage::Fetch,
+            message: "Read who took the quiz. Its answers come from the quiz's Student Analysis \
+                      report: import it with `tata quiz import` or Import quiz report."
+                .to_owned(),
+        });
+    }
     if result.removed > 0 {
         sink(Event::Notice {
             stage: Stage::Fetch,

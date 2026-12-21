@@ -4341,3 +4341,64 @@ async fn an_ungraded_topic_is_imported_on_its_own_and_never_published() {
     let err = service.link_discussion(key, None).await.unwrap_err();
     assert!(err.to_string().contains("no Canvas assignment"), "{err}");
 }
+
+#[test]
+fn a_quiz_report_replaces_every_students_answers() {
+    use tata_service::WorkSource;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (dir, _llm, service) = rt.block_on(fixture());
+    let csv = dir.path().join("report.csv");
+    std::fs::write(
+        &csv,
+        "Name,ID,SectionIDs,SectionNames,Submitted,ElapsedTime,Attempt,\
+         ItemID,ItemType,One A,EarnedPoints,Status,ItemID,ItemType,One B,EarnedPoints,Status,\
+         ItemID,ItemType,Two,EarnedPoints,Status,NumberOfCorrect,NumberOfIncorrect,NoResponse,\
+         PointsPossible,OverallScore\n\
+         Ada Lovelace,10,1,S,2026-10-10 18:00:00 UTC,1,1,1,essay,Mine,,Not Graded,2,essay,,,\
+         Not Attempted,3,essay,,,No Answer,0,0,1,10,0\n\
+         Alan Turing,11,1,S,2026-10-10 19:00:00 UTC,1,1,1,essay,,,Not Attempted,2,essay,B,,\
+         Not Graded,3,essay,Two,,Not Graded,0,0,0,10,0\n",
+    )
+    .unwrap();
+
+    let err = service.import_quiz_report(KEY, &csv).unwrap_err();
+    assert!(err.to_string().contains("handed in"), "{err}");
+
+    let ws = Workspace::open(dir.path()).unwrap();
+    let course = ws.course(1).unwrap();
+    let lab = ws.assignments(&course).unwrap().remove(0);
+    std::fs::remove_dir_all(lab.raw_dir()).unwrap();
+    let imported = service.import_quiz_report(KEY, &csv).unwrap();
+    assert_eq!((imported.students, imported.blank_answers), (2, 1));
+    let labels: Vec<(&str, usize)> = imported
+        .questions
+        .iter()
+        .map(|q| (q.label.as_str(), q.variants))
+        .collect();
+    assert_eq!(labels, [("Q1", 2), ("Q2", 1)]);
+    assert_eq!(
+        service.assignment_status(KEY).unwrap().source,
+        WorkSource::Quiz { quiz_id: None }
+    );
+    assert_eq!(
+        service.grading_setup(KEY).unwrap().prompts,
+        ["system", "exam"],
+        "the exam prompt is added"
+    );
+    assert!(lab.raw_dir().join("10").join("quiz.json").is_file());
+    assert!(lab.dir.join("quiz/questions.json").is_file());
+
+    // Only Alan in the next report: Ada's answers go.
+    let only_alan: Vec<String> = std::fs::read_to_string(&csv)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("Ada"))
+        .map(str::to_owned)
+        .collect();
+    let only_alan = only_alan.join("\n");
+    std::fs::write(&csv, only_alan).unwrap();
+    let again = service.import_quiz_report(KEY, &csv).unwrap();
+    assert_eq!(again.students, 1);
+    assert!(!lab.raw_dir().join("10").exists());
+}

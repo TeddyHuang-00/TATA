@@ -116,10 +116,16 @@ enum Command {
     /// List a course's Canvas discussion topics, and which assignments here
     /// are graded from each.
     Discussions { course: u64 },
-    /// Grade an assignment from a discussion topic's posts.
+    /// Discussions: import an ungraded topic, link one, see participation
+    /// or the whole thread.
     Discussion {
         #[command(subcommand)]
         action: DiscussionAction,
+    },
+    /// Quizzes: import a quiz's answers from its Student Analysis export.
+    Quiz {
+        #[command(subcommand)]
+        action: QuizAction,
     },
     /// Import Canvas assignments: <course id>/<assignment id> pairs, or a
     /// course id with --module and/or --search.
@@ -673,6 +679,18 @@ enum ConfigAction {
         args: Vec<String>,
         #[command(flatten)]
         at: LevelArgs,
+    },
+}
+
+#[derive(Subcommand)]
+enum QuizAction {
+    /// Save a quiz's questions and answers from its Student Analysis report
+    /// (Canvas: the quiz's Reports, New Quizzes or classic). Students missing
+    /// from the report lose their saved answers.
+    Import {
+        target: AssignmentKey,
+        /// The exported CSV.
+        file: PathBuf,
     },
 }
 
@@ -2026,6 +2044,31 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     };
                     println!("{:>8}  {}{notes}", t.id, t.title);
                 }
+            })?;
+        }
+        Command::Quiz {
+            action: QuizAction::Import { target, file },
+        } => {
+            let service = open(&root, Source::Cli)?;
+            let imported = service.import_quiz_report(target, &file)?;
+            emit(json, &imported, |q| {
+                println!(
+                    "{}: {} student(s), {} question(s), {} blank answer(s).",
+                    q.key,
+                    q.students,
+                    q.questions.len(),
+                    q.blank_answers
+                );
+                for question in &q.questions {
+                    let points = question.points.map_or_else(String::new, |p| {
+                        format!(", {} pts", tata_core::rubric::fmt_pts(p))
+                    });
+                    println!(
+                        "  {}: {} version(s){points}",
+                        question.label, question.variants
+                    );
+                }
+                println!("Next: tata run {} --stages convert,grade,score", q.key);
             })?;
         }
         Command::Discussion { action } => {

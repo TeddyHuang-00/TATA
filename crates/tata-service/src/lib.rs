@@ -230,6 +230,104 @@ impl Service {
         Ok(())
     }
 
+    /// Saves a quiz's answers from its Student Analysis export (New Quizzes
+    /// or classic): the questions with their variants, and each student's
+    /// answers, ready to convert and grade per question. The report replaces
+    /// every student's saved files. An assignment not yet known as a quiz
+    /// becomes one, unless students handed in files on it (likely the wrong
+    /// assignment).
+    pub fn import_quiz_report(&self, key: AssignmentKey, path: &Path) -> Result<QuizImport> {
+        use tata_core::{quiz, workspace::Source};
+        let mut assignment = self.assignment(key)?;
+        if self.pipeline.store.run_lock(assignment.id)?.is_some() {
+            return Err(ServiceError::Invalid(format!(
+                "{key} is running; wait for it to finish or cancel it first"
+            )));
+        }
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| ServiceError::Invalid(format!("{}: {e}", path.display())))?;
+        let report = tata_canvas::quiz_report::parse(&assignment.name, &text)
+            .map_err(|e| ServiceError::Invalid(format!("{}: {e}", path.display())))?;
+        let raw = assignment.raw_dir();
+        let student_dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&raw)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|d| {
+                d.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.parse::<u64>().is_ok())
+            })
+            .map(|d| d.path())
+            .collect();
+        if !matches!(assignment.source, Source::Quiz { .. }) {
+            let handed_in = student_dirs
+                .iter()
+                .filter(|dir| !dir.join(quiz::FILE).is_file())
+                .count();
+            if handed_in > 0 {
+                return Err(ServiceError::Invalid(format!(
+                    "{key} has files {handed_in} student(s) handed in, so it is not a quiz; \
+                     import the report into the quiz's own assignment"
+                )));
+            }
+            assignment = self
+                .workspace()
+                .set_source(&assignment, Source::Quiz { quiz_id: None })?;
+            self.add_source_prompt(&assignment)?;
+        }
+        write_json(
+            &assignment.dir.join(quiz::QUESTIONS_FILE),
+            &report.questions,
+        )?;
+        // The report is the whole truth: no student keeps older files.
+        for dir in &student_dirs {
+            std::fs::remove_dir_all(dir)
+                .map_err(|e| ServiceError::Invalid(format!("{}: {e}", dir.display())))?;
+        }
+        let mut blank_answers = 0;
+        let mut submissions = Vec::with_capacity(report.students.len());
+        for student in &report.students {
+            blank_answers += student
+                .answers
+                .answers
+                .iter()
+                .filter(|a| a.is_blank())
+                .count();
+            write_json(
+                &raw.join(student.student_id.to_string()).join(quiz::FILE),
+                &student.answers,
+            )?;
+            submissions.push(tata_canvas::models::Submission {
+                user_id: student.student_id,
+                user: Some(tata_canvas::models::User {
+                    id: student.student_id,
+                    name: student.name.clone(),
+                    sortable_name: String::new(),
+                }),
+                submitted_at: student.answers.submitted_at.clone(),
+                workflow_state: "submitted".to_owned(),
+                ..tata_canvas::models::Submission::default()
+            });
+        }
+        tata_canvas::fetch::record_metadata(&self.pipeline.store, &assignment, &submissions)?;
+        Ok(QuizImport {
+            key,
+            questions: report
+                .questions
+                .slots
+                .iter()
+                .map(|s| QuizQuestion {
+                    label: s.label.clone(),
+                    variants: s.variants.len(),
+                    points: s.points,
+                })
+                .collect(),
+            students: report.students.len(),
+            blank_answers,
+        })
+    }
+
     /// How each student took part in a discussion assignment, from the last
     /// fetch: posts, replies, words, lateness, and whether they meet the
     /// `discussion.*` requirements.
@@ -4961,6 +5059,18 @@ fn each_summary(each: &tata_core::rubric::Each) -> String {
         (Combine::Worst, Some(n)) => format!("the weakest of the best {n} (each a {item})"),
         (Combine::Mean, Some(n)) => format!("the mean of the best {n} (each a {item})"),
     }
+}
+
+/// Writes `value` as pretty JSON, creating the folder.
+fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| ServiceError::Invalid(format!("{}: {e}", dir.display())))?;
+    }
+    let text =
+        serde_json::to_string_pretty(value).map_err(|e| ServiceError::Invalid(e.to_string()))?;
+    std::fs::write(path, text)
+        .map_err(|e| ServiceError::Invalid(format!("{}: {e}", path.display())))
 }
 
 #[cfg(test)]

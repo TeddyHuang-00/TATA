@@ -189,6 +189,28 @@ pub struct CanvasDiscussion {
     pub used_by: Vec<AssignmentKey>,
 }
 
+/// What importing a quiz report found.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct QuizImport {
+    pub key: AssignmentKey,
+    /// The questions in order, with how many variants each has.
+    pub questions: Vec<QuizQuestion>,
+    /// Students whose answers were saved.
+    pub students: usize,
+    /// Answers left blank, across all students.
+    pub blank_answers: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct QuizQuestion {
+    /// `Q1`, `Q2`, …
+    pub label: String,
+    /// How many versions of it students saw (a bank gives several).
+    pub variants: usize,
+    /// Points, when the report says.
+    pub points: Option<f64>,
+}
+
 /// How every student took part in a discussion.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct Participation {

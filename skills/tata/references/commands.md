@@ -18,6 +18,7 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 | `tata import T [T…]` / `tata import COURSE --search TEXT [--module M] [--yes]` | `import_assignment` | Local only. `--yes` is needed when a filter matches several assignments. Graded discussions and quizzes are detected (`source`). |
 | `tata discussions COURSE` | `list_canvas_discussions` | Topics, whether graded (`assignment_id`), group, and `used_by` imported assignments |
 | `tata discussion link T TOPIC` / `tata discussion unlink T` | `link_discussion` (`topic_id`, omit to unlink) | Local only. Grades an assignment that collects nothing itself from a topic's posts; fetch again afterwards. |
+| `tata quiz import T FILE` | `import_quiz_report` (`path`) | A quiz's answers from its Student Analysis CSV (New Quizzes or classic); bank questions become variants of Q1, Q2, … Then convert, grade, score |
 | `tata discussion import COURSE TOPIC` | `import_topic` | An ungraded topic (no assignment grades it), under the topic's id; graded here, never published |
 | `tata discussion participation T` | `discussion_participation` | Posts, replies, words, late entries, replies received, and `meets` against `discussion.required_posts` / `required_replies` / `min_words` (set with `tata config set`) |
 | `tata discussion thread T [--student UID]` | `discussion_thread` | The whole topic as Markdown, replies under what they answer; for context, not grading |

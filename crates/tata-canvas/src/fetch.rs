@@ -73,6 +73,8 @@ pub struct FetchSummary {
     pub removed: usize,
     /// True when Canvas listed nothing and existing files were kept.
     pub kept_existing: bool,
+    /// A quiz: who took it was read, and its answers come from its report.
+    pub quiz: bool,
     pub cancelled: bool,
 }
 
@@ -224,6 +226,29 @@ async fn discussion_plans(
     Ok((submissions, plans))
 }
 
+/// A quiz's answers come from its exported report (`tata quiz import`):
+/// fetching reads who took it and when, and leaves the answers alone.
+async fn quiz_roster(
+    client: &CanvasClient,
+    store: &Store,
+    assignment: &Assignment,
+    description: Option<&str>,
+    on_event: &(impl Fn(FetchEvent) + Sync),
+) -> Result<FetchSummary, FetchError> {
+    save_description(&assignment.dir, description).await?;
+    let submissions = client
+        .submissions(assignment.course_id, assignment.id)
+        .await?;
+    on_event(FetchEvent::Listed {
+        total: submissions.len(),
+    });
+    record_metadata(store, assignment, &submissions)?;
+    Ok(FetchSummary {
+        quiz: true,
+        ..FetchSummary::default()
+    })
+}
+
 /// Fetches every submission of `assignment` into its `raw/` folder.
 ///
 /// `on_event` is called from the fetching task as each student finishes.
@@ -258,7 +283,10 @@ pub async fn fetch_assignment(
         WorkSource::Discussion { topic_id } => {
             discussion_plans(client, assignment, topic_id, description).await?
         }
-        WorkSource::Submission | WorkSource::Quiz { .. } => {
+        WorkSource::Quiz { .. } => {
+            return quiz_roster(client, store, assignment, description, &on_event).await;
+        }
+        WorkSource::Submission => {
             save_description(&assignment.dir, description).await?;
             let submissions = client
                 .submissions(assignment.course_id, assignment.id)

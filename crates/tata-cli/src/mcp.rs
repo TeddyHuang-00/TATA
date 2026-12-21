@@ -177,6 +177,14 @@ struct AssignmentsParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct QuizReportParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// The exported CSV's path.
+    path: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct ImportTopicParams {
     course_id: u64,
     topic_id: u64,
@@ -587,6 +595,27 @@ impl TataMcp {
             .canvas_discussions(p.course_id)
             .await
             .map(|discussions| Discussions { discussions }))
+    }
+
+    #[tool(
+        description = "Save a quiz's questions and every student's answers from its Student Analysis CSV export (Canvas quiz → Reports; New Quizzes or classic), given as a path on this machine. Questions drawn from a bank become variants of one question (Q1, Q2, …). Students missing from the report lose their saved answers. Then run convert, grade, and score; grading takes one question at a time.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn import_quiz_report(
+        &self,
+        Parameters(p): Parameters<QuizReportParams>,
+    ) -> ToolResult<tata_service::QuizImport> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self
+            .service
+            .import_quiz_report(key, std::path::Path::new(&p.path)))
     }
 
     #[tool(
