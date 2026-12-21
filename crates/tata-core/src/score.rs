@@ -23,6 +23,18 @@ pub struct CriterionGrade {
     pub feedback: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_of_thought: Option<String>,
+    /// For a criterion that rates items one by one, each item's rating;
+    /// `rating` is what they combine to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ItemRating>,
+}
+
+/// One item's rating under a criterion that rates items one by one.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ItemRating {
+    /// Which item, as the model names it ("Reply to Alan").
+    pub item: String,
+    pub rating: String,
 }
 
 /// A whole grading response, keyed by criterion slug.
@@ -360,6 +372,7 @@ mod tests {
             rating: rating.into(),
             feedback: Some(feedback.into()),
             chain_of_thought: None,
+            items: Vec::new(),
         }
     }
 
@@ -401,6 +414,7 @@ mod tests {
             rating: rating.into(),
             feedback: Some(NOT_ANSWERED.into()),
             chain_of_thought: None,
+            items: Vec::new(),
         };
         let response = BTreeMap::from([
             ("accuracy".into(), blank("incorrect")),
@@ -438,6 +452,7 @@ mod tests {
                 rating: "partial".into(),
                 feedback: None,
                 chain_of_thought: None,
+                items: Vec::new(),
             },
         )]);
         let report = score(&rubric, &response).unwrap();

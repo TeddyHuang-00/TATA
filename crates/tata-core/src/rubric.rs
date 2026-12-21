@@ -32,6 +32,16 @@
 //!
 //! Criteria can be grouped by question (`question = "Q3"`), as a quiz's
 //! are; older rubrics name them `"Q3.1 …"` instead, which still works.
+//!
+//! A criterion can rate several items of the same kind one by one (each
+//! reply in a discussion, each figure in a report) and combine the ratings:
+//!
+//! ```toml
+//! [criterion.each]
+//! item = "reply to a classmate"
+//! combine = "mean"   # mean (default) | best | worst
+//! count = 2          # optional: only the best 2 count; missing ones rate lowest
+//! ```
 
 use std::{collections::HashSet, fmt, path::Path, str::FromStr};
 
@@ -269,9 +279,111 @@ pub struct Criterion {
     /// blank is reported as one row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// Rate each item of a kind on its own and combine the ratings into
+    /// this criterion's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each: Option<Each>,
+}
+
+/// How a criterion rates items one by one; see the module docs.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Each {
+    /// What is rated, in the singular ("reply to a classmate").
+    pub item: String,
+    #[serde(default)]
+    pub combine: Combine,
+    /// Only the best `count` items count, and fewer than `count` items
+    /// rate the missing ones at the lowest level. `None` counts every item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+}
+
+/// How per-item ratings become one.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Combine {
+    /// The level nearest the mean of the items' points (ties go up).
+    #[default]
+    Mean,
+    Best,
+    Worst,
+}
+
+impl Combine {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mean => "mean",
+            Self::Best => "best",
+            Self::Worst => "worst",
+        }
+    }
+}
+
+impl Each {
+    /// One line for the model on how its item ratings are used.
+    pub fn instructions(&self) -> String {
+        let how = match self.combine {
+            Combine::Mean => "averaged",
+            Combine::Best => "the best one counts",
+            Combine::Worst => "the weakest one counts",
+        };
+        let count = self.count.map_or_else(String::new, |n| {
+            format!(
+                " Only the best {n} count; if there are fewer than {n}, each missing one counts \
+                 as the lowest level."
+            )
+        });
+        format!(
+            "Rate every {item} in the submission on its own, one entry per {item}, and do not \
+             rate anything else. Give an empty list when there is none. Their ratings are \
+             {how}.{count}",
+            item = self.item
+        )
+    }
 }
 
 impl Criterion {
+    /// The level that `item_ratings` (labels; unknown ones ignored) combine
+    /// to under [`Each`]; the lowest level when nothing counts. `None` for a
+    /// criterion that does not rate items.
+    pub fn combine(&self, item_ratings: &[&str]) -> Option<String> {
+        let each = self.each.as_ref()?;
+        let levels = self.levels();
+        let lowest = levels.first()?.label.to_owned();
+        let low = self.points_for(RatingLevel(0));
+        let mut points: Vec<f64> = item_ratings
+            .iter()
+            .filter_map(|r| self.points_for_label(r))
+            .collect();
+        points.sort_by(|a, b| b.total_cmp(a));
+        if let Some(n) = each.count {
+            let n = n as usize;
+            points.truncate(n);
+            points.resize(n, low);
+        }
+        if points.is_empty() {
+            return Some(lowest);
+        }
+        let target = match each.combine {
+            Combine::Best => points[0],
+            Combine::Worst => points[points.len() - 1],
+            #[allow(clippy::cast_precision_loss)]
+            Combine::Mean => points.iter().sum::<f64>() / points.len() as f64,
+        };
+        // The nearest level; on a tie the higher one, so the student gets
+        // the benefit of the doubt.
+        (0..self.level_count())
+            .map(|i| (i, self.points_for(RatingLevel(i))))
+            .min_by(|(i, a), (j, b)| {
+                (a - target)
+                    .abs()
+                    .total_cmp(&(b - target).abs())
+                    .then(j.cmp(i))
+            })
+            .map(|(i, _)| levels[i].label.to_owned())
+    }
+
     /// Levels ordered from lowest to highest.
     pub fn levels(&self) -> Vec<LevelRef<'_>> {
         match self.rating {
@@ -372,6 +484,14 @@ impl Criterion {
     fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         let name = &self.name;
+        if let Some(each) = &self.each {
+            if each.item.trim().is_empty() {
+                out.push(format!("'{name}': each.item must say what is rated"));
+            }
+            if each.count == Some(0) {
+                out.push(format!("'{name}': each.count must be 1 or more"));
+            }
+        }
         if name.trim().is_empty() {
             out.push("criterion name cannot be empty".to_owned());
         }
@@ -604,6 +724,7 @@ mod tests {
             custom_scale: None,
             levels: Vec::new(),
             question: None,
+            each: None,
         }
     }
 
@@ -616,6 +737,84 @@ mod tests {
 
     fn pts(c: &Criterion, label: &str) -> f64 {
         c.points_for_label(label).expect("known label")
+    }
+
+    #[test]
+    fn bundled_rubrics_are_valid() {
+        for text in [
+            include_str!("../assets/rubrics/example.toml"),
+            include_str!("../assets/rubrics/discussion.toml"),
+        ] {
+            text.parse::<Rubric>().unwrap();
+        }
+        let discussion: Rubric = include_str!("../assets/rubrics/discussion.toml")
+            .parse()
+            .unwrap();
+        assert!(discussion.criteria.iter().any(|c| c.each.is_some()));
+    }
+
+    #[test]
+    fn item_ratings_combine_into_one_level() {
+        let rubric: Rubric = "[[criterion]]\nname='Replies'\ndesc='d'\npts=6\nrating='ternary'\n\
+                              [criterion.each]\nitem='reply'\n"
+            .parse()
+            .unwrap();
+        let mut c = rubric.criteria[0].clone();
+        let labels: Vec<String> = c.levels().iter().map(|l| l.label.to_owned()).collect();
+        let (low, mid, high) = (labels[0].as_str(), labels[1].as_str(), labels[2].as_str());
+        // Mean: 6 + 0 → 3, which is the middle level exactly.
+        assert_eq!(c.combine(&[high, low]).as_deref(), Some(mid));
+        // 6 + 6 + 0 → 4: nearer the middle (3) than the top (6).
+        assert_eq!(c.combine(&[high, high, low]).as_deref(), Some(mid));
+        assert_eq!(c.combine(&[]).as_deref(), Some(low), "none rates lowest");
+        assert_eq!(c.combine(&["nonsense"]).as_deref(), Some(low));
+
+        c.each.as_mut().unwrap().count = Some(2);
+        assert_eq!(
+            c.combine(&[high]).as_deref(),
+            Some(mid),
+            "a missing second reply counts as the lowest"
+        );
+        assert_eq!(
+            c.combine(&[low, high, high]).as_deref(),
+            Some(high),
+            "best two"
+        );
+
+        c.each.as_mut().unwrap().combine = Combine::Worst;
+        assert_eq!(c.combine(&[high]).as_deref(), Some(low));
+        c.each.as_mut().unwrap().combine = Combine::Best;
+        assert_eq!(c.combine(&[low, mid]).as_deref(), Some(mid));
+
+        c.each = None;
+        assert_eq!(c.combine(&[high]), None);
+    }
+
+    #[test]
+    fn mean_ties_go_to_the_higher_level() {
+        let rubric: Rubric = "[[criterion]]\nname='R'\ndesc='d'\npts=4\nrating='binary'\n\
+                              [criterion.each]\nitem='reply'\n"
+            .parse()
+            .unwrap();
+        let c = &rubric.criteria[0];
+        let labels: Vec<&str> = c.levels().iter().map(|l| l.label).collect();
+        assert_eq!(
+            c.combine(&[labels[0], labels[1]]).as_deref(),
+            Some(labels[1])
+        );
+    }
+
+    #[test]
+    fn each_needs_an_item_and_a_positive_count() {
+        let err = "[[criterion]]\nname='R'\ndesc='d'\npts=4\nrating='binary'\n\
+                   [criterion.each]\nitem=' '\ncount=0\n"
+            .parse::<Rubric>()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("each.item") && err.contains("each.count"),
+            "{err}"
+        );
     }
 
     #[test]

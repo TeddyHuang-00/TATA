@@ -97,6 +97,8 @@ pub struct Grader {
     provider: Provider,
     api_key: Option<String>,
     schema: Value,
+    /// For filling in the ratings of criteria that rate items one by one.
+    rubric: Rubric,
     tool: struct_llm::ToolDefinition,
     validator: std::sync::Arc<jsonschema::Validator>,
     backoff: Duration,
@@ -131,6 +133,7 @@ impl Grader {
             api_key: api_key.filter(|k| !k.trim().is_empty()),
             tool: schema::grading_tool(rubric).map_err(|e| setup(&e))?,
             schema,
+            rubric: rubric.clone(),
             validator: std::sync::Arc::new(validator),
             provider,
             backoff: Duration::from_secs(1),
@@ -428,6 +431,7 @@ impl Grader {
         if !problems.is_empty() {
             return Err(problems.join("; "));
         }
+        schema::combine_items(&mut value, &self.rubric);
         serde_json::from_value(value).map_err(|e| e.to_string())
     }
 }

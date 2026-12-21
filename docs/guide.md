@@ -83,6 +83,20 @@ When the rubric on Canvas and yours drift apart, a strip on the Students tab sho
 and offers **Use Canvas's version** or **Send mine to Canvas…**. Your notes stay private unless
 *Show descriptions to students on Canvas* is on. Details: [canvas.md](canvas.md#rubrics-on-canvas-import-link-sync).
 
+**Rate one by one** grades several items of a kind separately, such as each reply in a discussion
+or each figure in a report. Name the item (*reply to a classmate*), then pick how the ratings
+combine: **Mean** (the level nearest their average; a tie goes up), **Best**, or **Weakest**. With
+**Best how many** set, only that many of the best count, and each missing one rates at the lowest
+level, so "two replies" asked for and one written earns half. The review screen lists each item's
+rating under the criterion. In the rubric file this is:
+
+```toml
+[criterion.each]
+item = "reply to a classmate"
+combine = "mean"   # mean | best | worst
+count = 2          # optional
+```
+
 **Draft with AI** (next to the rubric picker on an assignment) has the assignment's model write a
 rubric from the instructions. It is saved under a new name and chosen for the assignment; review
 it in the Library before grading. Values the instructions leave open (a dataset, a threshold) are

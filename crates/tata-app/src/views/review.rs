@@ -1233,6 +1233,7 @@ fn criteria_panel(
             )
             .child(label(IconName::Gauge, "Rating", cx))
             .child(levels)
+            .when_some(c.each.clone(), |d, how| d.child(item_ratings(c, &how, cx)))
             .child(label(
                 IconName::MessageSquare,
                 "Feedback to the student",
@@ -1636,6 +1637,38 @@ fn outcome_words(after: &SubmissionRow) -> String {
         parts.push(format!("final {}", points(after.final_score)));
     }
     parts.join(" · ")
+}
+
+/// The ratings a criterion's items got one by one, and how they combine
+/// into the rating above.
+fn item_ratings(c: &tata_service::CriterionGrade, how: &str, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .text_size(theme.text_size(TextSize::Xs))
+        .text_color(theme.colors.fg_muted)
+        .child(format!("Rated one by one; the rating is {how}."));
+    if c.items.is_empty() {
+        list = list.child("The model found none to rate.");
+    }
+    for item in &c.items {
+        list = list.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(div().flex_1().min_w_0().truncate().child(item.item.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.colors.fg)
+                        .child(item.rating.clone()),
+                ),
+        );
+    }
+    list
 }
 
 #[cfg(test)]

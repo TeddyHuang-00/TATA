@@ -13,7 +13,7 @@ use gpui_kit::{
     Styled, Window, div, prelude::FluentBuilder, px,
 };
 use tata_core::rubric::{
-    Criterion, CustomLevel, Grading, RatingLevel, RatingScale, Rubric, fmt_pts,
+    Combine, Criterion, CustomLevel, Each, Grading, RatingLevel, RatingScale, Rubric, fmt_pts,
 };
 
 const SCALES: [RatingScale; 4] = [
@@ -64,6 +64,11 @@ struct Card {
     levels: Vec<LevelRow>,
     /// The question it belongs to, kept as loaded.
     question: Option<String>,
+    /// What is rated one by one; blank rates the work as a whole.
+    each_item: Entity<TextInput>,
+    each_combine: Combine,
+    /// How many of the best items count; blank counts all.
+    each_count: Entity<TextInput>,
 }
 
 /// One of a criterion's own levels being edited.
@@ -203,6 +208,22 @@ impl RubricEditor {
         Card {
             key: self.next_key,
             question: c.question.clone(),
+            each_item: Self::input(
+                c.each.as_ref().map_or("", |e| e.item.as_str()),
+                |i| i.placeholder("e.g. reply to a classmate"),
+                window,
+                cx,
+            ),
+            each_combine: c.each.as_ref().map_or(Combine::Mean, |e| e.combine),
+            each_count: Self::input(
+                &c.each
+                    .as_ref()
+                    .and_then(|e| e.count)
+                    .map_or_else(String::new, |n| n.to_string()),
+                |i| i.placeholder("all").filter(|ch| ch.is_ascii_digit()),
+                window,
+                cx,
+            ),
             name: Self::input(&c.name, |i| i.placeholder("Criterion name"), window, cx),
             desc: Self::input(
                 &c.desc,
@@ -244,6 +265,7 @@ impl RubricEditor {
             custom_scale: None,
             levels: Vec::new(),
             question: None,
+            each: None,
         };
         let card = self.card(&blank, window, cx);
         self.cards.push(card);
@@ -308,6 +330,14 @@ impl RubricEditor {
                             Vec::new()
                         },
                         question: c.question.clone(),
+                        each: {
+                            let item = c.each_item.read(cx).text().trim().to_owned();
+                            (!item.is_empty()).then(|| Each {
+                                item,
+                                combine: c.each_combine,
+                                count: c.each_count.read(cx).text().trim().parse().ok(),
+                            })
+                        },
                     }
                 })
                 .collect(),
@@ -398,6 +428,29 @@ impl Render for RubricEditor {
                         ),
                 ),
             );
+            let rates_items = !card.each_item.read(cx).text().trim().is_empty();
+            let combine = Select::new(
+                id("combine"),
+                [
+                    Choice::new("mean", "Mean").note("The level nearest their average"),
+                    Choice::new("best", "Best").note("The best one counts"),
+                    Choice::new("worst", "Weakest").note("Every one must meet the level"),
+                ],
+            )
+            .label("Combine item ratings")
+            .size(ControlSize::Sm)
+            .selected(card.each_combine.as_str())
+            .on_change(cx.listener(move |editor, value: &SharedString, _, cx| {
+                let picked = match value.as_ref() {
+                    "best" => Combine::Best,
+                    "worst" => Combine::Worst,
+                    _ => Combine::Mean,
+                };
+                if let Some(card) = editor.card_mut(key) {
+                    card.each_combine = picked;
+                    cx.notify();
+                }
+            }));
             let grading = Select::new(
                 id("grading"),
                 GRADINGS.map(|g| Choice::new(g.to_string(), g.to_string()).note(grading_help(g))),
@@ -546,6 +599,47 @@ impl Render for RubricEditor {
                     .when(own, |card| {
                         card.child(field("Levels, highest first: label, points, and guidance"))
                             .child(levels)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .w(px(240.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(field("Rate one by one (optional)"))
+                                    .child(Input::new(&card.each_item)),
+                            )
+                            .when(rates_items, |row| {
+                                row.child(
+                                    div()
+                                        .w(px(200.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(field("Combine"))
+                                        .child(combine),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(120.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(field("Best how many"))
+                                        .child(Input::new(&card.each_count)),
+                                )
+                            }),
+                    )
+                    .when(rates_items, |card| {
+                        card.child(Caption::new(
+                            "Each one is rated on its own. With a number, only that many of the \
+                             best count, and missing ones rate at the lowest level.",
+                        ))
                     }),
             );
         }

@@ -18,7 +18,14 @@ grading = "half up"
 
 [[criterion]]
 name = "Engages with classmates"
-desc = "Replies respond to the ideas in the posts they answer by adding a point, question, example, or respectful disagreement. Agreement or praise alone does not engage."
+desc = "The reply responds to the ideas in the post it answers by adding a point, question, example, or respectful disagreement. Agreement or praise alone does not engage."
 pts = 6
 rating = "ternary"
 grading = "half up"
+
+# Each reply is rated on its own; the best two count, and a missing one
+# rates lowest. Set count to the replies the topic asks for.
+[criterion.each]
+item = "reply to a classmate"
+combine = "mean"
+count = 2

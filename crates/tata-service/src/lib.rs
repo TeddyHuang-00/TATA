@@ -913,6 +913,15 @@ impl Service {
                     feedback: row.feedback.clone(),
                     model_feedback: model.and_then(|g| g.feedback.clone()),
                     model_reasoning: model.and_then(|g| g.chain_of_thought.clone()),
+                    each: criterion.each.as_ref().map(each_summary),
+                    items: model
+                        .into_iter()
+                        .flat_map(|g| &g.items)
+                        .map(|i| ItemGrade {
+                            item: i.item.clone(),
+                            rating: i.rating.clone(),
+                        })
+                        .collect(),
                     points: row.points,
                     max_points: row.max_points,
                     edit: overrides
@@ -4087,6 +4096,7 @@ fn keep_local_notes(
             .map_or("", |c| c.long_description.trim());
         // Canvas has no notion of questions: keep the local grouping.
         new.question.clone_from(&before.question);
+        new.each.clone_from(&before.each);
         if !before.desc.trim().is_empty()
             && (before.desc.trim() != canvas_said || new.desc.is_empty())
         {
@@ -4851,6 +4861,20 @@ fn discussion_posters(assignment: &Assignment) -> HashSet<u64> {
         .collect()
 }
 
+/// How a criterion's item ratings combine, in words for the review screen
+/// ("the mean of the best 2 (each a reply)").
+fn each_summary(each: &tata_core::rubric::Each) -> String {
+    use tata_core::rubric::Combine;
+    let item = &each.item;
+    match (each.combine, each.count) {
+        (Combine::Best, _) => format!("the best {item}"),
+        (Combine::Worst, None) => format!("the weakest {item}"),
+        (Combine::Mean, None) => format!("the mean of every {item}"),
+        (Combine::Worst, Some(n)) => format!("the weakest of the best {n} (each a {item})"),
+        (Combine::Mean, Some(n)) => format!("the mean of the best {n} (each a {item})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -4869,6 +4893,8 @@ mod tests {
             feedback: None,
             model_feedback: None,
             model_reasoning: None,
+            each: None,
+            items: Vec::new(),
             points: 0.1 + 0.2,
             max_points: 2.5,
             edit: None,

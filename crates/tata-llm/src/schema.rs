@@ -3,12 +3,16 @@
 //! One property per criterion (keyed by slug). Each holds the model's
 //! reasoning *first*, then the rating (an enum of the scale's labels, with
 //! level guidance), then student-facing feedback.
+//!
+//! A criterion that rates items one by one ([`Each`]) asks instead for a
+//! list of items with their ratings; [`combine_items`] then fills in the
+//! criterion's rating, so the model never does the arithmetic.
 
 use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 use struct_llm::ToolDefinition;
-use tata_core::rubric::{Criterion, RatingScale, Rubric, RubricError};
+use tata_core::rubric::{Criterion, Each, RatingScale, Rubric, RubricError};
 
 /// Name of the forced tool in tool-call mode.
 pub const TOOL_NAME: &str = "submit_grades";
@@ -50,6 +54,11 @@ pub fn grading_schema(rubric: &Rubric) -> Result<Value, RubricError> {
         let slug = criterion.slug()?;
         // Highest level first: models tend to read enums top-down.
         let labels: Vec<&str> = criterion.levels().iter().rev().map(|l| l.label).collect();
+        if let Some(each) = &criterion.each {
+            properties.insert(slug.clone(), each_schema(criterion, each, &labels));
+            required.push(slug);
+            continue;
+        }
         properties.insert(
             slug.clone(),
             json!({
@@ -78,6 +87,72 @@ pub fn grading_schema(rubric: &Rubric) -> Result<Value, RubricError> {
     }))
 }
 
+/// A criterion that rates items one by one: a list of `{item, rating}`
+/// instead of one rating.
+fn each_schema(criterion: &Criterion, each: &Each, labels: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "description": format!(
+            "Result for criterion: {}. {}",
+            criterion.name,
+            each.instructions()
+        ),
+        "properties": {
+            "chain_of_thought": {"type": "string", "description": CHAIN_OF_THOUGHT},
+            "items": {
+                "type": "array",
+                "description": each.instructions(),
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "item": {
+                            "type": "string",
+                            "description": format!(
+                                "Which {}, by its heading in the submission.",
+                                each.item
+                            ),
+                        },
+                        "rating": {
+                            "type": "string",
+                            "enum": labels,
+                            "description": rating_description(criterion),
+                        },
+                    },
+                    "required": ["item", "rating"],
+                    "additionalProperties": false,
+                },
+            },
+            "feedback": {"type": ["string", "null"], "description": FEEDBACK},
+        },
+        "required": ["chain_of_thought", "items", "feedback"],
+        "additionalProperties": false,
+    })
+}
+
+/// Fills in the rating of every criterion that rates items one by one,
+/// from its items' ratings. Run after validation: the schema has no
+/// `rating` for those criteria.
+pub fn combine_items(reply: &mut Value, rubric: &Rubric) {
+    for criterion in rubric.criteria.iter().filter(|c| c.each.is_some()) {
+        let Ok(slug) = criterion.slug() else {
+            continue;
+        };
+        let Some(result) = reply.get_mut(&slug).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let ratings: Vec<&str> = result
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i.get("rating").and_then(Value::as_str))
+            .collect();
+        if let Some(rating) = criterion.combine(&ratings) {
+            result.insert("rating".to_owned(), Value::String(rating));
+        }
+    }
+}
+
 /// The schema wrapped as the tool the model must call.
 pub fn grading_tool(rubric: &Rubric) -> Result<ToolDefinition, RubricError> {
     Ok(ToolDefinition {
@@ -93,16 +168,7 @@ pub fn normalize_ratings(reply: &mut Value, schema: &Value) {
     let Some(props) = schema.get("properties").and_then(Value::as_object) else {
         return;
     };
-    for (slug, prop) in props {
-        let Some(labels) = prop
-            .pointer("/properties/rating/enum")
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
-        let Some(rating) = reply.pointer_mut(&format!("/{slug}/rating")) else {
-            continue;
-        };
+    let fix = |rating: &mut Value, labels: &[Value]| {
         if let Some(given) = rating.as_str().map(str::trim)
             && let Some(label) = labels
                 .iter()
@@ -110,6 +176,28 @@ pub fn normalize_ratings(reply: &mut Value, schema: &Value) {
                 .find(|l| l.eq_ignore_ascii_case(given))
         {
             *rating = Value::String(label.to_owned());
+        }
+    };
+    for (slug, prop) in props {
+        if let Some(labels) = prop
+            .pointer("/properties/rating/enum")
+            .and_then(Value::as_array)
+            && let Some(rating) = reply.pointer_mut(&format!("/{slug}/rating"))
+        {
+            fix(rating, labels);
+        }
+        if let Some(labels) = prop
+            .pointer("/properties/items/items/properties/rating/enum")
+            .and_then(Value::as_array)
+            && let Some(items) = reply
+                .pointer_mut(&format!("/{slug}/items"))
+                .and_then(Value::as_array_mut)
+        {
+            for item in items {
+                if let Some(rating) = item.get_mut("rating") {
+                    fix(rating, labels);
+                }
+            }
         }
     }
 }
@@ -143,6 +231,49 @@ mod tests {
          [[criterion]]\nname = 'Style'\ndesc = 'Readable'\nrating = 'binary'\npts = 1\n"
             .parse()
             .unwrap()
+    }
+
+    #[test]
+    fn items_are_rated_one_by_one_and_combined_here() {
+        let rubric: Rubric = "[[criterion]]\nname='Replies'\ndesc='Engages'\npts=4\n\
+                              rating='binary'\n[criterion.each]\nitem='reply'\ncombine='best'\n"
+            .parse()
+            .unwrap();
+        let schema = grading_schema(&rubric).unwrap();
+        let replies = &schema["properties"]["replies"];
+        assert_eq!(
+            replies["required"],
+            json!(["chain_of_thought", "items", "feedback"])
+        );
+        let text = replies["properties"]["items"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            text.contains("every reply") && text.contains("best one counts"),
+            "{text}"
+        );
+
+        let labels = &replies["properties"]["items"]["items"]["properties"]["rating"]["enum"];
+        let (top, bottom) = (labels[0].as_str().unwrap(), labels[1].as_str().unwrap());
+        let mut reply = json!({"replies": {
+            "chain_of_thought": "…",
+            "items": [
+                {"item": "Reply to Alan", "rating": bottom.to_uppercase()},
+                {"item": "Reply to Grace", "rating": top},
+            ],
+            "feedback": null,
+        }});
+        normalize_ratings(&mut reply, &schema);
+        assert_eq!(
+            reply["replies"]["items"][0]["rating"], bottom,
+            "casing fixed"
+        );
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        assert!(validator.is_valid(&reply));
+        combine_items(&mut reply, &rubric);
+        assert_eq!(reply["replies"]["rating"], top, "the best reply counts");
+        let parsed: tata_core::score::GradeResponse = serde_json::from_value(reply).unwrap();
+        assert_eq!(parsed["replies"].items.len(), 2);
     }
 
     #[test]

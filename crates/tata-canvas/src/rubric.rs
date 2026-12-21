@@ -222,6 +222,7 @@ pub fn to_local(canvas: &CanvasRubric) -> Imported {
             custom_scale: None,
             levels,
             question: None,
+            each: None,
         });
     }
     Imported {

@@ -557,9 +557,22 @@ pub struct CriterionGrade {
     pub feedback: Option<String>,
     pub model_feedback: Option<String>,
     pub model_reasoning: Option<String>,
+    /// For a criterion that rates items one by one: how their ratings
+    /// combine ("mean of the best 2 replies") and each item's rating.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub each: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ItemGrade>,
     pub points: f64,
     pub max_points: f64,
     pub edit: Option<EditInfo>,
+}
+
+/// One item's rating under a criterion that rates items one by one.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct ItemGrade {
+    pub item: String,
+    pub rating: String,
 }
 
 /// A student's grade in full.
