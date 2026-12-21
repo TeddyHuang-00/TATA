@@ -69,6 +69,71 @@ pub struct CourseInfo {
 pub struct AssignmentInfo {
     pub key: AssignmentKey,
     pub name: String,
+    /// Where students' work comes from.
+    #[serde(default)]
+    pub source: WorkSource,
+}
+
+/// Where an assignment's work comes from on Canvas.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkSource {
+    /// Files, text, or a URL handed in on the assignment.
+    #[default]
+    Assignment,
+    /// Posts in a discussion topic.
+    Discussion { topic_id: u64 },
+    /// A quiz: classic when `quiz_id` is set, New Quizzes otherwise.
+    Quiz {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quiz_id: Option<u64>,
+    },
+}
+
+impl WorkSource {
+    /// One word for the kind, as the front ends show it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Assignment => "assignment",
+            Self::Discussion { .. } => "discussion",
+            Self::Quiz { .. } => "quiz",
+        }
+    }
+}
+
+impl From<tata_core::workspace::Source> for WorkSource {
+    fn from(source: tata_core::workspace::Source) -> Self {
+        use tata_core::workspace::Source;
+        match source {
+            Source::Submission => Self::Assignment,
+            Source::Discussion { topic_id } => Self::Discussion { topic_id },
+            Source::Quiz { quiz_id } => Self::Quiz { quiz_id },
+        }
+    }
+}
+
+impl From<WorkSource> for tata_core::workspace::Source {
+    fn from(source: WorkSource) -> Self {
+        match source {
+            WorkSource::Assignment => Self::Submission,
+            WorkSource::Discussion { topic_id } => Self::Discussion { topic_id },
+            WorkSource::Quiz { quiz_id } => Self::Quiz { quiz_id },
+        }
+    }
+}
+
+impl From<tata_canvas::models::AssignmentKind> for WorkSource {
+    fn from(kind: tata_canvas::models::AssignmentKind) -> Self {
+        use tata_canvas::models::AssignmentKind;
+        match kind {
+            AssignmentKind::Submission => Self::Assignment,
+            AssignmentKind::Discussion { topic_id } => Self::Discussion { topic_id },
+            AssignmentKind::Quiz { quiz_id } => Self::Quiz {
+                quiz_id: Some(quiz_id),
+            },
+            AssignmentKind::NewQuiz => Self::Quiz { quiz_id: None },
+        }
+    }
 }
 
 /// A course as Canvas lists it.
@@ -89,6 +154,9 @@ pub struct CanvasAssignment {
     pub points_possible: Option<f64>,
     /// Already imported into this workspace.
     pub imported: bool,
+    /// What students hand in.
+    #[serde(default)]
+    pub source: WorkSource,
 }
 
 /// Narrows a course's Canvas assignments; absent fields match everything.
@@ -361,6 +429,9 @@ pub struct EditInfo {
 pub struct AssignmentStatus {
     pub key: AssignmentKey,
     pub name: String,
+    /// Where students' work comes from.
+    #[serde(default)]
+    pub source: WorkSource,
     pub grading: GradingSetup,
     /// Front end currently running this assignment, if any.
     pub running_in: Option<String>,

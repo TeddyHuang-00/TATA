@@ -4018,3 +4018,76 @@ async fn a_posted_grade_that_reached_the_student_fails_the_send() {
         "what was posted is still recorded"
     );
 }
+
+#[tokio::test]
+async fn importing_says_what_students_hand_in() {
+    use tata_service::WorkSource;
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _) = fixture().await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!([{"id": 1, "name": "Course"}])),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": 2, "name": "Lab"},
+            {"id": 3, "name": "Forum", "discussion_topic": {"id": 30, "title": "Forum"}},
+            {"id": 4, "name": "Quiz", "quiz_id": 40},
+            {"id": 5, "name": "Exam", "is_quiz_lti_assignment": true}
+        ])))
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments/3"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"id": 3, "name": "Forum", "discussion_topic": {"id": 30, "title": "Forum"}}),
+        ))
+        .mount(&canvas)
+        .await;
+    let service = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+
+    let listed: Vec<_> = service
+        .canvas_assignments(1)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|a| a.source)
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            WorkSource::Assignment,
+            WorkSource::Discussion { topic_id: 30 },
+            WorkSource::Quiz { quiz_id: Some(40) },
+            WorkSource::Quiz { quiz_id: None },
+        ]
+    );
+
+    let key = AssignmentKey {
+        course_id: 1,
+        assignment_id: 3,
+    };
+    let added = service.import_assignment(key).await.unwrap();
+    assert_eq!(added.source, WorkSource::Discussion { topic_id: 30 });
+    assert_eq!(
+        service.assignment_status(key).unwrap().source,
+        added.source,
+        "the kind is kept in the workspace"
+    );
+    let json = serde_json::to_value(&added).unwrap();
+    assert_eq!(
+        json["source"],
+        json!({"kind": "discussion", "topic_id": 30})
+    );
+}

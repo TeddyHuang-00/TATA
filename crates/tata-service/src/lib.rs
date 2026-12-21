@@ -139,6 +139,7 @@ impl Service {
                         assignment_id: a.id,
                     },
                     name: a.name,
+                    source: a.source.into(),
                 })
                 .collect();
             courses.push(CourseInfo {
@@ -195,6 +196,7 @@ impl Service {
             .into_iter()
             .map(|a| CanvasAssignment {
                 imported: imported.contains(&a.id),
+                source: a.kind().into(),
                 id: a.id,
                 name: a.name,
                 due_at: a.due_at,
@@ -296,7 +298,9 @@ impl Service {
         let assignment = canvas.assignment(key.course_id, key.assignment_id).await?;
         let ws = self.workspace();
         let local = ws.add_course(course.id, &course.name)?;
-        let added = ws.add_assignment(&local, assignment.id, &assignment.name)?;
+        let source = WorkSource::from(assignment.kind());
+        let added =
+            ws.add_assignment_from(&local, assignment.id, &assignment.name, source.into())?;
         // So the rubric on Canvas can be offered before the first fetch.
         tata_canvas::fetch::save_attached_rubric(
             &added.dir,
@@ -307,6 +311,7 @@ impl Service {
         Ok(AssignmentInfo {
             key,
             name: added.name,
+            source: added.source.into(),
         })
     }
 
@@ -599,6 +604,7 @@ impl Service {
         Ok(AssignmentStatus {
             key,
             name: assignment.name.clone(),
+            source: assignment.source.into(),
             grading,
             running_in: store
                 .run_lock(assignment.id)?
@@ -2241,6 +2247,7 @@ impl Service {
                     assignment_id: assignment.id,
                 },
                 name: assignment.name,
+                source: assignment.source.into(),
             });
         }
         let p = settings.unwrap_or_default();

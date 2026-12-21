@@ -106,6 +106,83 @@ struct CourseHeader {
 struct AssignmentHeader {
     id: u64,
     name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<SourceKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    topic_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quiz_id: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SourceKind {
+    Assignment,
+    Discussion,
+    Quiz,
+}
+
+impl AssignmentHeader {
+    fn new(id: u64, name: &str, source: Source) -> Self {
+        let (kind, topic_id, quiz_id) = match source {
+            Source::Submission => (None, None, None),
+            Source::Discussion { topic_id } => (Some(SourceKind::Discussion), Some(topic_id), None),
+            Source::Quiz { quiz_id } => (Some(SourceKind::Quiz), None, quiz_id),
+        };
+        Self {
+            id,
+            name: name.to_owned(),
+            kind,
+            topic_id,
+            quiz_id,
+        }
+    }
+
+    fn source(&self, path: &Path) -> Result<Source, WorkspaceError> {
+        match (self.kind, self.topic_id) {
+            (None | Some(SourceKind::Assignment), _) => Ok(Source::Submission),
+            (Some(SourceKind::Discussion), Some(topic_id)) => Ok(Source::Discussion { topic_id }),
+            (Some(SourceKind::Discussion), None) => Err(WorkspaceError::Toml {
+                path: path.to_owned(),
+                message: "[assignment]: a discussion needs topic_id".to_owned(),
+            }),
+            (Some(SourceKind::Quiz), _) => Ok(Source::Quiz {
+                quiz_id: self.quiz_id,
+            }),
+        }
+    }
+}
+
+/// Where an assignment's work comes from on Canvas. Written into
+/// `[assignment]` as `kind = "discussion"` with `topic_id`, or
+/// `kind = "quiz"` with `quiz_id`; a plain assignment writes nothing.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Source {
+    /// Files, text, or a URL handed in on the assignment.
+    #[default]
+    Submission,
+    /// Posts in a discussion topic. The topic may belong to the assignment
+    /// (a graded discussion) or be linked to it by hand (an assignment that
+    /// collects nothing itself).
+    Discussion { topic_id: u64 },
+    /// A quiz: a classic quiz when `quiz_id` is set, otherwise New Quizzes
+    /// (answers come from an exported report).
+    Quiz {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quiz_id: Option<u64>,
+    },
+}
+
+impl Source {
+    /// One word for the kind, as the front ends show it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Submission => "assignment",
+            Self::Discussion { .. } => "discussion",
+            Self::Quiz { .. } => "quiz",
+        }
+    }
 }
 
 /// A course folder.
@@ -125,6 +202,8 @@ pub struct Assignment {
     pub course_id: u64,
     pub name: String,
     pub dir: PathBuf,
+    /// Where students' work comes from.
+    pub source: Source,
 }
 
 impl Course {
@@ -281,6 +360,7 @@ impl Workspace {
             out.push(Assignment {
                 id: header.id,
                 course_id: course.id,
+                source: header.source(&file)?,
                 name: header.name,
                 dir,
             });
@@ -296,6 +376,19 @@ impl Workspace {
         id: u64,
         name: &str,
     ) -> Result<Assignment, WorkspaceError> {
+        self.add_assignment_from(course, id, name, Source::Submission)
+    }
+
+    /// Adds an assignment folder whose work comes from `source`, or returns
+    /// the existing one with that id (its source unchanged; see
+    /// [`Self::set_source`]).
+    pub fn add_assignment_from(
+        &self,
+        course: &Course,
+        id: u64,
+        name: &str,
+        source: Source,
+    ) -> Result<Assignment, WorkspaceError> {
         if let Some(existing) = self.assignments(course)?.into_iter().find(|a| a.id == id) {
             return Ok(existing);
         }
@@ -303,18 +396,17 @@ impl Workspace {
         let removed = self.removed_dir(course.id).join(id.to_string());
         if removed.join(ASSIGNMENT_FILE).is_file() && !dir.exists() {
             move_path(&removed, &dir)?;
-            let header: AssignmentHeader = read_header(&dir.join(ASSIGNMENT_FILE), "assignment")?;
+            let file = dir.join(ASSIGNMENT_FILE);
+            let header: AssignmentHeader = read_header(&file, "assignment")?;
             return Ok(Assignment {
                 id,
                 course_id: course.id,
+                source: header.source(&file)?,
                 name: header.name,
                 dir,
             });
         }
-        let header = AssignmentHeader {
-            id,
-            name: name.to_owned(),
-        };
+        let header = AssignmentHeader::new(id, name, source);
         write_new(
             &dir.join(ASSIGNMENT_FILE),
             &header_toml("assignment", &header),
@@ -324,6 +416,53 @@ impl Workspace {
             course_id: course.id,
             name: name.to_owned(),
             dir,
+            source,
+        })
+    }
+
+    /// Changes where an assignment's work comes from, keeping everything
+    /// else in its `assignment.toml` (comments included).
+    #[expect(clippy::unused_self, reason = "a workspace edit, like the others")]
+    pub fn set_source(
+        &self,
+        assignment: &Assignment,
+        source: Source,
+    ) -> Result<Assignment, WorkspaceError> {
+        let path = assignment.config_path();
+        let text = fs::read_to_string(&path).map_err(io_at(&path))?;
+        let mut doc: toml_edit::DocumentMut =
+            text.parse()
+                .map_err(|e: toml_edit::TomlError| WorkspaceError::Toml {
+                    path: path.clone(),
+                    message: e.message().to_owned(),
+                })?;
+        let section = doc["assignment"]
+            .as_table_mut()
+            .ok_or_else(|| WorkspaceError::Toml {
+                path: path.clone(),
+                message: "missing [assignment] section".to_owned(),
+            })?;
+        for key in ["kind", "topic_id", "quiz_id"] {
+            section.remove(key);
+        }
+        #[expect(clippy::cast_possible_wrap, reason = "Canvas ids fit in i64")]
+        match source {
+            Source::Submission => {}
+            Source::Discussion { topic_id } => {
+                section["kind"] = toml_edit::value("discussion");
+                section["topic_id"] = toml_edit::value(topic_id as i64);
+            }
+            Source::Quiz { quiz_id } => {
+                section["kind"] = toml_edit::value("quiz");
+                if let Some(id) = quiz_id {
+                    section["quiz_id"] = toml_edit::value(id as i64);
+                }
+            }
+        }
+        write_new(&path, &doc.to_string())?;
+        Ok(Assignment {
+            source,
+            ..assignment.clone()
         })
     }
 
@@ -579,6 +718,59 @@ mod tests {
         assert!(ollama.is_local());
         assert!(ws.prompt("system").unwrap().contains("Feedback Principles"));
         assert!(Workspace::open(tmp.path()).is_ok());
+    }
+
+    #[test]
+    fn an_assignment_remembers_where_its_work_comes_from() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let course = ws.add_course(12345, "CS 1010").unwrap();
+        let lab = ws.add_assignment(&course, 1, "Lab").unwrap();
+        assert_eq!(lab.source, Source::Submission);
+        let text = fs::read_to_string(lab.config_path()).unwrap();
+        assert!(!text.contains("kind"), "a plain assignment writes no kind");
+
+        let forum = Source::Discussion { topic_id: 77 };
+        ws.add_assignment_from(&course, 2, "Forum", forum).unwrap();
+        let quiz = Source::Quiz { quiz_id: Some(9) };
+        ws.add_assignment_from(&course, 3, "Quiz", quiz).unwrap();
+        let sources: Vec<_> = ws
+            .assignments(&course)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.source)
+            .collect();
+        assert_eq!(sources, [forum, Source::Submission, quiz]);
+
+        // Linking a topic later keeps the rest of the file.
+        let path = lab.config_path();
+        let edited = format!("# my notes\n{}\n[grading]\nrubric = \"lab\"\n", text.trim());
+        fs::write(&path, edited).unwrap();
+        let linked = ws
+            .set_source(&lab, Source::Discussion { topic_id: 5 })
+            .unwrap();
+        assert_eq!(linked.source, Source::Discussion { topic_id: 5 });
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# my notes") && text.contains("rubric = \"lab\""));
+        assert_eq!(ws.assignments(&course).unwrap()[1].source, linked.source);
+        ws.set_source(&linked, Source::Submission).unwrap();
+        assert!(!fs::read_to_string(&path).unwrap().contains("topic_id"));
+    }
+
+    #[test]
+    fn a_discussion_without_a_topic_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path()).unwrap();
+        let course = ws.add_course(12345, "CS 1010").unwrap();
+        let dir = course.dir.join("4");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(ASSIGNMENT_FILE),
+            "[assignment]\nid = 4\nname = \"X\"\nkind = \"discussion\"\n",
+        )
+        .unwrap();
+        let err = ws.assignments(&course).unwrap_err().to_string();
+        assert!(err.contains("topic_id"), "{err}");
     }
 
     #[test]

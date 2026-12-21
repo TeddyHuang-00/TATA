@@ -1270,8 +1270,16 @@ fn course_or_assignment(target: &str) -> anyhow::Result<(u64, Option<AssignmentK
     Ok((id, None))
 }
 
+/// `  [discussion]` or `  [quiz]`; nothing for a plain assignment.
+fn kind_tag(source: tata_service::WorkSource) -> String {
+    match source {
+        tata_service::WorkSource::Assignment => String::new(),
+        other => format!("  [{}]", other.label()),
+    }
+}
+
 fn print_assignment(s: &tata_service::AssignmentStatus) {
-    println!("{} ({})", s.name, s.key);
+    println!("{} ({}){}", s.name, s.key, kind_tag(s.source));
     let g = &s.grading;
     println!(
         "rubric {} · model {} · prompts {}",
@@ -1670,7 +1678,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 for course in &s.courses {
                     println!("{:>8}  {}", course.id, course.name);
                     for a in &course.assignments {
-                        println!("          {}  {}", a.key, a.name);
+                        println!("          {}  {}{}", a.key, a.name, kind_tag(a.source));
                     }
                 }
             })?;
@@ -1740,10 +1748,11 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             emit(json, &list, |list| {
                 for a in list {
                     println!(
-                        "{:>8}  {}  ({}){}",
+                        "{:>8}  {}  ({}){}{}",
                         a.id,
                         a.name,
                         a.due_at.as_deref().unwrap_or("no due date"),
+                        kind_tag(a.source),
                         if a.imported { "  [imported]" } else { "" }
                     );
                 }
@@ -1775,7 +1784,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             emit(json, &done, |list| {
                 for a in list {
-                    println!("+ {}  {}", a.key, a.name);
+                    println!("+ {}  {}{}", a.key, a.name, kind_tag(a.source));
                 }
             })?;
         }
@@ -3013,6 +3022,7 @@ mod tests {
                     due_at: None,
                     points_possible: None,
                     imported: false,
+                    source: tata_service::WorkSource::Assignment,
                 })
                 .collect()
         };

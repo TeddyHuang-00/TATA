@@ -814,7 +814,7 @@ fn course_section(
         section = section.child(
             div()
                 .id(SharedString::from(format!("assignment-{assignment_id}")))
-                .pressable(gpui_kit::Role::Link, assignment.name.clone(), cx)
+                .pressable(gpui_kit::Role::Link, sidebar_label(assignment), cx)
                 .aria_selected(is_selected)
                 .border_1()
                 .border_color(gpui_kit::transparent_black())
@@ -838,7 +838,7 @@ fn course_section(
                     Icon::new(if running {
                         IconName::Hourglass
                     } else {
-                        IconName::FileText
+                        source_icon(assignment.source)
                     })
                     .size(IconSize::Sm)
                     .color(if running {
@@ -860,6 +860,24 @@ fn course_section(
         );
     }
     section
+}
+
+/// The row's name for screen readers, which do not see the icon.
+fn sidebar_label(assignment: &tata_core::workspace::Assignment) -> String {
+    match assignment.source {
+        tata_core::workspace::Source::Submission => assignment.name.clone(),
+        other => format!("{} ({})", assignment.name, other.label()),
+    }
+}
+
+/// What an assignment collects, at a glance: files, a discussion, or a
+/// quiz.
+pub const fn source_icon(source: tata_core::workspace::Source) -> IconName {
+    match source {
+        tata_core::workspace::Source::Submission => IconName::FileText,
+        tata_core::workspace::Source::Discussion { .. } => IconName::MessageSquare,
+        tata_core::workspace::Source::Quiz { .. } => IconName::ListChecks,
+    }
 }
 
 /// Canvas course names are long ("202610-Spring 2026-CS-1010-001:…");

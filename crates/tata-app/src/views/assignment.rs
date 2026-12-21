@@ -1108,8 +1108,14 @@ fn header(
 
     let rename_state = state.clone();
     let key = (assignment.course_id, assignment.id);
+    // Say what students hand in when it is not a plain assignment.
+    let subtitle = match assignment.source {
+        tata_core::workspace::Source::Submission => course,
+        tata_core::workspace::Source::Discussion { .. } => format!("{course} · Discussion"),
+        tata_core::workspace::Source::Quiz { .. } => format!("{course} · Quiz"),
+    };
     let page = Page::new(assignment.name.clone())
-        .subtitle(course)
+        .subtitle(subtitle)
         .action(
             IconButton::new("rename-assignment", IconName::Pencil)
                 .tooltip("Rename (F2)")
