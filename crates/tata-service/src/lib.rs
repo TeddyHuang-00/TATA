@@ -2071,7 +2071,8 @@ impl Service {
                 continue;
             };
             if let Ok(text) = std::fs::read_to_string(&path) {
-                docs.push((id, text));
+                // What a discussion reply quotes is someone else's words.
+                docs.push((id, tata_core::discussion::strip_context(&text)));
             }
         }
         docs.sort_by_key(|(id, _)| *id);
