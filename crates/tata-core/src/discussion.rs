@@ -85,6 +85,15 @@ pub struct ThreadEntry {
     pub message: String,
 }
 
+/// Whether the student whose raw folder is `dir` wrote anything in the
+/// discussion (as of the last fetch).
+pub fn has_entries(dir: &std::path::Path) -> bool {
+    std::fs::read_to_string(dir.join(FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Posts>(&t).ok())
+        .is_some_and(|p| !p.entries.is_empty())
+}
+
 impl Thread {
     /// Replies others wrote to `student`'s entries.
     pub fn replies_to(&self, student: u64) -> impl Iterator<Item = &ThreadEntry> {

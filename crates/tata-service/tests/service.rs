@@ -4269,4 +4269,12 @@ fn participation_counts_what_each_student_wrote() {
     assert_eq!(a.last_at.as_deref(), Some("2026-11-06T00:00:00Z"));
     let b = &p.students[1];
     assert_eq!((b.posts, b.replies, b.meets), (0, 0, Some(false)));
+
+    let text = service.discussion_thread(KEY, Some(10)).unwrap();
+    assert!(text.starts_with("# Week 1"), "{text}");
+    assert!(text.contains("## Ada · ★ this student"), "{text}");
+    assert!(text.contains("### ↳ Bo to Ada"), "{text}");
+    std::fs::remove_file(forum.dir.join("thread.json")).unwrap();
+    let err = service.discussion_thread(KEY, None).unwrap_err();
+    assert!(err.to_string().contains("not been fetched"), "{err}");
 }

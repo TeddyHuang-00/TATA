@@ -178,6 +178,22 @@ struct AssignmentsParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[expect(clippy::struct_field_names, reason = "Canvas id names")]
+struct ThreadParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// Mark this student's entries.
+    #[serde(default)]
+    student_id: Option<u64>,
+}
+
+/// A discussion as Markdown.
+#[derive(Debug, JsonSchema, Serialize)]
+struct ThreadText {
+    markdown: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[expect(clippy::struct_field_names, reason = "Canvas id names")]
 struct LinkDiscussionParams {
     course_id: u64,
     assignment_id: u64,
@@ -584,6 +600,24 @@ impl TataMcp {
             assignment_id: p.assignment_id,
         };
         ok(self.service.link_discussion(key, p.topic_id).await)
+    }
+
+    #[tool(
+        description = "The whole discussion a discussion assignment grades, as Markdown, each reply under what it answers (from the last fetch). Give student_id to mark that student's entries. A student's own graded text is in their submission; this is for context.",
+        annotations(read_only_hint = true)
+    )]
+    async fn discussion_thread(
+        &self,
+        Parameters(p): Parameters<ThreadParams>,
+    ) -> ToolResult<ThreadText> {
+        let key = AssignmentKey {
+            course_id: p.course_id,
+            assignment_id: p.assignment_id,
+        };
+        ok(self
+            .service
+            .discussion_thread(key, p.student_id)
+            .map(|markdown| ThreadText { markdown }))
     }
 
     #[tool(

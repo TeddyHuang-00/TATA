@@ -282,6 +282,28 @@ impl Service {
         })
     }
 
+    /// The whole discussion a discussion assignment grades, as Markdown,
+    /// each reply under what it answers, from the last fetch. `student`'s
+    /// entries are marked.
+    pub fn discussion_thread(&self, key: AssignmentKey, student: Option<u64>) -> Result<String> {
+        use tata_core::discussion::{THREAD_FILE, Thread};
+        let assignment = self.assignment(key)?;
+        if !matches!(
+            assignment.source,
+            tata_core::workspace::Source::Discussion { .. }
+        ) {
+            return Err(ServiceError::Invalid(format!(
+                "{key} is not graded from a discussion; link a topic first"
+            )));
+        }
+        let text = std::fs::read_to_string(assignment.dir.join(THREAD_FILE)).map_err(|_| {
+            ServiceError::Invalid(format!("{key}: the discussion has not been fetched yet"))
+        })?;
+        let thread: Thread = serde_json::from_str(&text)
+            .map_err(|e| ServiceError::Invalid(format!("{THREAD_FILE}: {e}; fetch again")))?;
+        Ok(tata_convert::discussion::render_thread(&thread, student))
+    }
+
     /// A course's discussion topics (announcements left out), with the
     /// workspace assignments graded from each.
     pub async fn canvas_discussions(&self, course_id: u64) -> Result<Vec<CanvasDiscussion>> {
@@ -4852,12 +4874,8 @@ fn discussion_posters(assignment: &Assignment) -> HashSet<u64> {
         return HashSet::new();
     };
     dirs.flatten()
-        .filter_map(|dir| {
-            let id: u64 = dir.file_name().to_str()?.parse().ok()?;
-            let text = std::fs::read_to_string(dir.path().join(discussion::FILE)).ok()?;
-            let posts: discussion::Posts = serde_json::from_str(&text).ok()?;
-            (!posts.entries.is_empty()).then_some(id)
-        })
+        .filter(|dir| discussion::has_entries(&dir.path()))
+        .filter_map(|dir| dir.file_name().to_str()?.parse().ok())
         .collect()
 }
 

@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use tata_core::discussion::{CONTEXT_END, CONTEXT_START, Entry, Posts};
+use tata_core::discussion::{CONTEXT_END, CONTEXT_START, Entry, Posts, Thread, ThreadEntry};
 
 use crate::{ConvertError, html};
 
@@ -63,6 +63,72 @@ pub fn render(posts: &Posts) -> String {
         if !entry.attachments.is_empty() {
             out.push(format!("Attached: {}", entry.attachments.join(", ")));
         }
+    }
+    out.join("\n\n")
+}
+
+/// The whole topic, each reply under what it answers, for a person reading
+/// along; `student`'s entries are marked. Not sent to the model.
+pub fn render_thread(thread: &Thread, student: Option<u64>) -> String {
+    let known: std::collections::HashSet<u64> = thread.entries.iter().map(|e| e.id).collect();
+    let roots: Vec<&ThreadEntry> = thread
+        .entries
+        .iter()
+        .filter(|e| e.parent_id.is_none_or(|p| !known.contains(&p)))
+        .collect();
+    let people: std::collections::HashSet<u64> =
+        thread.entries.iter().map(|e| e.author_id).collect();
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut out = vec![
+        format!("# {}", thread.topic),
+        format!(
+            "{} and {} by {}.",
+            plural(roots.len(), "post", "posts"),
+            plural(thread.entries.len() - roots.len(), "reply", "replies"),
+            plural(people.len(), "person", "people")
+        ),
+    ];
+    if thread.entries.is_empty() {
+        out.push("*Nobody has posted yet.*".to_owned());
+    }
+    let mut stack: Vec<(&ThreadEntry, usize)> = roots.iter().rev().map(|e| (*e, 0)).collect();
+    while let Some((entry, depth)) = stack.pop() {
+        let mut heading = "#".repeat((depth + 2).min(6));
+        heading.push(' ');
+        if depth > 0 {
+            heading.push_str("↳ ");
+        }
+        heading.push_str(if entry.author.is_empty() {
+            "Someone"
+        } else {
+            &entry.author
+        });
+        if let Some(parent) = entry
+            .parent_id
+            .and_then(|p| thread.entries.iter().find(|e| e.id == p))
+        {
+            let _ = write!(heading, " to {}", parent.author);
+        }
+        if let Some(at) = entry.created_at.as_deref() {
+            let _ = write!(heading, " · {}", when(at));
+        }
+        if student == Some(entry.author_id) {
+            heading.push_str(" · ★ this student");
+        }
+        out.push(heading);
+        let body = html::to_markdown(&entry.message);
+        out.push(if body.trim().is_empty() {
+            "*(no text)*".to_owned()
+        } else {
+            body
+        });
+        let replies = thread
+            .entries
+            .iter()
+            .filter(|e| e.parent_id == Some(entry.id))
+            .rev();
+        stack.extend(replies.map(|e| (e, depth + 1)));
     }
     out.join("\n\n")
 }
@@ -202,6 +268,38 @@ mod tests {
             render(&p).contains("; 2 came after the due date."),
             "{}",
             render(&p)
+        );
+    }
+
+    #[test]
+    fn a_thread_reads_in_conversation_order_with_the_student_marked() {
+        let entry = |id, author_id, author: &str, parent_id, text: &str| ThreadEntry {
+            id,
+            author_id,
+            author: author.into(),
+            parent_id,
+            created_at: None,
+            message: format!("<p>{text}</p>"),
+        };
+        let thread = Thread {
+            topic: "Week 1".into(),
+            entries: vec![
+                entry(1, 10, "Ada", None, "First"),
+                entry(2, 11, "Alan", None, "Second"),
+                entry(3, 11, "Alan", Some(1), "Reply to first"),
+                entry(4, 10, "Ada", Some(3), "Thanks"),
+                entry(5, 12, "Grace", Some(99), "Orphan"),
+            ],
+        };
+        let text = render_thread(&thread, Some(10));
+        assert_eq!(
+            text,
+            "# Week 1\n\n3 posts and 2 replies by 3 people.\n\n\
+             ## Ada · ★ this student\n\nFirst\n\n\
+             ### ↳ Alan to Ada\n\nReply to first\n\n\
+             #### ↳ Ada to Alan · ★ this student\n\nThanks\n\n\
+             ## Alan\n\nSecond\n\n\
+             ## Grace\n\nOrphan"
         );
     }
 }

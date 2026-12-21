@@ -7,7 +7,7 @@ use std::{
 };
 
 use ely_core::{
-    buttons::{Button, ButtonVariant},
+    buttons::{Button, ButtonVariant, SegmentedControl},
     data_display::{Badge, Tone},
     feedback::{EmptyState, Toast},
     forms::{Choice, Input, Select, Stepper, TextInput},
@@ -61,6 +61,8 @@ struct Loaded {
     grade: Option<GradeView>,
     /// Students in review order, for previous/next.
     order: Vec<u64>,
+    /// For a discussion: the whole topic, this student's entries marked.
+    thread: Option<SharedString>,
 }
 
 /// Part of a submission as shown.
@@ -148,6 +150,8 @@ pub struct ReviewView {
     /// Criteria whose reasoning is flipped from its default (open when the
     /// criterion lost points, closed otherwise).
     expanded: BTreeSet<String>,
+    /// Show the whole discussion instead of the student's entries.
+    whole_thread: bool,
 }
 
 impl ReviewView {
@@ -173,6 +177,7 @@ impl ReviewView {
             canvas: CanvasStatus::default(),
             feedback: FeedbackFields::default(),
             expanded: BTreeSet::new(),
+            whole_thread: false,
         }
     }
 
@@ -413,7 +418,17 @@ fn load(
         .filter(|s| s.submitted_at.is_some())
         .map(|s| s.student_id)
         .collect();
-    let submitted = submitters.contains(&student_id);
+    let discussion = matches!(
+        assignment.source,
+        tata_core::workspace::Source::Discussion { .. }
+    );
+    // Posting in a linked discussion counts, though Canvas shows no
+    // submission on the assignment.
+    let submitted = submitters.contains(&student_id)
+        || (discussion
+            && tata_core::discussion::has_entries(
+                &assignment.raw_dir().join(student_id.to_string()),
+            ));
     // The list the student was opened from, else the table's own order.
     let order: Vec<u64> = if state.review_order.contains(&student_id) {
         state.review_order.clone()
@@ -475,13 +490,24 @@ fn load(
         .workspace
         .settings(assignment)
         .is_ok_and(|s| s.processing.visual_evaluation);
-    let grade = state.service.as_ref().and_then(|service| {
-        let key = AssignmentKey {
-            course_id: assignment.course_id,
-            assignment_id: assignment.id,
-        };
-        service.grade(key, student_id).ok()
-    });
+    let service_key = AssignmentKey {
+        course_id: assignment.course_id,
+        assignment_id: assignment.id,
+    };
+    let grade = state
+        .service
+        .as_ref()
+        .and_then(|service| service.grade(service_key, student_id).ok());
+    let thread = state
+        .service
+        .as_ref()
+        .filter(|_| discussion)
+        .and_then(|service| {
+            service
+                .discussion_thread(service_key, Some(student_id))
+                .ok()
+        })
+        .map(SharedString::from);
     Some(Loaded {
         key,
         name,
@@ -491,6 +517,7 @@ fn load(
         visual,
         grade,
         order,
+        thread,
     })
 }
 
@@ -710,7 +737,34 @@ impl Render for ReviewView {
             .flex()
             .flex_col()
             .gap_2()
-            .children(submission_pieces(loaded, cx));
+            .when_some(loaded.thread.as_ref(), |d, _| {
+                let whole = self.whole_thread;
+                d.child(
+                    div().flex().child(
+                        SegmentedControl::new(
+                            "review-thread",
+                            if whole { "thread" } else { "entries" },
+                        )
+                        .segment("entries", "Their entries", None)
+                        .segment("thread", "Whole thread", None)
+                        .on_change(cx.listener(
+                            |view, v: &SharedString, _, cx| {
+                                view.whole_thread = v.as_ref() == "thread";
+                                cx.notify();
+                            },
+                        )),
+                    ),
+                )
+            })
+            .map(
+                |d| match loaded.thread.as_ref().filter(|_| self.whole_thread) {
+                    Some(thread) => d.child(
+                        MarkdownRenderer::new("review-thread-text", thread.clone())
+                            .text_size(TextSize::Sm),
+                    ),
+                    None => d.children(submission_pieces(loaded, cx)),
+                },
+            );
 
         let criteria = div()
             .id("review-criteria")
@@ -791,14 +845,22 @@ impl Render for ReviewView {
 /// The submission's text with its figures in place, then any page renders.
 fn submission_pieces(loaded: &Loaded, cx: &App) -> Vec<gpui_kit::AnyElement> {
     if !loaded.submitted {
-        return vec![
-            EmptyState::new(
-                "not-submitted",
-                IconName::Inbox,
-                "This student has not submitted on Canvas",
+        let (title, body) = if loaded.thread.is_some() {
+            (
+                "This student has not posted in the discussion",
+                "There is nothing of theirs to review; the whole thread shows what others \
+                 wrote. Their Canvas status can still be set.",
             )
-            .body("There is no work to review. Their Canvas status can still be set.")
-            .into_any_element(),
+        } else {
+            (
+                "This student has not submitted on Canvas",
+                "There is no work to review. Their Canvas status can still be set.",
+            )
+        };
+        return vec![
+            EmptyState::new("not-submitted", IconName::Inbox, title)
+                .body(body)
+                .into_any_element(),
         ];
     }
     let theme = cx.theme();

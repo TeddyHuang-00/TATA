@@ -162,6 +162,8 @@ fn mcp_server_lists_and_calls_tools() {
         "push_rubric_to_canvas",
         "list_canvas_discussions",
         "link_discussion",
+        "discussion_participation",
+        "discussion_thread",
     ] {
         assert!(names.contains(&expected), "{names:?}");
     }

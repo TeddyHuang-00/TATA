@@ -690,6 +690,13 @@ enum DiscussionAction {
     /// How each student took part: posts, replies, words, late entries,
     /// replies received, and whether they meet `discussion.*` requirements.
     Participation { target: AssignmentKey },
+    /// The whole discussion as Markdown, each reply under what it answers.
+    Thread {
+        target: AssignmentKey,
+        /// Mark this student's entries.
+        #[arg(long)]
+        student: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2025,6 +2032,11 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 DiscussionAction::Participation { target } => {
                     let p = service.participation(target)?;
                     emit(json, &p, print_participation)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                DiscussionAction::Thread { target, student } => {
+                    let text = service.discussion_thread(target, student)?;
+                    emit(json, &text, |t| println!("{t}"))?;
                     return Ok(ExitCode::SUCCESS);
                 }
             };
