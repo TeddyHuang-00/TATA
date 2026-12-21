@@ -11,7 +11,7 @@ use url::Url;
 use crate::{
     models::{
         Assignment, Course, DiscussionTopic, DiscussionView, GroupTopicChild, Module, ModuleItem,
-        Profile, Rubric, Submission,
+        Profile, QuestionScore, QuizSubmission, Rubric, Submission,
     },
     params::SubmissionParams,
 };
@@ -458,6 +458,59 @@ impl CanvasClient {
             ),
         ];
         self.request(Write::PostForm(&form), url.as_str(), &[])
+            .await?;
+        Ok(())
+    }
+
+    /// A classic quiz's submissions: each student's latest attempt.
+    pub async fn quiz_submissions(
+        &self,
+        course_id: u64,
+        quiz_id: u64,
+    ) -> Result<Vec<QuizSubmission>, CanvasError> {
+        #[derive(serde::Deserialize)]
+        struct Page {
+            quiz_submissions: Vec<QuizSubmission>,
+        }
+        let path = format!("courses/{course_id}/quizzes/{quiz_id}/submissions");
+        let mut url = Some(self.endpoint(&path)?.to_string());
+        let mut first = true;
+        let mut out = Vec::new();
+        while let Some(current) = url.take() {
+            let params: &[(&str, &str)] = if first {
+                &[("per_page", PER_PAGE)]
+            } else {
+                &[]
+            };
+            first = false;
+            let response = self.send(&current, params).await?;
+            url = next_link(response.headers());
+            let page: Page = decode(&path, response).await?;
+            out.extend(page.quiz_submissions);
+        }
+        Ok(out)
+    }
+
+    /// Scores questions of one classic quiz attempt, each with an optional
+    /// comment. Canvas recomputes the attempt's total (and the grade) from
+    /// every question's score.
+    pub async fn score_quiz_questions(
+        &self,
+        course_id: u64,
+        quiz_id: u64,
+        submission: &QuizSubmission,
+        questions: &std::collections::BTreeMap<String, QuestionScore>,
+    ) -> Result<(), CanvasError> {
+        let path = format!(
+            "courses/{course_id}/quizzes/{quiz_id}/submissions/{}",
+            submission.id
+        );
+        let url = self.endpoint(&path)?;
+        let body = serde_json::json!({"quiz_submissions": [{
+            "attempt": submission.attempt.unwrap_or(1),
+            "questions": questions,
+        }]});
+        self.request(Write::PutJson(&body), url.as_str(), &[])
             .await?;
         Ok(())
     }

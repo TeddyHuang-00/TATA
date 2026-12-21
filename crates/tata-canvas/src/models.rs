@@ -335,6 +335,36 @@ impl Attachment {
     }
 }
 
+/// One student's attempt at a classic quiz (the latest one).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct QuizSubmission {
+    /// The quiz submission's own id (not the assignment submission's).
+    pub id: u64,
+    pub user_id: u64,
+    pub attempt: Option<u32>,
+    /// `untaken`, `pending_review`, `complete`, `settings_only`, `preview`.
+    #[serde(default)]
+    pub workflow_state: String,
+    pub score: Option<f64>,
+}
+
+impl QuizSubmission {
+    /// Questions can be scored: the attempt was handed in.
+    pub fn is_scorable(&self) -> bool {
+        self.attempt.is_some()
+            && matches!(self.workflow_state.as_str(), "complete" | "pending_review")
+    }
+}
+
+/// What a quiz question gets on one attempt.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct QuestionScore {
+    pub score: f64,
+    /// Shown to the student beside the question; empty keeps none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[expect(clippy::struct_field_names, reason = "Canvas API field names")]
 pub struct Submission {

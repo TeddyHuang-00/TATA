@@ -4652,3 +4652,186 @@ fn a_quiz_key_is_written_to_fill_in_and_checked() {
     assert!(!again.created, "an existing key is never overwritten");
     assert_eq!(again.missing, Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn a_classic_quiz_gets_scores_and_comments_per_question() {
+    use wiremock::matchers::{body_string_contains, method};
+
+    let (dir, _llm, service) = fixture().await;
+    let model = MockServer::start().await;
+    for (slug, reply) in [
+        (
+            "defines_an_agent",
+            json!({"rating": "correct", "feedback": "Clear."}),
+        ),
+        (
+            "names_a_sensor",
+            json!({"rating": "incorrect", "feedback": "Not a sensor."}),
+        ),
+    ] {
+        let mut grade = reply;
+        grade["chain_of_thought"] = json!("…");
+        let reply = json!({ slug: grade });
+        Mock::given(path("/v1/chat/completions"))
+            .and(body_string_contains(format!("\\\"{slug}\\\"")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"finish_reason": "stop", "message": {"content": reply.to_string()}}]
+            })))
+            .mount(&model)
+            .await;
+    }
+    let ws = Workspace::open(dir.path()).unwrap();
+    std::fs::write(
+        ws.library_path(LibraryKind::Provider, "quizmock"),
+        format!(
+            "base_url = '{}/v1'\nmodel = 'm'\nmode = 'json'\n",
+            model.uri()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.library_path(LibraryKind::Rubric, "quiz"),
+        "[[criterion]]\nname = 'Defines an agent'\nquestion = 'Q1'\ndesc = 'd'\nrating = 'binary'\npts = 4\n\
+         [[criterion]]\nname = 'Names a sensor'\nquestion = 'Q2'\ndesc = 'd'\nrating = 'binary'\npts = 1\n",
+    )
+    .unwrap();
+    let lab = ws.assignments(&ws.course(1).unwrap()).unwrap().remove(0);
+    std::fs::remove_dir_all(lab.raw_dir()).unwrap();
+    let csv = dir.path().join("report.csv");
+    std::fs::write(
+        &csv,
+        "name,id,sis_id,section,section_id,section_sis_id,submitted,attempt,\
+         \"501: What is an agent?\",4.0,\"502: Name a sensor\",2.0,n correct,n incorrect,score\n\
+         Ada Lovelace,10,,S,1,,2026-10-10T18:32:22Z,1,It acts,,A dial,,0,0,0\n\
+         Alan Turing,11,,S,1,,2026-10-10T19:00:00Z,1,It senses,,Camera,,0,0,0\n",
+    )
+    .unwrap();
+    service.import_quiz_report(KEY, &csv).unwrap();
+    let toml_path = lab.dir.join("assignment.toml");
+    let text = std::fs::read_to_string(&toml_path).unwrap();
+    std::fs::write(
+        &toml_path,
+        text.replacen("kind = \"quiz\"", "kind = \"quiz\"\nquiz_id = 7", 1),
+    )
+    .unwrap();
+    service
+        .set_grading_setup(
+            KEY,
+            &SettingsPatch {
+                rubric: Some("quiz".into()),
+                provider: Some("quizmock".into()),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+    let sink: Sink = Arc::new(|_| {});
+    service
+        .run(
+            KEY,
+            &[StageName::Convert, StageName::Grade],
+            RunOptions::default(),
+            &tokio_util::sync::CancellationToken::new(),
+            &sink,
+        )
+        .await
+        .unwrap();
+
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/quizzes/7/submissions"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"quiz_submissions": [
+                {"id": 70, "user_id": 10, "attempt": 1, "workflow_state": "pending_review"},
+                {"id": 71, "user_id": 11, "attempt": null, "workflow_state": "untaken"}
+            ]})),
+        )
+        .mount(&canvas)
+        .await;
+    let publisher = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Mcp).unwrap();
+
+    let dry = publisher
+        .publish_quiz_questions(KEY, &tata_service::QuizPublishOptions::default())
+        .await
+        .unwrap();
+    assert!(dry.dry_run);
+    assert_eq!(dry.students, 1);
+    let rows: Vec<(&str, &str, f64, f64, &str)> = dry
+        .rows
+        .iter()
+        .map(|r| {
+            (
+                r.question.as_str(),
+                r.item_id.as_str(),
+                r.points,
+                r.max_points,
+                r.comment.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Q1", "501", 4.0, 4.0, "Clear."),
+            ("Q2", "502", 0.0, 2.0, "Not a sensor.")
+        ]
+    );
+    assert_eq!(dry.scaled, ["Q2 is worth 2 on Canvas and 1 in the rubric"]);
+    assert_eq!(
+        dry.skipped,
+        [(
+            "Alan Turing".to_owned(),
+            "the attempt is not handed in yet".to_owned()
+        )]
+    );
+
+    let err = publisher
+        .publish_quiz_questions(
+            KEY,
+            &tata_service::QuizPublishOptions {
+                confirm: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("dry run"), "{err}");
+
+    Mock::given(method("PUT"))
+        .and(path("/api/v1/courses/1/quizzes/7/submissions/70"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&canvas)
+        .await;
+    let sent = publisher
+        .publish_quiz_questions(
+            KEY,
+            &tata_service::QuizPublishOptions {
+                confirm: true,
+                plan_id: Some(dry.plan_id.clone()),
+                student: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!((sent.sent, sent.failed.len()), (Some(1), 0));
+    let put = canvas
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.method.as_str() == "PUT")
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&put.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"quiz_submissions": [{"attempt": 1, "questions": {
+            "501": {"score": 4.0, "comment": "Clear."},
+            "502": {"score": 0.0, "comment": "Not a sensor."}
+        }}]})
+    );
+}

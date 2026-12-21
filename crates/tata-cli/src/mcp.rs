@@ -177,6 +177,21 @@ struct AssignmentsParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct QuizPublishParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// Send; false (default) is a dry run.
+    #[serde(default)]
+    confirm: bool,
+    /// The dry run's `plan_id`, required with confirm.
+    #[serde(default)]
+    plan_id: Option<String>,
+    /// Only this student.
+    #[serde(default)]
+    student_id: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct QuestionParams {
     course_id: u64,
     assignment_id: u64,
@@ -609,6 +624,34 @@ impl TataMcp {
             .canvas_discussions(p.course_id)
             .await
             .map(|discussions| Discussions { discussions }))
+    }
+
+    #[tool(
+        description = "Send each student's per-question scores and comments to a CLASSIC Canvas quiz (Canvas then totals the attempt). Questions the rubric groups criteria for (question = \"Q1\") only; rubric points are scaled to Canvas's question points (`scaled`). Without confirm this is a dry run returning plan_id; with confirm and that plan_id it sends exactly that, and is refused if anything changed. Never confirm without the TA's go-ahead on the dry run. A New Quiz has no API for this: use export_grades' quiz-questions.csv.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn publish_quiz_questions(
+        &self,
+        Parameters(p): Parameters<QuizPublishParams>,
+    ) -> ToolResult<tata_service::QuizPublishReport> {
+        ok(self
+            .service
+            .publish_quiz_questions(
+                AssignmentKey {
+                    course_id: p.course_id,
+                    assignment_id: p.assignment_id,
+                },
+                &tata_service::QuizPublishOptions {
+                    confirm: p.confirm,
+                    plan_id: p.plan_id,
+                    student: p.student_id,
+                },
+            )
+            .await)
     }
 
     #[tool(

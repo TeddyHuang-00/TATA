@@ -3061,7 +3061,10 @@ impl Service {
                     })
             };
             let tmp = questions_path.with_extension("part~");
-            std::fs::write(&tmp, quiz_questions_csv(&grades, &parsed, versions))?;
+            std::fs::write(
+                &tmp,
+                quiz_questions_csv(&question_rows(&grades, &parsed, versions)),
+            )?;
             std::fs::rename(&tmp, &questions_path)?;
         } else if questions_path.exists() {
             std::fs::remove_file(&questions_path)?;
@@ -3081,6 +3084,157 @@ impl Service {
         std::fs::write(&tmp, json + "\n")?;
         std::fs::rename(&tmp, &path)?;
         Ok(manifest)
+    }
+
+    /// Every graded student's per-question rows for a quiz, with the
+    /// grades they came from left out when they no longer fit the rubric.
+    fn quiz_rows(&self, assignment: &Assignment) -> Result<(Vec<QuestionRow>, Vec<u64>)> {
+        let key = AssignmentKey {
+            course_id: assignment.course_id,
+            assignment_id: assignment.id,
+        };
+        let rubric = self.grading_setup(key)?.rubric.ok_or_else(|| {
+            ServiceError::Invalid("no rubric is chosen for this assignment".into())
+        })?;
+        let rubric = self.workspace().rubric(&rubric)?;
+        if !rubric.criteria.iter().any(|c| c.question_label().is_some()) {
+            return Err(ServiceError::Invalid(
+                "the rubric does not group criteria by question (question = \"Q1\"), so there \
+                 are no per-question scores"
+                    .into(),
+            ));
+        }
+        let reviewed = self.pipeline.store.reviewed(assignment.id)?;
+        let mut grades = Vec::new();
+        let mut stale = Vec::new();
+        for (student_id, record) in tata_pipeline::load_grades(&self.pipeline, assignment.id)? {
+            match self.grade_view(assignment, &rubric, student_id, &record, &reviewed) {
+                Ok(g) => grades.push(g),
+                Err(ServiceError::Invalid(_)) => stale.push(student_id),
+                Err(e) => return Err(e),
+            }
+        }
+        grades.sort_by(|a, b| a.name.cmp(&b.name).then(a.student_id.cmp(&b.student_id)));
+        let versions = |id: u64| {
+            let file = assignment
+                .raw_dir()
+                .join(id.to_string())
+                .join(tata_core::quiz::FILE);
+            std::fs::read_to_string(file)
+                .ok()
+                .and_then(|t| serde_json::from_str::<tata_core::quiz::Answers>(&t).ok())
+                .map_or_else(HashMap::new, |a| {
+                    a.answers.into_iter().map(|a| (a.slot, a.item_id)).collect()
+                })
+        };
+        Ok((question_rows(&grades, &rubric, versions), stale))
+    }
+
+    /// Sends each student's per-question scores and comments to a classic
+    /// quiz; Canvas then totals the attempt itself. A dry run unless
+    /// confirmed with its plan id.
+    pub async fn publish_quiz_questions(
+        &self,
+        key: AssignmentKey,
+        options: &QuizPublishOptions,
+    ) -> Result<QuizPublishReport> {
+        use tata_core::workspace::Source;
+        let assignment = self.canvas_assignment(key)?;
+        let Source::Quiz {
+            quiz_id: Some(quiz_id),
+        } = assignment.source
+        else {
+            return Err(ServiceError::Invalid(format!(
+                "{key} is not a classic quiz: Canvas takes per-question scores only for those. \
+                 For a New Quiz, enter export/quiz-questions.csv in its grader."
+            )));
+        };
+        let (mut rows, stale) = self.quiz_rows(&assignment)?;
+        let stale_why = |&id: &u64| {
+            let name = self.student_name(assignment.course_id, id);
+            (name, "graded with an older rubric; grade again".to_owned())
+        };
+        let mut skipped: Vec<(String, String)> = stale.iter().map(stale_why).collect();
+        if let Some(student) = options.student {
+            rows.retain(|r| r.student_id == student);
+        }
+        // Canvas's own question points win; the rubric's are scaled to them.
+        let scaled = std::fs::read_to_string(assignment.dir.join(tata_core::quiz::QUESTIONS_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .map_or_else(Vec::new, |q| scale_to_canvas(&mut rows, &q));
+        let canvas = self.canvas()?;
+        let attempts: HashMap<u64, tata_canvas::models::QuizSubmission> = canvas
+            .quiz_submissions(assignment.course_id, quiz_id)
+            .await?
+            .into_iter()
+            .map(|s| (s.user_id, s))
+            .collect();
+        let mut by_student: BTreeMap<u64, Vec<QuestionRow>> = BTreeMap::new();
+        for row in rows {
+            by_student.entry(row.student_id).or_default().push(row);
+        }
+        by_student.retain(|id, student_rows| {
+            let why = match attempts.get(id) {
+                None => Some("no attempt at this quiz on Canvas"),
+                Some(a) if !a.is_scorable() => Some("the attempt is not handed in yet"),
+                Some(_) if student_rows.iter().any(|r| r.item_id.is_empty()) => {
+                    Some("no question id for an answer; import the quiz report again")
+                }
+                Some(_) => None,
+            };
+            if let Some(why) = why {
+                skipped.push((student_rows[0].name.clone(), why.to_owned()));
+            }
+            why.is_none()
+        });
+        let plan_id = quiz_plan_id(&by_student, &attempts);
+        let mut report = QuizPublishReport {
+            key,
+            dry_run: !options.confirm,
+            plan_id: plan_id.clone(),
+            students: by_student.len(),
+            rows: by_student.values().flatten().cloned().collect(),
+            skipped,
+            scaled,
+            sent: None,
+            failed: Vec::new(),
+        };
+        if !options.confirm {
+            return Ok(report);
+        }
+        if options.plan_id.as_deref() != Some(plan_id.as_str()) {
+            return Err(ServiceError::Invalid(
+                "the scores changed since the dry run you reviewed (or no plan id was given); \
+                 review the new dry run and send again"
+                    .into(),
+            ));
+        }
+        if let Some(lock) = self.pipeline.store.run_lock(assignment.id)? {
+            return Err(ServiceError::Store(tata_core::store::StoreError::Locked(
+                lock,
+            )));
+        }
+        let canvas = &canvas;
+        let mut sent = 0;
+        for (id, student_rows) in &by_student {
+            match send_quiz_scores(
+                canvas,
+                assignment.course_id,
+                quiz_id,
+                &attempts[id],
+                student_rows,
+            )
+            .await
+            {
+                Ok(()) => sent += 1,
+                Err(e) => report
+                    .failed
+                    .push((student_rows[0].name.clone(), e.to_string())),
+            }
+        }
+        report.sent = Some(sent);
+        Ok(report)
     }
 
     // ----- publishing -----
@@ -4109,13 +4263,84 @@ fn grades_csv(grades: &[GradeView]) -> String {
     out
 }
 
-/// One row per student and question: the points, the version they were
-/// given, and the comment to enter beside that question in Canvas's grader.
-fn quiz_questions_csv(
+/// Scales each question's rubric points to what it is worth on Canvas,
+/// saying which questions were scaled.
+fn scale_to_canvas(
+    rows: &mut [QuestionRow],
+    questions: &tata_core::quiz::Questions,
+) -> Vec<String> {
+    let mut scaled = Vec::new();
+    for slot in &questions.slots {
+        let Some(worth) = slot.points.filter(|p| *p > 0.0) else {
+            continue;
+        };
+        let mut noted = false;
+        for row in rows.iter_mut().filter(|r| r.question == slot.label) {
+            if row.max_points > 0.0 && (row.max_points - worth).abs() > 1e-9 {
+                if !noted {
+                    scaled.push(format!(
+                        "{} is worth {worth} on Canvas and {} in the rubric",
+                        slot.label, row.max_points
+                    ));
+                    noted = true;
+                }
+                row.points = (row.points * worth / row.max_points * 100.0).round() / 100.0;
+                row.max_points = worth;
+            }
+        }
+    }
+    scaled
+}
+
+/// Identifies exactly what a per-question send would write.
+fn quiz_plan_id(
+    by_student: &BTreeMap<u64, Vec<QuestionRow>>,
+    attempts: &HashMap<u64, tata_canvas::models::QuizSubmission>,
+) -> String {
+    let mut hash = tata_core::hash::InputHash::new().text("quiz-publish-v1");
+    for (id, rows) in by_student {
+        if let Some(attempt) = attempts.get(id) {
+            hash = hash.text(&format!("{id} {} {:?}", attempt.id, attempt.attempt));
+        }
+        for r in rows {
+            hash = hash.text(&format!("{} {} {}", r.item_id, r.points, r.comment));
+        }
+    }
+    hash.finish().chars().take(16).collect()
+}
+
+/// One student's question scores and comments, in one request.
+async fn send_quiz_scores(
+    canvas: &tata_canvas::CanvasClient,
+    course_id: u64,
+    quiz_id: u64,
+    attempt: &tata_canvas::models::QuizSubmission,
+    rows: &[QuestionRow],
+) -> std::result::Result<(), tata_canvas::CanvasError> {
+    let questions = rows
+        .iter()
+        .map(|r| {
+            (
+                r.item_id.clone(),
+                tata_canvas::models::QuestionScore {
+                    score: r.points,
+                    comment: r.comment.clone(),
+                },
+            )
+        })
+        .collect();
+    canvas
+        .score_quiz_questions(course_id, quiz_id, attempt, &questions)
+        .await
+}
+
+/// Every graded student's share of each question the rubric groups
+/// criteria by: points, the version they were given, and the comment.
+fn question_rows(
     grades: &[GradeView],
     rubric: &tata_core::rubric::Rubric,
     versions: impl Fn(u64) -> HashMap<String, String>,
-) -> String {
+) -> Vec<QuestionRow> {
     let mut labels: Vec<String> = Vec::new();
     let mut question_of = HashMap::new();
     for c in &rubric.criteria {
@@ -4126,12 +4351,7 @@ fn quiz_questions_csv(
             question_of.insert(slug, label);
         }
     }
-    let mut out = String::from("\u{feff}");
-    let header = [
-        "Student", "ID", "Question", "Version", "Points", "Out of", "Comment",
-    ];
-    out.push_str(&header.join(","));
-    out.push_str("\r\n");
+    let mut rows = Vec::new();
     for g in grades {
         let versions = versions(g.student_id);
         for label in &labels {
@@ -4140,8 +4360,6 @@ fn quiz_questions_csv(
                 .iter()
                 .filter(|c| question_of.get(&c.criterion) == Some(label))
                 .collect();
-            let points: f64 = criteria.iter().map(|c| c.points).sum();
-            let max: f64 = criteria.iter().map(|c| c.max_points).sum();
             let comments: Vec<String> = criteria
                 .iter()
                 .filter_map(|c| {
@@ -4155,20 +4373,42 @@ fn quiz_questions_csv(
                     })
                 })
                 .collect();
-            let comment = comments.join("\n\n");
-            let row = [
-                g.name.clone(),
-                g.student_id.to_string(),
-                label.clone(),
-                versions.get(label).cloned().unwrap_or_default(),
-                csv_number(points),
-                csv_number(max),
-                comment,
-            ];
-            let cells: Vec<String> = row.iter().map(|cell| csv_cell(cell)).collect();
-            out.push_str(&cells.join(","));
-            out.push_str("\r\n");
+            rows.push(QuestionRow {
+                student_id: g.student_id,
+                name: g.name.clone(),
+                question: label.clone(),
+                item_id: versions.get(label).cloned().unwrap_or_default(),
+                points: criteria.iter().map(|c| c.points).sum(),
+                max_points: criteria.iter().map(|c| c.max_points).sum(),
+                comment: comments.join("\n\n"),
+            });
         }
+    }
+    rows
+}
+
+/// One row per student and question, to enter beside that question in
+/// Canvas's grader.
+fn quiz_questions_csv(rows: &[QuestionRow]) -> String {
+    let mut out = String::from("\u{feff}");
+    let header = [
+        "Student", "ID", "Question", "Version", "Points", "Out of", "Comment",
+    ];
+    out.push_str(&header.join(","));
+    out.push_str("\r\n");
+    for r in rows {
+        let row = [
+            r.name.clone(),
+            r.student_id.to_string(),
+            r.question.clone(),
+            r.item_id.clone(),
+            csv_number(r.points),
+            csv_number(r.max_points),
+            r.comment.clone(),
+        ];
+        let cells: Vec<String> = row.iter().map(|cell| csv_cell(cell)).collect();
+        out.push_str(&cells.join(","));
+        out.push_str("\r\n");
     }
     out
 }

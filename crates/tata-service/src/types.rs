@@ -236,6 +236,56 @@ pub struct QuestionAnswer {
     pub criteria: Vec<CriterionGrade>,
 }
 
+/// One student's share of one quiz question.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct QuestionRow {
+    pub student_id: u64,
+    pub name: String,
+    /// `Q1`, …
+    pub question: String,
+    /// The version (bank item, or the classic quiz's question id) they got.
+    pub item_id: String,
+    pub points: f64,
+    pub max_points: f64,
+    pub comment: String,
+}
+
+/// Sending per-question scores to a classic quiz.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+pub struct QuizPublishOptions {
+    /// Send (false = dry run that writes nothing).
+    #[serde(default)]
+    pub confirm: bool,
+    /// With `confirm`: the dry run's `plan_id`; refused if the plan changed.
+    #[serde(default)]
+    pub plan_id: Option<String>,
+    /// Only this student.
+    #[serde(default)]
+    pub student: Option<u64>,
+}
+
+/// Per-question scores for a classic quiz, planned or sent.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct QuizPublishReport {
+    pub key: AssignmentKey,
+    pub dry_run: bool,
+    /// Pass back with `confirm` to send exactly this.
+    pub plan_id: String,
+    /// Scores to send, already on the quiz's own scale.
+    pub rows: Vec<QuestionRow>,
+    /// Students whose scores would be sent.
+    pub students: usize,
+    /// Graded here but not sendable, with the reason.
+    pub skipped: Vec<(String, String)>,
+    /// Questions worth a different number of points on Canvas than in the
+    /// rubric, whose scores are scaled to Canvas.
+    pub scaled: Vec<String>,
+    /// After a send: students whose scores Canvas took.
+    pub sent: Option<usize>,
+    /// After a send: students Canvas refused, with its answer.
+    pub failed: Vec<(String, String)>,
+}
+
 /// A quiz's reference answers (`quiz/key.toml`).
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct QuizKey {

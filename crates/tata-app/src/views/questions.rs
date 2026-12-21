@@ -14,7 +14,10 @@ use gpui_kit::{
     Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window,
     div, prelude::FluentBuilder, px,
 };
-use tata_service::{AssignmentKey, QuestionAnswer, QuestionReview};
+use tata_core::workspace::Source;
+use tata_service::{
+    AssignmentKey, QuestionAnswer, QuestionReview, QuizPublishOptions, QuizPublishReport,
+};
 
 use crate::state::{AppState, run_io};
 
@@ -38,6 +41,10 @@ pub struct QuestionsView {
     show: Show,
     /// A version picked to compare answers within it; `None` is every one.
     version: Option<String>,
+    /// The last dry run (or send) of per-question scores to a classic quiz.
+    publish: Option<Result<QuizPublishReport, String>>,
+    /// A dry run or send on its way.
+    publishing: bool,
 }
 
 impl QuestionsView {
@@ -50,7 +57,73 @@ impl QuestionsView {
             loading: false,
             show: Show::default(),
             version: None,
+            publish: None,
+            publishing: false,
         }
+    }
+
+    /// The selected assignment's source, as the workspace has it.
+    fn source(&self, cx: &gpui_kit::App) -> Option<Source> {
+        let s = self.state.read(cx);
+        let (course_id, assignment_id) = s.selected?;
+        s.courses
+            .iter()
+            .find(|n| n.course.id == course_id)?
+            .assignments
+            .iter()
+            .find(|a| a.id == assignment_id)
+            .map(|a| a.source)
+    }
+
+    /// A dry run, or (with the dry run's plan id) the send itself.
+    fn publish(&mut self, key: AssignmentKey, plan_id: Option<String>, cx: &mut Context<Self>) {
+        let Some(service) = self.state.read(cx).service.clone() else {
+            return;
+        };
+        self.publishing = true;
+        cx.notify();
+        let options = QuizPublishOptions {
+            confirm: plan_id.is_some(),
+            plan_id,
+            student: None,
+        };
+        run_io(
+            cx,
+            async move {
+                service
+                    .publish_quiz_questions(key, &options)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |view: &mut Self, report, cx| {
+                view.publishing = false;
+                if let Ok(r) = &report
+                    && let Some(sent) = r.sent
+                {
+                    let failed = r.failed.len();
+                    view.state.update(cx, |s, cx| {
+                        s.toast(
+                            ely_core::feedback::Toast::new(format!(
+                                "Sent {sent} student(s)' question scores"
+                            ))
+                            .body(if failed == 0 {
+                                "Canvas totals each attempt from its questions.".to_owned()
+                            } else {
+                                format!("{failed} failed; see the list on the Questions tab.")
+                            })
+                            .severity(if failed == 0 {
+                                ely_core::primitives::Severity::Success
+                            } else {
+                                ely_core::primitives::Severity::Warning
+                            }),
+                            cx,
+                        );
+                    });
+                }
+                view.publish = Some(report);
+                cx.notify();
+            },
+        );
     }
 
     fn key(&self, cx: &gpui_kit::App) -> Option<AssignmentKey> {
@@ -139,6 +212,7 @@ impl Render for QuestionsView {
             .flex_col()
             .gap_4()
             .child(question_bar(&review, cx))
+            .child(canvas_card(self, key, self.source(cx).as_ref(), cx))
             .child(prompt_card(&review, self.version.as_deref(), cx))
             .when(review.graded_by.is_empty(), |d| {
                 d.child(Caption::new(format!(
@@ -158,6 +232,105 @@ impl Render for QuestionsView {
                 d.child(Caption::new("No answer matches this filter."))
             })
     }
+}
+
+/// Where per-question scores go on Canvas: sent to a classic quiz after a
+/// dry run, or exported for a New Quiz.
+fn canvas_card(
+    view: &QuestionsView,
+    key: AssignmentKey,
+    source: Option<&Source>,
+    cx: &Context<QuestionsView>,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let card = div()
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .rounded(theme.radius(Radius::Md))
+        .bg(theme.colors.surface);
+    let Some(Source::Quiz {
+        quiz_id: Some(_), ..
+    }) = source
+    else {
+        return card.child(Caption::new(
+            "Canvas takes no per-question scores for a New Quiz through its API. Export (in the \
+             header) writes quiz-questions.csv with each question's points and comment, to enter \
+             in the quiz's grader.",
+        ));
+    };
+    let check = Button::new("quiz-publish-check", "Check what would be sent")
+        .icon(IconName::Eye)
+        .size(ControlSize::Sm)
+        .variant(ButtonVariant::Secondary)
+        .loading(view.publishing)
+        .on_click(cx.listener(move |view, _, _, cx| view.publish(key, None, cx)));
+    let mut card = card
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child("Question scores on Canvas"),
+        )
+        .child(Caption::new(
+            "Each graded question's score and comment go to the student's quiz attempt; Canvas \
+             totals the attempt. Nothing is sent until you confirm the dry run.",
+        ))
+        .child(div().flex().gap_2().child(check));
+    match &view.publish {
+        None => {}
+        Some(Err(e)) => {
+            card = card.child(
+                div()
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .text_color(theme.colors.danger)
+                    .child(e.clone()),
+            );
+        }
+        Some(Ok(r)) => {
+            card = card
+                .children(
+                    r.scaled
+                        .iter()
+                        .map(|n| Caption::new(format!("Scaled: {n}."))),
+                )
+                .children(
+                    r.skipped
+                        .iter()
+                        .map(|(name, why)| Caption::new(format!("Skipped {name}: {why}."))),
+                )
+                .children(
+                    r.failed
+                        .iter()
+                        .map(|(name, why)| Caption::new(format!("Failed {name}: {why}"))),
+                );
+            if r.sent.is_none() && r.students > 0 {
+                let plan = r.plan_id.clone();
+                card = card.child(
+                    div().flex().child(
+                        Button::new(
+                            "quiz-publish-send",
+                            format!(
+                                "Send {} score(s) for {} student(s)",
+                                r.rows.len(),
+                                r.students
+                            ),
+                        )
+                        .icon(IconName::Upload)
+                        .size(ControlSize::Sm)
+                        .variant(ButtonVariant::Primary)
+                        .loading(view.publishing)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.publish(key, Some(plan.clone()), cx);
+                        })),
+                    ),
+                );
+            } else if r.sent.is_none() {
+                card = card.child(Caption::new("Nothing to send."));
+            }
+        }
+    }
+    card
 }
 
 /// One button per question, the current one raised.

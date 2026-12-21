@@ -696,6 +696,20 @@ enum QuizAction {
         /// The exported CSV.
         file: PathBuf,
     },
+    /// Send each student's per-question scores and comments to a classic
+    /// quiz (Canvas totals them). A dry run unless --yes with its plan id.
+    Publish {
+        target: AssignmentKey,
+        /// Send the dry run's plan, named by its id.
+        #[arg(long, requires = "plan")]
+        yes: bool,
+        /// The plan id the dry run printed.
+        #[arg(long)]
+        plan: Option<String>,
+        /// Only this student.
+        #[arg(long)]
+        student: Option<u64>,
+    },
     /// One question across the class: each student's answer and their grade
     /// on it.
     Question {
@@ -1339,6 +1353,33 @@ fn course_or_assignment(target: &str) -> anyhow::Result<(u64, Option<AssignmentK
         anyhow::anyhow!("expected a course id or <course id>/<assignment id>, got '{target}'")
     })?;
     Ok((id, None))
+}
+
+fn print_quiz_publish(target: AssignmentKey, r: &tata_service::QuizPublishReport) {
+    for note in &r.scaled {
+        println!("Scaled: {note}.");
+    }
+    for (name, why) in &r.skipped {
+        println!("Skipped {name}: {why}.");
+    }
+    if let Some(sent) = r.sent {
+        println!("Sent {sent} student(s)' question scores; Canvas totals each attempt.");
+        for (name, why) in &r.failed {
+            println!("Failed {name}: {why}");
+        }
+        return;
+    }
+    let questions = r.rows.len();
+    println!(
+        "Dry run: {questions} question score(s) for {} student(s). Nothing was sent.",
+        r.students
+    );
+    if r.students > 0 {
+        println!(
+            "Send: tata quiz publish {target} --yes --plan {}",
+            r.plan_id
+        );
+    }
 }
 
 fn print_question(q: &tata_service::QuestionReview) {
@@ -2102,6 +2143,24 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     println!("{:>8}  {}{notes}", t.id, t.title);
                 }
             })?;
+        }
+        Command::Quiz {
+            action:
+                QuizAction::Publish {
+                    target,
+                    yes,
+                    plan,
+                    student,
+                },
+        } => {
+            let service = open(&root, Source::Cli)?;
+            let options = tata_service::QuizPublishOptions {
+                confirm: yes,
+                plan_id: plan,
+                student,
+            };
+            let report = service.publish_quiz_questions(target, &options).await?;
+            emit(json, &report, |r| print_quiz_publish(target, r))?;
         }
         Command::Quiz {
             action: QuizAction::Question { target, label },

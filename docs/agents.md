@@ -20,6 +20,7 @@ tata discussion link 12345/67890 555      # grade an assignment from topic 555's
 tata quiz import 12345/67890 report.csv   # a quiz's answers from its Student Analysis export
 tata quiz key 12345/67890                 # write quiz/key.toml to fill in; list what is missing
 tata quiz question 12345/67890 Q3         # every student's answer to Q3, with their grade on it
+tata quiz publish 12345/67890             # classic quiz: dry run of per-question scores and comments
 tata discussion import 12345 555          # an ungraded topic, imported as 12345/555 (never published)
 tata discussion participation 12345/67890 # posts, replies, words, late, and whether each student meets the requirements
 tata discussion thread 12345/67890 --student 777   # the whole topic, that student's entries marked
@@ -122,6 +123,7 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `import_assignment` | write | Add a Canvas assignment to the workspace (graded discussions and quizzes are detected) |
 | `list_canvas_discussions` | read (Canvas) | A course's discussion topics and which assignments use them |
 | `link_discussion` | write | Grade an assignment from a discussion topic's posts, or unlink it |
+| `publish_quiz_questions` | write | Classic quiz: per-question scores and comments, dry run then confirmed with its plan id |
 | `quiz_question` | read | One question across the class, with each student's answer and ratings |
 | `quiz_key` | write | Write the reference-answer file to fill in, and list what is missing |
 | `import_quiz_report` | write | A quiz's questions and answers from its Student Analysis CSV |
