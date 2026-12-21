@@ -30,6 +30,10 @@ pub struct GradeRecord {
     pub completion_tokens: u64,
     #[serde(default)]
     pub images_dropped: usize,
+    /// For a quiz graded per question: each question's input hash, so an
+    /// unchanged question keeps its grade.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub parts: std::collections::BTreeMap<String, String>,
 }
 
 /// Everything shared by all students of one grading run.
@@ -42,6 +46,8 @@ struct Job {
     hooks: HookRunner,
     /// Hash of the shared inputs; each student adds their own files.
     base_hash: String,
+    /// A quiz whose rubric groups criteria by question: graded per question.
+    quiz: Option<crate::quiz::QuizJob>,
 }
 
 pub(crate) async fn run(
@@ -196,7 +202,9 @@ fn prepare(
     }
 
     let key = pipeline.secrets.provider_key(&provider);
+    let quiz = crate::quiz::QuizJob::new(assignment, &rubric, &provider, key.as_ref())?;
     Ok(Job {
+        quiz,
         grader: Grader::new(provider, key, &rubric)?,
         rubric,
         system_prompt,
@@ -343,6 +351,7 @@ pub(crate) fn adopt(
             prompt_tokens: 0,
             completion_tokens: 0,
             images_dropped: 0,
+            parts: std::collections::BTreeMap::new(),
         };
         pipeline
             .store
@@ -361,6 +370,9 @@ async fn grade_one(
     force: bool,
 ) -> Result<(ItemStatus, Usage), PipelineError> {
     let student = std::fs::read_to_string(markdown_path).map_err(io_err(markdown_path))?;
+    if let Some(quiz) = &job.quiz {
+        return grade_quiz(pipeline, assignment, job, quiz, student_id, &student, force).await;
+    }
     let (hash, images) = student_hash(pipeline, assignment, job, student_id, markdown_path)?;
     // A stub from a failed conversion has nothing to grade; a 0 with invented
     // feedback would hide the real problem.
@@ -432,11 +444,72 @@ async fn grade_one(
         prompt_tokens: output.usage.prompt_tokens,
         completion_tokens: output.usage.completion_tokens,
         images_dropped: output.images_dropped,
+        parts: std::collections::BTreeMap::new(),
     };
     pipeline
         .store
         .record_ok(assignment.id, student_id, StoreStage::Grade, &hash, &record)?;
     Ok((ItemStatus::Done { detail }, output.usage))
+}
+
+/// A quiz graded per question (see [`crate::quiz`]), recorded like any grade.
+async fn grade_quiz(
+    pipeline: &Pipeline,
+    assignment: &Assignment,
+    job: &Job,
+    quiz: &crate::quiz::QuizJob,
+    student_id: u64,
+    markdown: &str,
+    force: bool,
+) -> Result<(ItemStatus, Usage), PipelineError> {
+    use crate::quiz::Outcome;
+    let shared = crate::quiz::Shared {
+        system_prompt: &job.system_prompt,
+        base_hash: &job.base_hash,
+    };
+    let outcome = crate::quiz::grade_student(
+        pipeline, assignment, &shared, quiz, student_id, markdown, force,
+    )
+    .await?;
+    let store = &pipeline.store;
+    match outcome {
+        Outcome::Cached => Ok((ItemStatus::Cached, Usage::default())),
+        Outcome::Failed {
+            hash,
+            message,
+            usage,
+        } => {
+            let message = format!("student {student_id}: {message}");
+            store.record_error(
+                assignment.id,
+                student_id,
+                StoreStage::Grade,
+                &hash,
+                &message,
+            )?;
+            Ok((ItemStatus::Failed(message), usage))
+        }
+        Outcome::Graded {
+            hash,
+            response,
+            parts,
+            usage,
+        } => {
+            let response = apply_after_hook(job, assignment.id, student_id, response).await?;
+            let detail = tata_core::score::score(&job.rubric, &response)
+                .ok()
+                .map(|r| format!("{:.1}/{:.1}", r.total, r.max));
+            let record = GradeRecord {
+                response,
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                images_dropped: 0,
+                parts,
+            };
+            store.record_ok(assignment.id, student_id, StoreStage::Grade, &hash, &record)?;
+            Ok((ItemStatus::Done { detail }, usage))
+        }
+    }
 }
 
 /// Lets `before_grade_submission` hooks rewrite the model input.

@@ -11,8 +11,8 @@ use ely_core::{
     typography::Caption,
 };
 use gpui_kit::{
-    Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
 use tata_core::workspace::{Assignment, Source};
 use tata_service::{AssignmentKey, CanvasDiscussion};
@@ -177,7 +177,22 @@ impl Render for SourceView {
             ));
         }
         if matches!(assignment.source, Source::Quiz { .. }) {
-            return card;
+            let state = self.state.clone();
+            return card
+                .child(Caption::new(
+                    "Each answer is graded on its own when the rubric groups criteria by question \
+                     (question = \"Q1\"), with the reference written for the version the student \
+                     saw.",
+                ))
+                .child(
+                    div().flex().child(
+                        Button::new("quiz-key", "Reference answers…")
+                            .icon(IconName::FileText)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ely_core::theme::ControlSize::Sm)
+                            .on_click(move |_, _, cx| open_key(&state, key, cx)),
+                    ),
+                );
         }
         let picker = match topics {
             None => Caption::new("Reading the course's discussions…").into_any_element(),
@@ -228,5 +243,39 @@ impl Render for SourceView {
                 )
             },
         )
+    }
+}
+
+/// Writes the quiz's key file when missing, opens it, and says what is still
+/// without a reference.
+fn open_key(state: &Entity<AppState>, key: AssignmentKey, cx: &mut App) {
+    let Some(service) = state.read(cx).service.clone() else {
+        return;
+    };
+    match service.quiz_key(key) {
+        Ok(k) => {
+            cx.open_with_system(std::path::Path::new(&k.path));
+            let body = if k.missing.is_empty() {
+                "Every question has a reference answer.".to_owned()
+            } else {
+                format!(
+                    "No reference yet for {}; those are graded from the rubric alone.",
+                    k.missing.join(", ")
+                )
+            };
+            state.update(cx, |s, cx| {
+                s.toast(
+                    Toast::new(if k.created {
+                        "Key file written: fill in the answers"
+                    } else {
+                        "Key file opened"
+                    })
+                    .body(body)
+                    .severity(Severity::Info),
+                    cx,
+                );
+            });
+        }
+        Err(e) => state.update(cx, |s, cx| s.fail(&e.to_string(), cx)),
     }
 }

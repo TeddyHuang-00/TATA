@@ -14,6 +14,7 @@ mod convert;
 mod fetch;
 mod grade;
 pub mod hooks;
+mod quiz;
 mod score;
 
 use std::{

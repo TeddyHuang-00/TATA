@@ -201,6 +201,19 @@ pub struct QuizImport {
     pub blank_answers: usize,
 }
 
+/// A quiz's reference answers (`quiz/key.toml`).
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct QuizKey {
+    pub key: AssignmentKey,
+    /// The key file, to edit.
+    pub path: String,
+    /// It was just written from the questions, with every answer blank.
+    pub created: bool,
+    /// Questions (and versions, as `Q1 (item id)`) with no answer yet; they
+    /// are graded from the rubric alone.
+    pub missing: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct QuizQuestion {
     /// `Q1`, `Q2`, …

@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub const QUESTIONS_FILE: &str = "quiz/questions.json";
 /// One student's answers, in their raw folder.
 pub const FILE: &str = "quiz.json";
+/// Reference answers for grading, relative to the assignment's folder.
+pub const KEY_FILE: &str = "quiz/key.toml";
 /// Marks the start of a question's section in a converted submission:
 /// `<!-- tata:question Q3 -->`.
 pub const QUESTION_MARK: &str = "<!-- tata:question ";
@@ -130,6 +132,149 @@ pub fn variants_by_item(questions: &Questions) -> BTreeMap<&str, (&Slot, &Varian
         .collect()
 }
 
+/// Reference answers (`quiz/key.toml`): one per question, and optionally
+/// one per version of it.
+///
+/// ```toml
+/// [[question]]
+/// label = "Q1"
+/// answer = "What every version should cover."
+/// [[question.version]]
+/// item = "1221367"
+/// answer = "What this version's answer looks like."
+/// ```
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Key {
+    #[serde(default)]
+    pub question: Vec<KeyQuestion>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyQuestion {
+    pub label: String,
+    #[serde(default)]
+    pub answer: String,
+    #[serde(default)]
+    pub version: Vec<KeyVersion>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyVersion {
+    pub item: String,
+    #[serde(default)]
+    pub answer: String,
+}
+
+impl Key {
+    /// The assignment's key (`quiz/key.toml` in `dir`): empty when there is
+    /// none, an error when it does not parse.
+    pub fn read(dir: &std::path::Path) -> Result<Self, String> {
+        let path = dir.join(KEY_FILE);
+        std::fs::read_to_string(&path).map_or_else(
+            |_| Ok(Self::default()),
+            |text| {
+                toml::from_str(&text).map_err(|e| format!("{}: {}", path.display(), e.message()))
+            },
+        )
+    }
+
+    /// The reference for `label` as the student saw it (`item`): the
+    /// question's answer, then the version's; `None` when both are blank.
+    pub fn answer_for(&self, label: &str, item: &str) -> Option<String> {
+        let question = self.question.iter().find(|q| q.label == label)?;
+        let version = question
+            .version
+            .iter()
+            .find(|v| v.item == item)
+            .map_or("", |v| v.answer.trim());
+        let parts: Vec<&str> = [question.answer.trim(), version]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
+    /// What has no answer written yet: a question as a whole (`Q2`), or
+    /// the versions of it still missing one (`Q1 (1001)`).
+    pub fn gaps(&self, questions: &Questions) -> Vec<String> {
+        let mut out = Vec::new();
+        for slot in &questions.slots {
+            let missing: Vec<&str> = slot
+                .variants
+                .iter()
+                .filter(|v| self.answer_for(&slot.label, &v.item_id).is_none())
+                .map(|v| v.item_id.as_str())
+                .collect();
+            if missing.len() == slot.variants.len() {
+                out.push(slot.label.clone());
+            } else {
+                out.extend(
+                    missing
+                        .iter()
+                        .map(|item| format!("{} ({item})", slot.label)),
+                );
+            }
+        }
+        out
+    }
+}
+
+/// A key to fill in: every question, and for a question with several
+/// versions, each version with the start of its text as a reminder.
+pub fn key_skeleton(questions: &Questions) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::from(
+        "# Reference answers for grading. Write what a full answer covers; the model treats\n\
+         # it as one acceptable answer, not the only one. A question's answer applies to all\n\
+         # of its versions; a version's answer is added for that version only.\n",
+    );
+    for slot in &questions.slots {
+        let _ = write!(
+            out,
+            "\n[[question]]\nlabel = \"{}\"\nanswer = \"\"\"\n\"\"\"\n",
+            slot.label
+        );
+        if slot.variants.len() < 2 {
+            continue;
+        }
+        for variant in &slot.variants {
+            let text: String = strip_tags(&variant.prompt)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(90)
+                .collect();
+            let _ = write!(
+                out,
+                "\n[[question.version]]\n# {text}…\nitem = \"{}\"\nanswer = \"\"\"\n\"\"\"\n",
+                variant.item_id
+            );
+        }
+    }
+    out
+}
+
+fn strip_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                out.push(' ');
+            }
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
@@ -173,5 +318,73 @@ mod tests {
         assert!(a.is_blank());
         a.answer = Some("x".into());
         assert!(!a.is_blank());
+    }
+
+    #[test]
+    fn a_key_combines_the_question_and_the_version() {
+        let questions = Questions {
+            title: "Midterm".into(),
+            slots: vec![
+                Slot {
+                    label: "Q1".into(),
+                    points: None,
+                    variants: vec![
+                        Variant {
+                            item_id: "101".into(),
+                            kind: "essay".into(),
+                            prompt: "<p>RouteGuard predicts late deliveries.</p>".into(),
+                        },
+                        Variant {
+                            item_id: "102".into(),
+                            kind: "essay".into(),
+                            prompt: "FactoryGuard".into(),
+                        },
+                    ],
+                },
+                Slot {
+                    label: "Q2".into(),
+                    points: None,
+                    variants: vec![Variant {
+                        item_id: "103".into(),
+                        kind: "essay".into(),
+                        prompt: "Two".into(),
+                    }],
+                },
+            ],
+        };
+        let skeleton = key_skeleton(&questions);
+        let empty: Key = toml::from_str(&skeleton).unwrap();
+        assert_eq!(empty.question.len(), 2);
+        assert_eq!(empty.question[0].version.len(), 2);
+        assert!(
+            skeleton.contains("# RouteGuard predicts late deliveries."),
+            "{skeleton}"
+        );
+        assert_eq!(
+            empty.gaps(&questions),
+            ["Q1", "Q2"],
+            "nothing is written yet"
+        );
+
+        let key: Key = toml::from_str(
+            "[[question]]\nlabel = 'Q1'\nanswer = 'Name a measure.'\n\
+             [[question.version]]\nitem = '101'\nanswer = 'On-time rate.'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            key.answer_for("Q1", "101").as_deref(),
+            Some("Name a measure.\n\nOn-time rate.")
+        );
+        assert_eq!(
+            key.answer_for("Q1", "102").as_deref(),
+            Some("Name a measure.")
+        );
+        assert_eq!(key.answer_for("Q2", "103"), None);
+        assert_eq!(key.gaps(&questions), ["Q2"]);
+        let one_version: Key = toml::from_str(
+            "[[question]]\nlabel = 'Q1'\n[[question.version]]\nitem = '101'\nanswer = 'x'\n",
+        )
+        .unwrap();
+        assert_eq!(one_version.gaps(&questions), ["Q1 (102)", "Q2"]);
     }
 }

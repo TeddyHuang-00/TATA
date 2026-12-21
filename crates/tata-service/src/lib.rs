@@ -328,6 +328,36 @@ impl Service {
         })
     }
 
+    /// The quiz's reference answers: written as a skeleton (every question
+    /// and version, answers blank) when there is none yet, then checked for
+    /// what is still missing.
+    pub fn quiz_key(&self, key: AssignmentKey) -> Result<QuizKey> {
+        use tata_core::quiz::{self, Key, Questions};
+        let assignment = self.assignment(key)?;
+        let questions: Questions =
+            std::fs::read_to_string(assignment.dir.join(quiz::QUESTIONS_FILE))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .ok_or_else(|| {
+                    ServiceError::Invalid(format!(
+                        "{key} has no quiz questions yet; import the quiz report first"
+                    ))
+                })?;
+        let path = assignment.dir.join(quiz::KEY_FILE);
+        let created = !path.exists();
+        if created {
+            std::fs::write(&path, quiz::key_skeleton(&questions))
+                .map_err(|e| ServiceError::Invalid(format!("{}: {e}", path.display())))?;
+        }
+        let parsed = Key::read(&assignment.dir).map_err(ServiceError::Invalid)?;
+        Ok(QuizKey {
+            key,
+            path: path.display().to_string(),
+            created,
+            missing: parsed.gaps(&questions),
+        })
+    }
+
     /// How each student took part in a discussion assignment, from the last
     /// fetch: posts, replies, words, lateness, and whether they meet the
     /// `discussion.*` requirements.

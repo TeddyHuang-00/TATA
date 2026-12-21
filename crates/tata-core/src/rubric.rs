@@ -285,6 +285,21 @@ pub struct Criterion {
     pub each: Option<Each>,
 }
 
+/// The question a criterion belongs to: its own `question`, else read from
+/// a name like `"Q3.1 …"` (older rubrics).
+pub fn question_label(question: Option<&str>, name: &str) -> Option<String> {
+    if let Some(q) = question.map(str::trim).filter(|q| !q.is_empty()) {
+        return Some(q.to_owned());
+    }
+    let rest = name.trim().strip_prefix('Q')?;
+    let digits_end = rest.find(|c: char| !c.is_ascii_digit())?;
+    if digits_end == 0 || !rest[digits_end..].starts_with('.') {
+        return None;
+    }
+    let n: u32 = rest[..digits_end].parse().ok()?;
+    Some(format!("Q{n}"))
+}
+
 /// How a criterion rates items one by one; see the module docs.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -344,6 +359,11 @@ impl Each {
 }
 
 impl Criterion {
+    /// The question this criterion belongs to, if any.
+    pub fn question_label(&self) -> Option<String> {
+        question_label(self.question.as_deref(), &self.name)
+    }
+
     /// The level that `item_ratings` (labels; unknown ones ignored) combine
     /// to under [`Each`]; the lowest level when nothing counts. `None` for a
     /// criterion that does not rate items.

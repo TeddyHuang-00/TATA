@@ -148,25 +148,11 @@ pub fn score(rubric: &Rubric, response: &GradeResponse) -> Result<ScoreReport, S
 }
 
 /// Question number of an exam criterion named like `"Q3.1 …"`.
-fn question_number(name: &str) -> Option<u32> {
-    let rest = name.trim().strip_prefix('Q')?;
-    let digits_end = rest.find(|c: char| !c.is_ascii_digit())?;
-    if digits_end == 0 || !rest[digits_end..].starts_with('.') {
-        return None;
-    }
-    rest[..digits_end].parse().ok()
-}
-
 impl ScoreRow {
     /// The question this row belongs to: the criterion's own, else read
     /// from a name like `"Q3.1 …"`.
     pub fn question_label(&self) -> Option<String> {
-        self.question
-            .as_deref()
-            .map(str::trim)
-            .filter(|q| !q.is_empty())
-            .map(str::to_owned)
-            .or_else(|| question_number(&self.name).map(|q| format!("Q{q}")))
+        crate::rubric::question_label(self.question.as_deref(), &self.name)
     }
 }
 
@@ -510,10 +496,15 @@ mod tests {
 
     #[test]
     fn question_number_parsing() {
-        assert_eq!(question_number("Q12.3 x"), Some(12));
-        assert_eq!(question_number(" Q1. x"), Some(1));
-        assert_eq!(question_number("Q.1"), None);
-        assert_eq!(question_number("Quality"), None);
-        assert_eq!(question_number("Q3 x"), None);
+        use crate::rubric::question_label;
+        assert_eq!(question_label(None, "Q12.3 x").as_deref(), Some("Q12"));
+        assert_eq!(question_label(None, " Q1. x").as_deref(), Some("Q1"));
+        assert_eq!(question_label(None, "Q.1"), None);
+        assert_eq!(question_label(None, "Quality"), None);
+        assert_eq!(question_label(None, "Q3 x"), None);
+        assert_eq!(
+            question_label(Some(" Q4 "), "Q3.1 x").as_deref(),
+            Some("Q4")
+        );
     }
 }

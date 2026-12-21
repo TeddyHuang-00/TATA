@@ -4402,3 +4402,178 @@ fn a_quiz_report_replaces_every_students_answers() {
     assert_eq!(again.students, 1);
     assert!(!lab.raw_dir().join("10").exists());
 }
+
+#[tokio::test]
+async fn a_quiz_is_graded_one_question_at_a_time() {
+    use wiremock::matchers::body_string_contains;
+
+    let (dir, _llm, service) = fixture().await;
+    // A model that answers whichever question it is asked about.
+    let model = MockServer::start().await;
+    for (slug, rating) in [
+        ("defines_an_agent", "correct"),
+        ("names_a_sensor", "incorrect"),
+    ] {
+        let reply = json!({slug: {"chain_of_thought": "…", "rating": rating, "feedback": null}});
+        Mock::given(path("/v1/chat/completions"))
+            .and(body_string_contains(format!("\\\"{slug}\\\"")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"finish_reason": "stop", "message": {"content": reply.to_string()}}]
+            })))
+            .mount(&model)
+            .await;
+    }
+    let ws = Workspace::open(dir.path()).unwrap();
+    std::fs::write(
+        ws.library_path(LibraryKind::Provider, "quizmock"),
+        format!(
+            "base_url = '{}/v1'\nmodel = 'm'\nmode = 'json'\n",
+            model.uri()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        ws.library_path(LibraryKind::Rubric, "quiz"),
+        "[[criterion]]\nname = 'Defines an agent'\nquestion = 'Q1'\ndesc = 'd'\nrating = 'binary'\npts = 4\n\
+         [[criterion]]\nname = 'Names a sensor'\nquestion = 'Q2'\ndesc = 'd'\nrating = 'binary'\npts = 2\n",
+    )
+    .unwrap();
+    let lab = ws.assignments(&ws.course(1).unwrap()).unwrap().remove(0);
+    std::fs::remove_dir_all(lab.raw_dir()).unwrap();
+    let csv = dir.path().join("report.csv");
+    let report = |ada_two: &str| {
+        format!(
+            "Name,ID,SectionIDs,SectionNames,Submitted,ElapsedTime,Attempt,\
+             ItemID,ItemType,Agent A,EarnedPoints,Status,ItemID,ItemType,Agent B,EarnedPoints,Status,\
+             ItemID,ItemType,Sensor,EarnedPoints,Status,NumberOfCorrect,NumberOfIncorrect,NoResponse,\
+             PointsPossible,OverallScore\n\
+             Ada Lovelace,10,1,S,,1,1,1,essay,It acts,,Not Graded,2,essay,,,Not Attempted,\
+             3,essay,{ada_two},,{},0,0,0,6,0\n\
+             Alan Turing,11,1,S,,1,1,1,essay,,,Not Attempted,2,essay,It senses,,Not Graded,\
+             3,essay,Camera,,Not Graded,0,0,0,6,0\n",
+            if ada_two.is_empty() {
+                "No Answer"
+            } else {
+                "Not Graded"
+            }
+        )
+    };
+    std::fs::write(&csv, report("")).unwrap();
+    service.import_quiz_report(KEY, &csv).unwrap();
+    std::fs::write(
+        lab.dir.join("quiz/key.toml"),
+        "[[question]]\nlabel = 'Q1'\nanswer = 'Perceives and acts.'\n",
+    )
+    .unwrap();
+    service
+        .set_grading_setup(
+            KEY,
+            &SettingsPatch {
+                rubric: Some("quiz".into()),
+                provider: Some("quizmock".into()),
+                ..SettingsPatch::default()
+            },
+        )
+        .unwrap();
+    let sink: Sink = Arc::new(|_| {});
+    let run = || async {
+        service
+            .run(
+                KEY,
+                &[StageName::Convert, StageName::Grade],
+                RunOptions::default(),
+                &tokio_util::sync::CancellationToken::new(),
+                &sink,
+            )
+            .await
+            .unwrap()
+    };
+    let calls = || {
+        let model = &model;
+        async move { model.received_requests().await.unwrap_or_default().len() }
+    };
+
+    run().await;
+    // Ada's blank Q2 never reaches the model: 1 + 2 calls.
+    assert_eq!(calls().await, 3);
+    let ada = service.grade(KEY, 10).unwrap();
+    let rows: Vec<(&str, &str, Option<&str>)> = ada
+        .criteria
+        .iter()
+        .map(|c| {
+            (
+                c.criterion.as_str(),
+                c.rating.as_str(),
+                c.feedback.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("defines_an_agent", "correct", None),
+            ("names_a_sensor", "incorrect", Some("No answer submitted."))
+        ]
+    );
+    let first = model.received_requests().await.unwrap();
+    let asked_about_q1 = first
+        .iter()
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .find(|b| b.contains("defines_an_agent"))
+        .unwrap();
+    assert!(
+        asked_about_q1.contains("Perceives and acts."),
+        "the key is the reference"
+    );
+    assert!(
+        !asked_about_q1.contains("Camera"),
+        "only that question's answer is sent"
+    );
+
+    run().await;
+    assert_eq!(calls().await, 3, "nothing changed, nothing asked");
+
+    // Ada answers Q2 now: only that question is graded again.
+    std::fs::write(&csv, report("A thermometer")).unwrap();
+    service.import_quiz_report(KEY, &csv).unwrap();
+    run().await;
+    assert_eq!(calls().await, 4);
+    let ada = service.grade(KEY, 10).unwrap();
+    assert_eq!(ada.criteria[1].feedback, None);
+}
+
+#[test]
+fn a_quiz_key_is_written_to_fill_in_and_checked() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (dir, _llm, service) = rt.block_on(fixture());
+    let err = service.quiz_key(KEY).unwrap_err();
+    assert!(err.to_string().contains("import the quiz report"), "{err}");
+
+    let ws = Workspace::open(dir.path()).unwrap();
+    let lab = ws.assignments(&ws.course(1).unwrap()).unwrap().remove(0);
+    std::fs::remove_dir_all(lab.raw_dir()).unwrap();
+    let csv = dir.path().join("report.csv");
+    std::fs::write(
+        &csv,
+        "Name,ID,SectionIDs,SectionNames,Submitted,ElapsedTime,Attempt,\
+         ItemID,ItemType,One,EarnedPoints,Status,NumberOfCorrect,NumberOfIncorrect,NoResponse,\
+         PointsPossible,OverallScore\n\
+         Ada Lovelace,10,1,S,,1,1,1,essay,Mine,,Not Graded,0,0,0,1,0\n",
+    )
+    .unwrap();
+    service.import_quiz_report(KEY, &csv).unwrap();
+
+    let first = service.quiz_key(KEY).unwrap();
+    assert!(first.created);
+    assert_eq!(first.missing, ["Q1"]);
+    let path = std::path::PathBuf::from(&first.path);
+    let filled = std::fs::read_to_string(&path).unwrap().replacen(
+        "answer = \"\"\"\n\"\"\"",
+        "answer = \"Acts.\"",
+        1,
+    );
+    std::fs::write(&path, filled).unwrap();
+    let again = service.quiz_key(KEY).unwrap();
+    assert!(!again.created, "an existing key is never overwritten");
+    assert_eq!(again.missing, Vec::<String>::new());
+}

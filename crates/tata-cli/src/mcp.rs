@@ -598,6 +598,21 @@ impl TataMcp {
     }
 
     #[tool(
+        description = "A quiz's reference answers (quiz/key.toml in the assignment): written with every question and version (bank item) left blank when there is none, then checked. `missing` lists questions with no answer yet; they are graded from the rubric alone. Edit the file to fill it in: a question's answer applies to all its versions, a version's answer is added for that version.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn quiz_key(
+        &self,
+        Parameters(t): Parameters<Target>,
+    ) -> ToolResult<tata_service::QuizKey> {
+        ok(self.service.quiz_key(t.key()))
+    }
+
+    #[tool(
         description = "Save a quiz's questions and every student's answers from its Student Analysis CSV export (Canvas quiz → Reports; New Quizzes or classic), given as a path on this machine. Questions drawn from a bank become variants of one question (Q1, Q2, …). Students missing from the report lose their saved answers. Then run convert, grade, and score; grading takes one question at a time.",
         annotations(
             destructive_hint = false,

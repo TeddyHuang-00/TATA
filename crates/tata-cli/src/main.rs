@@ -692,6 +692,9 @@ enum QuizAction {
         /// The exported CSV.
         file: PathBuf,
     },
+    /// The reference answers (quiz/key.toml): written with every question
+    /// and version left blank when missing, then checked for gaps.
+    Key { target: AssignmentKey },
 }
 
 #[derive(Subcommand)]
@@ -2043,6 +2046,27 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                         format!("  [{}]", notes.join(", "))
                     };
                     println!("{:>8}  {}{notes}", t.id, t.title);
+                }
+            })?;
+        }
+        Command::Quiz {
+            action: QuizAction::Key { target },
+        } => {
+            let service = open(&root, Source::Cli)?;
+            let key = service.quiz_key(target)?;
+            emit(json, &key, |k| {
+                if k.created {
+                    println!("Wrote {} with every answer blank; fill it in.", k.path);
+                } else {
+                    println!("{}", k.path);
+                }
+                if k.missing.is_empty() {
+                    println!("Every question has a reference answer.");
+                } else {
+                    println!(
+                        "No reference yet (graded from the rubric alone): {}",
+                        k.missing.join(", ")
+                    );
                 }
             })?;
         }

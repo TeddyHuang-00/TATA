@@ -164,6 +164,7 @@ fn mcp_server_lists_and_calls_tools() {
         "link_discussion",
         "import_topic",
         "import_quiz_report",
+        "quiz_key",
         "discussion_participation",
         "discussion_thread",
     ] {
