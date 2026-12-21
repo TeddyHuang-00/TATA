@@ -83,6 +83,9 @@ pub enum WorkSource {
     Assignment,
     /// Posts in a discussion topic.
     Discussion { topic_id: u64 },
+    /// Posts in an ungraded discussion topic with no Canvas assignment: read
+    /// and graded here, never published.
+    Topic { topic_id: u64 },
     /// A quiz: classic when `quiz_id` is set, New Quizzes otherwise.
     Quiz {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,7 +99,18 @@ impl WorkSource {
         match self {
             Self::Assignment => "assignment",
             Self::Discussion { .. } => "discussion",
+            Self::Topic { .. } => "ungraded topic",
             Self::Quiz { .. } => "quiz",
+        }
+    }
+
+    /// What `assignment` collects, telling an ungraded topic apart.
+    pub fn of(assignment: &tata_core::workspace::Assignment) -> Self {
+        match assignment.source {
+            tata_core::workspace::Source::Discussion { topic_id } if assignment.standalone => {
+                Self::Topic { topic_id }
+            }
+            other => other.into(),
         }
     }
 }
@@ -116,7 +130,9 @@ impl From<WorkSource> for tata_core::workspace::Source {
     fn from(source: WorkSource) -> Self {
         match source {
             WorkSource::Assignment => Self::Submission,
-            WorkSource::Discussion { topic_id } => Self::Discussion { topic_id },
+            WorkSource::Discussion { topic_id } | WorkSource::Topic { topic_id } => {
+                Self::Discussion { topic_id }
+            }
             WorkSource::Quiz { quiz_id } => Self::Quiz { quiz_id },
         }
     }

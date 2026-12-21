@@ -4278,3 +4278,66 @@ fn participation_counts_what_each_student_wrote() {
     let err = service.discussion_thread(KEY, None).unwrap_err();
     assert!(err.to_string().contains("not been fetched"), "{err}");
 }
+
+#[tokio::test]
+async fn an_ungraded_topic_is_imported_on_its_own_and_never_published() {
+    use tata_service::WorkSource;
+    use wiremock::matchers::method;
+
+    let (dir, _llm, _) = fixture().await;
+    let canvas = MockServer::start().await;
+    std::fs::write(
+        dir.path().join("tata.toml"),
+        format!("[canvas]\nbase_url = '{}'\n", canvas.uri()),
+    )
+    .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!([{"id": 1, "name": "CS 1010"}])),
+        )
+        .mount(&canvas)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/courses/1/assignments"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": 3, "name": "Lab"}])))
+        .mount(&canvas)
+        .await;
+    for (id, body) in [
+        (7, json!({"id": 7, "title": "Introductions"})),
+        (8, json!({"id": 8, "title": "Graded", "assignment_id": 9})),
+        (3, json!({"id": 3, "title": "Same id"})),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/courses/1/discussion_topics/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&canvas)
+            .await;
+    }
+    let service = Service::open(dir.path(), Arc::new(TokenSecrets), Source::Cli).unwrap();
+
+    let err = service.import_topic(1, 8).await.unwrap_err();
+    assert!(err.to_string().contains("import 1/9 instead"), "{err}");
+    let err = service.import_topic(1, 3).await.unwrap_err();
+    assert!(err.to_string().contains("same id"), "{err}");
+
+    let topic = service.import_topic(1, 7).await.unwrap();
+    assert_eq!(topic.source, WorkSource::Topic { topic_id: 7 });
+    let key = topic.key;
+    assert_eq!(key.assignment_id, 7);
+    assert_eq!(service.assignment_status(key).unwrap().source, topic.source);
+    assert_eq!(
+        service.grading_setup(key).unwrap().prompts,
+        ["system", "discussion"]
+    );
+    let again = service.import_topic(1, 7).await.unwrap();
+    assert_eq!(again.key, key, "importing again keeps it");
+
+    let err = service
+        .publish_grades(key, tata_service::PublishOptions::default())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no Canvas assignment"), "{err}");
+    let err = service.link_discussion(key, None).await.unwrap_err();
+    assert!(err.to_string().contains("no Canvas assignment"), "{err}");
+}

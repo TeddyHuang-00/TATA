@@ -197,6 +197,33 @@ impl Plan {
     }
 }
 
+/// Reads a discussion: who wrote what, and the whole thread. Its
+/// submissions are the assignment's, or for a topic with no Canvas
+/// assignment, the course's students (a first post is a submission).
+async fn discussion_plans(
+    client: &CanvasClient,
+    assignment: &Assignment,
+    topic_id: u64,
+    description: Option<&str>,
+) -> Result<(Vec<Submission>, Vec<Plan>), FetchError> {
+    let thread = crate::discussion::Thread::read(client, assignment.course_id, topic_id).await?;
+    let submissions = if assignment.standalone {
+        thread.submissions(&client.students(assignment.course_id).await?)
+    } else {
+        client
+            .submissions(assignment.course_id, assignment.id)
+            .await?
+    };
+    let instructions = thread.instructions(description);
+    save_description(&assignment.dir, Some(&instructions)).await?;
+    save_thread(&assignment.dir, &thread).await?;
+    let plans = submissions
+        .iter()
+        .map(|s| Plan::discussion(s, &thread))
+        .collect();
+    Ok((submissions, plans))
+}
+
 /// Fetches every submission of `assignment` into its `raw/` folder.
 ///
 /// `on_event` is called from the fetching task as each student finishes.
@@ -210,33 +237,34 @@ pub async fn fetch_assignment(
     cancel: &CancellationToken,
     on_event: impl Fn(FetchEvent) + Sync,
 ) -> Result<FetchSummary, FetchError> {
-    let details = client
-        .assignment(assignment.course_id, assignment.id)
+    // A topic with no Canvas assignment has no assignment to read: its
+    // students are the course's, and a first post is a submission.
+    let details = if assignment.standalone {
+        None
+    } else {
+        let details = client
+            .assignment(assignment.course_id, assignment.id)
+            .await?;
+        save_attached_rubric(
+            &assignment.dir,
+            crate::rubric::CanvasRubric::attached(&details).as_ref(),
+        )
         .await?;
-    save_attached_rubric(
-        &assignment.dir,
-        crate::rubric::CanvasRubric::attached(&details).as_ref(),
-    )
-    .await?;
+        Some(details)
+    };
+    let description = details.as_ref().and_then(|d| d.description.as_deref());
 
-    let submissions = client
-        .submissions(assignment.course_id, assignment.id)
-        .await?;
-    let plans: Vec<Plan> = match assignment.source {
+    let (submissions, plans): (Vec<Submission>, Vec<Plan>) = match assignment.source {
         WorkSource::Discussion { topic_id } => {
-            let thread =
-                crate::discussion::Thread::read(client, assignment.course_id, topic_id).await?;
-            let instructions = thread.instructions(details.description.as_deref());
-            save_description(&assignment.dir, Some(&instructions)).await?;
-            save_thread(&assignment.dir, &thread).await?;
-            submissions
-                .iter()
-                .map(|s| Plan::discussion(s, &thread))
-                .collect()
+            discussion_plans(client, assignment, topic_id, description).await?
         }
         WorkSource::Submission | WorkSource::Quiz { .. } => {
-            save_description(&assignment.dir, details.description.as_deref()).await?;
-            submissions.iter().map(Plan::new).collect()
+            save_description(&assignment.dir, description).await?;
+            let submissions = client
+                .submissions(assignment.course_id, assignment.id)
+                .await?;
+            let plans = submissions.iter().map(Plan::new).collect();
+            (submissions, plans)
         }
     };
     on_event(FetchEvent::Listed {
@@ -771,6 +799,60 @@ mod tests {
             .await;
         let (edited, _) = run(&f).await;
         assert_eq!((edited.downloaded, edited.unchanged), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_topic_without_an_assignment_reads_the_course_roster() {
+        let f = fixture().await;
+        let ws = Workspace::open(f.assignment.dir.ancestors().nth(3).unwrap()).unwrap();
+        let course = ws.course(f.assignment.course_id).unwrap();
+        let topic = ws.add_standalone_topic(&course, 5, "Week 1").unwrap();
+        assert!(topic.standalone);
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/users"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 10, "name": "Ada Lovelace"},
+                {"id": 12, "name": "Grace Hopper"}
+            ])))
+            .mount(&f.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/discussion_topics/5"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": 5, "title": "Week 1", "message": "<p>Talk.</p>"})),
+            )
+            .mount(&f.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/discussion_topics/5/view"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "participants": [{"id": 10, "display_name": "Ada Lovelace"}],
+                "view": [{"id": 1, "user_id": 10, "message": "<p>Hi</p>",
+                          "created_at": "2026-11-01T10:00:00Z"}]
+            })))
+            .mount(&f.server)
+            .await;
+        let summary = fetch_assignment(
+            &f.client,
+            &f.store,
+            &topic,
+            2,
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!((summary.downloaded, summary.no_submission), (1, 1));
+        let subs = f.store.submissions(5).unwrap();
+        let ada = subs.iter().find(|s| s.student_id == 10).unwrap();
+        assert_eq!(ada.submitted_at.as_deref(), Some("2026-11-01T10:00:00Z"));
+        assert!(
+            subs.iter()
+                .any(|s| s.student_id == 12 && s.submitted_at.is_none())
+        );
+        let description = std::fs::read_to_string(topic.dir.join(DESCRIPTION_FILE)).unwrap();
+        assert_eq!(description, "<h1>Week 1</h1>\n<p>Talk.</p>");
     }
 
     #[tokio::test]

@@ -753,6 +753,34 @@ impl AppState {
         self.import_next(fresh, cx);
     }
 
+    /// Imports a discussion topic no assignment grades (graded here, never
+    /// published).
+    pub fn import_topic(&mut self, course_id: u64, topic_id: u64, cx: &mut Context<Self>) {
+        let Some(service) = self.service.clone() else {
+            return;
+        };
+        if !self.importing.insert(topic_id) {
+            return;
+        }
+        cx.notify();
+        run_io(
+            cx,
+            async move {
+                service
+                    .import_topic(course_id, topic_id)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |state: &mut Self, result, cx| {
+                state.importing.remove(&topic_id);
+                if let Err(e) = result {
+                    state.fail(&e, cx);
+                }
+                state.reload(cx);
+            },
+        );
+    }
+
     fn import_next(&self, mut keys: VecDeque<tata_service::AssignmentKey>, cx: &Context<Self>) {
         let Some(key) = keys.pop_front() else {
             return;

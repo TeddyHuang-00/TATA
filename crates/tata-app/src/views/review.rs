@@ -265,6 +265,18 @@ impl ReviewView {
             self.canvas.rows = rows;
         }
         self.canvas.show(student);
+        // An ungraded topic has no Canvas assignment to read.
+        if self
+            .state
+            .read(cx)
+            .selected_assignment()
+            .is_some_and(|a| a.standalone)
+        {
+            self.canvas.loading = None;
+            self.canvas.rows_for = Some(class);
+            cx.notify();
+            return;
+        }
         cx.notify();
         run_io(
             cx,

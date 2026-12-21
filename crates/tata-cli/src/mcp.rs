@@ -177,6 +177,12 @@ struct AssignmentsParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct ImportTopicParams {
+    course_id: u64,
+    topic_id: u64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 #[expect(clippy::struct_field_names, reason = "Canvas id names")]
 struct ThreadParams {
     course_id: u64,
@@ -581,6 +587,21 @@ impl TataMcp {
             .canvas_discussions(p.course_id)
             .await
             .map(|discussions| Discussions { discussions }))
+    }
+
+    #[tool(
+        description = "Import a discussion topic that no Canvas assignment grades (an ungraded topic), under the topic's id as its assignment_id, to read participation and draft feedback. Nothing is ever published for it; operations that need a Canvas assignment refuse. A graded topic is imported through its assignment (import_assignment). Run fetch afterwards.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn import_topic(
+        &self,
+        Parameters(p): Parameters<ImportTopicParams>,
+    ) -> ToolResult<AssignmentInfo> {
+        ok(self.service.import_topic(p.course_id, p.topic_id).await)
     }
 
     #[tool(

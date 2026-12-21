@@ -170,6 +170,12 @@ impl Render for SourceView {
             )
             .child(div().text_size(theme.text_size(TextSize::Sm)).child(what));
 
+        if assignment.standalone {
+            return card.child(Caption::new(
+                "No Canvas assignment grades this topic: its grades and feedback stay here and \
+                 are never published.",
+            ));
+        }
         if matches!(assignment.source, Source::Quiz { .. }) {
             return card;
         }

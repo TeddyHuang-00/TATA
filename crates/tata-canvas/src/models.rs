@@ -335,7 +335,7 @@ impl Attachment {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[expect(clippy::struct_field_names, reason = "Canvas API field names")]
 pub struct Submission {
     pub user_id: u64,

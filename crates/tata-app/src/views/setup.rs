@@ -50,6 +50,8 @@ pub struct SetupView {
     courses: Option<Vec<models::Course>>,
     open_course: Option<u64>,
     assignments: Option<Result<Vec<models::Assignment>, String>>,
+    /// The open course's discussion topics no assignment grades.
+    topics: Vec<models::DiscussionTopic>,
     ollama: Ollama,
     /// API key field for the chosen cloud provider.
     provider_key: Entity<TextInput>,
@@ -126,6 +128,7 @@ impl SetupView {
             courses: None,
             open_course: None,
             assignments: None,
+            topics: Vec::new(),
             ollama: Ollama::Probing,
             provider_key,
             key_saved: None,
@@ -290,8 +293,23 @@ impl SetupView {
     fn open_course(&mut self, course_id: u64, cx: &mut Context<Self>) {
         self.open_course = Some(course_id);
         self.assignments = None;
+        self.topics.clear();
         cx.notify();
         let Ok(client) = self.client(cx) else { return };
+        let topics = client.clone();
+        run_io(
+            cx,
+            async move { topics.discussion_topics(course_id).await },
+            move |view: &mut Self, result, cx| {
+                // Listing topics is extra: a failure leaves the list empty.
+                if view.open_course == Some(course_id)
+                    && let Ok(all) = result
+                {
+                    view.topics = all.into_iter().filter(|t| !t.is_graded()).collect();
+                    cx.notify();
+                }
+            },
+        );
         run_io(
             cx,
             async move {
@@ -816,6 +834,7 @@ impl Render for SetupView {
                                 .gap_3()
                                 .children(import_all)
                                 .child(rows)
+                                .children(ungraded_topics(self, course.id, cx))
                                 .into_any_element()
                         }
                     });
@@ -858,6 +877,99 @@ impl Render for SetupView {
             )
             .into_any_element()
     }
+}
+
+/// Topics no assignment grades, which can be imported to read participation
+/// and draft feedback (never published).
+fn ungraded_topics(view: &SetupView, course_id: u64, cx: &App) -> Option<impl IntoElement> {
+    if view.topics.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let state = view.state.read(cx);
+    let imported: BTreeSet<u64> = state
+        .courses
+        .iter()
+        .filter(|n| n.course.id == course_id)
+        .flat_map(|n| &n.assignments)
+        .filter(|a| a.standalone)
+        .map(|a| a.id)
+        .collect();
+    let mut rows = div()
+        .flex()
+        .flex_col()
+        .rounded(theme.radius(Radius::Md))
+        .border_1()
+        .border_color(theme.colors.border);
+    for topic in &view.topics {
+        let done = imported.contains(&topic.id);
+        let busy = state.importing.contains(&topic.id);
+        let handle = view.state.clone();
+        let topic_id = topic.id;
+        rows = rows.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.colors.border)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme.text_size(TextSize::Sm))
+                        .child(topic.title.clone()),
+                )
+                .child(
+                    Button::new(
+                        SharedString::from(format!("import-topic-{topic_id}")),
+                        if done {
+                            "Imported"
+                        } else if busy {
+                            "Importing…"
+                        } else {
+                            "Import"
+                        },
+                    )
+                    .size(ControlSize::Sm)
+                    .icon(if done {
+                        IconName::Check
+                    } else {
+                        IconName::Plus
+                    })
+                    .variant(if done {
+                        ButtonVariant::Ghost
+                    } else {
+                        ButtonVariant::Secondary
+                    })
+                    .disabled(done || busy)
+                    .on_click(move |_, _, cx| {
+                        handle.update(cx, |s, cx| s.import_topic(course_id, topic_id, cx));
+                    }),
+                ),
+        );
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pt_2()
+            .child(
+                div()
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Ungraded discussions"),
+            )
+            .child(Caption::new(
+                "No assignment grades these. Import one to see who took part and draft \
+                 feedback; nothing is published for it.",
+            ))
+            .child(rows),
+    )
 }
 
 /// "Due 2026-11-01 · Discussion": when it is due, and what students hand in

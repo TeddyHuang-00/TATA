@@ -22,6 +22,34 @@ pub struct Thread {
 }
 
 impl Thread {
+    /// Submissions for a topic with no Canvas assignment: one per student,
+    /// submitted when they first wrote.
+    pub fn submissions(&self, students: &[crate::models::User]) -> Vec<crate::models::Submission> {
+        students
+            .iter()
+            .map(|user| {
+                let first = self
+                    .entries
+                    .iter()
+                    .filter(|e| e.user_id == Some(user.id))
+                    .filter_map(|e| e.created_at.clone())
+                    .min();
+                crate::models::Submission {
+                    user_id: user.id,
+                    user: Some(user.clone()),
+                    workflow_state: if first.is_some() {
+                        "submitted"
+                    } else {
+                        "unsubmitted"
+                    }
+                    .to_owned(),
+                    submitted_at: first,
+                    ..crate::models::Submission::default()
+                }
+            })
+            .collect()
+    }
+
     /// Reads the whole topic; a group discussion is read from every
     /// group's copy.
     pub async fn read(

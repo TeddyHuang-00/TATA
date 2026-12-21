@@ -474,6 +474,13 @@ impl AssignmentView {
         if let Ok(Some(rows)) = service.submissions_cached(key) {
             self.canvas.rows = rows;
         }
+        // An ungraded topic has no Canvas assignment: its rows come from the
+        // last fetch.
+        if self.standalone(cx) {
+            self.canvas.loading = false;
+            cx.notify();
+            return;
+        }
         cx.notify();
         run_io(
             cx,
@@ -497,6 +504,15 @@ impl AssignmentView {
                 cx.notify();
             },
         );
+    }
+
+    /// Whether the open assignment is an ungraded topic with no Canvas
+    /// assignment.
+    fn standalone(&self, cx: &App) -> bool {
+        self.state
+            .read(cx)
+            .selected_assignment()
+            .is_some_and(|a| a.standalone)
     }
 
     /// Reads how the linked rubric compares with Canvas, once per assignment
@@ -1150,6 +1166,20 @@ impl Render for AssignmentView {
                 AssignmentTab::Similarity => page
                     .child(tabs(&self.state, tab))
                     .child(self.similarity.clone()),
+                AssignmentTab::Publish if assignment.standalone => {
+                    page.child(tabs(&self.state, tab)).child(
+                        ely_core::feedback::EmptyState::new(
+                            "publish-standalone",
+                            IconName::MessageSquare,
+                            "Nothing to publish for an ungraded discussion",
+                        )
+                        .body(
+                            "No Canvas assignment grades this topic, so its grades and feedback \
+                             stay here. Export them from the students' table, or link the topic \
+                             to an assignment that grades it.",
+                        ),
+                    )
+                }
                 AssignmentTab::Publish => page
                     .child(tabs(&self.state, tab))
                     .child(self.publish.clone()),
@@ -1210,6 +1240,9 @@ fn header(
     // Say what students hand in when it is not a plain assignment.
     let subtitle = match assignment.source {
         tata_core::workspace::Source::Submission => course,
+        tata_core::workspace::Source::Discussion { .. } if assignment.standalone => {
+            format!("{course} · Ungraded discussion")
+        }
         tata_core::workspace::Source::Discussion { .. } => format!("{course} · Discussion"),
         tata_core::workspace::Source::Quiz { .. } => format!("{course} · Quiz"),
     };

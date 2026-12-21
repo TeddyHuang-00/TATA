@@ -215,6 +215,15 @@ impl CanvasClient {
         self.get_one(&path, &[("include_new_entries", "1")]).await
     }
 
+    /// The course's students (active enrollments).
+    pub async fn students(&self, course_id: u64) -> Result<Vec<crate::models::User>, CanvasError> {
+        self.get_all(
+            &format!("courses/{course_id}/users"),
+            &[("enrollment_type[]", "student")],
+        )
+        .await
+    }
+
     /// Every student's current submission, with user names and attachments.
     pub async fn submissions(
         &self,

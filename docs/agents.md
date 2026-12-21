@@ -17,6 +17,7 @@ tata assignments 12345 --module "Module 15" --search lab   # a module (id or nam
 tata import 12345 --search "Lab 15"       # import what matches (--yes when several do)
 tata discussions 12345                    # discussion topics, graded or not, and which assignments use them
 tata discussion link 12345/67890 555      # grade an assignment from topic 555's posts (unlink to undo)
+tata discussion import 12345 555          # an ungraded topic, imported as 12345/555 (never published)
 tata discussion participation 12345/67890 # posts, replies, words, late, and whether each student meets the requirements
 tata discussion thread 12345/67890 --student 777   # the whole topic, that student's entries marked
 tata config set 12345 discussion.required_replies 2      # what a course's discussions ask for
@@ -118,6 +119,7 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `import_assignment` | write | Add a Canvas assignment to the workspace (graded discussions and quizzes are detected) |
 | `list_canvas_discussions` | read (Canvas) | A course's discussion topics and which assignments use them |
 | `link_discussion` | write | Grade an assignment from a discussion topic's posts, or unlink it |
+| `import_topic` | write | Import an ungraded discussion topic (no assignment grades it); never published |
 | `discussion_thread` | read | The whole topic as Markdown, replies under what they answer |
 | `discussion_participation` | read | Each student's posts, replies, words, lateness, and whether they meet the requirements |
 | `get_grading_setup`, `set_grading_setup` | read / write | Rubric, model, prompts, parallelism, visual grading |

@@ -678,6 +678,14 @@ enum ConfigAction {
 
 #[derive(Subcommand)]
 enum DiscussionAction {
+    /// Import a discussion topic that no assignment grades, under the topic's
+    /// id, to see participation and draft feedback. Nothing is published
+    /// for it. A graded topic is imported through its assignment.
+    Import {
+        course: u64,
+        /// The topic id (see `tata discussions <course>`).
+        topic: u64,
+    },
     /// Grade the assignment from this topic's posts (for an assignment that
     /// collects nothing itself). The next fetch reads the topic.
     Link {
@@ -2023,6 +2031,9 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
         Command::Discussion { action } => {
             let service = open(&root, Source::Cli)?;
             let info = match action {
+                DiscussionAction::Import { course, topic } => {
+                    service.import_topic(course, topic).await?
+                }
                 DiscussionAction::Link { target, topic } => {
                     service.link_discussion(target, Some(topic)).await?
                 }

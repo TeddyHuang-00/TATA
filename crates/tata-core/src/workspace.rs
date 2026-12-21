@@ -120,6 +120,10 @@ struct AssignmentHeader {
     topic_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quiz_id: Option<u64>,
+    /// An ungraded discussion topic with no Canvas assignment: `id` is the
+    /// topic's, and nothing is published.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    standalone: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -143,6 +147,7 @@ impl AssignmentHeader {
             kind,
             topic_id,
             quiz_id,
+            standalone: false,
         }
     }
 
@@ -212,6 +217,9 @@ pub struct Assignment {
     pub dir: PathBuf,
     /// Where students' work comes from.
     pub source: Source,
+    /// An ungraded discussion topic with no Canvas assignment (`id` is the
+    /// topic's): read and graded here, never published.
+    pub standalone: bool,
 }
 
 impl Course {
@@ -369,6 +377,7 @@ impl Workspace {
                 id: header.id,
                 course_id: course.id,
                 source: header.source(&file)?,
+                standalone: header.standalone,
                 name: header.name,
                 dir,
             });
@@ -410,6 +419,7 @@ impl Workspace {
                 id,
                 course_id: course.id,
                 source: header.source(&file)?,
+                standalone: header.standalone,
                 name: header.name,
                 dir,
             });
@@ -425,6 +435,53 @@ impl Workspace {
             name: name.to_owned(),
             dir,
             source,
+            standalone: false,
+        })
+    }
+
+    /// Adds an ungraded discussion topic that has no Canvas assignment, under
+    /// the topic's id, or returns it when already added. Refuses when an
+    /// assignment of the course already has that id.
+    pub fn add_standalone_topic(
+        &self,
+        course: &Course,
+        topic_id: u64,
+        name: &str,
+    ) -> Result<Assignment, WorkspaceError> {
+        if let Some(existing) = self
+            .assignments(course)?
+            .into_iter()
+            .find(|a| a.id == topic_id)
+        {
+            return if existing.standalone {
+                Ok(existing)
+            } else {
+                Err(WorkspaceError::Toml {
+                    path: existing.config_path(),
+                    message: format!(
+                        "assignment {topic_id} already uses this id; link the topic to an \
+                         assignment instead"
+                    ),
+                })
+            };
+        }
+        let dir = course.dir.join(topic_id.to_string());
+        let source = Source::Discussion { topic_id };
+        let header = AssignmentHeader {
+            standalone: true,
+            ..AssignmentHeader::new(topic_id, name, source)
+        };
+        write_new(
+            &dir.join(ASSIGNMENT_FILE),
+            &header_toml("assignment", &header),
+        )?;
+        Ok(Assignment {
+            id: topic_id,
+            course_id: course.id,
+            name: name.to_owned(),
+            dir,
+            source,
+            standalone: true,
         })
     }
 

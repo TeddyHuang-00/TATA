@@ -138,8 +138,8 @@ impl Service {
                         course_id: course.id,
                         assignment_id: a.id,
                     },
+                    source: WorkSource::of(&a),
                     name: a.name,
-                    source: a.source.into(),
                 })
                 .collect();
             courses.push(CourseInfo {
@@ -346,7 +346,7 @@ impl Service {
         key: AssignmentKey,
         topic_id: Option<u64>,
     ) -> Result<AssignmentInfo> {
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         if self.pipeline.store.run_lock(assignment.id)?.is_some() {
             return Err(ServiceError::Invalid(format!(
                 "{key} is running; wait for it to finish or cancel it first"
@@ -372,8 +372,63 @@ impl Service {
         self.add_source_prompt(&changed)?;
         Ok(AssignmentInfo {
             key,
+            source: WorkSource::of(&changed),
             name: changed.name,
-            source: changed.source.into(),
+        })
+    }
+
+    /// Imports a discussion topic that no Canvas assignment grades, to read
+    /// participation and draft feedback; nothing is ever published for it.
+    /// A graded topic is imported through its assignment instead.
+    pub async fn import_topic(&self, course_id: u64, topic_id: u64) -> Result<AssignmentInfo> {
+        let canvas = self.canvas()?;
+        let course = canvas
+            .courses()
+            .await?
+            .into_iter()
+            .find(|c| c.id == course_id)
+            .ok_or_else(|| {
+                ServiceError::NotFound(format!(
+                    "course {course_id} is not among your active courses"
+                ))
+            })?;
+        let topic = canvas.discussion_topic(course_id, topic_id).await?;
+        if topic.is_announcement {
+            return Err(ServiceError::Invalid(format!(
+                "{topic_id} is an announcement, not a discussion"
+            )));
+        }
+        if let Some(assignment_id) = topic.assignment_id {
+            return Err(ServiceError::Invalid(format!(
+                "'{}' is graded by assignment {assignment_id}; import {course_id}/{assignment_id} \
+                 instead, so grades can be published",
+                topic.title
+            )));
+        }
+        // The topic takes its own id locally; an assignment with the same id
+        // would share its grades.
+        if canvas
+            .assignments(course_id)
+            .await?
+            .iter()
+            .any(|a| a.id == topic_id)
+        {
+            return Err(ServiceError::Invalid(format!(
+                "assignment {topic_id} of this course has the same id as the topic; link the \
+                 topic to an assignment instead"
+            )));
+        }
+        let ws = self.workspace();
+        let local = ws.add_course(course.id, &course.name)?;
+        let added = ws.add_standalone_topic(&local, topic_id, &topic.title)?;
+        self.add_source_prompt(&added)?;
+        Ok(AssignmentInfo {
+            key: AssignmentKey {
+                course_id,
+                assignment_id: topic_id,
+            },
+            source: WorkSource::of(&added),
+            name: added.name,
         })
     }
 
@@ -483,12 +538,27 @@ impl Service {
         .map_err(|e| ServiceError::Invalid(e.to_string()))?;
         Ok(AssignmentInfo {
             key,
+            source: WorkSource::of(&added),
             name: added.name,
-            source: added.source.into(),
         })
     }
 
     // ----- one assignment -----
+
+    /// The assignment, refused when it has nothing on Canvas to read or
+    /// change (an ungraded topic imported on its own).
+    fn canvas_assignment(&self, key: AssignmentKey) -> Result<Assignment> {
+        let assignment = self.assignment(key)?;
+        if assignment.standalone {
+            return Err(ServiceError::Invalid(format!(
+                "'{}' is an ungraded discussion topic with no Canvas assignment: there is \
+                 nothing on Canvas to read or change for it. Its grades and feedback stay here \
+                 (export them, or link the topic to an assignment that grades it).",
+                assignment.name
+            )));
+        }
+        Ok(assignment)
+    }
 
     pub fn grading_setup(&self, key: AssignmentKey) -> Result<GradingSetup> {
         let assignment = self.assignment(key)?;
@@ -777,7 +847,7 @@ impl Service {
         Ok(AssignmentStatus {
             key,
             name: assignment.name.clone(),
-            source: assignment.source.into(),
+            source: WorkSource::of(&assignment),
             grading,
             running_in: store
                 .run_lock(assignment.id)?
@@ -969,7 +1039,7 @@ impl Service {
     /// Every student's Canvas status with TATA's local grade. Reads Canvas,
     /// saves what it reads, then answers from the store.
     pub async fn submissions(&self, key: AssignmentKey) -> Result<Vec<SubmissionRow>> {
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         let canvas = self.canvas()?;
         // Content scores are shown on Canvas's scale, so its points are needed.
         let points_possible = canvas
@@ -1024,7 +1094,7 @@ impl Service {
                 )));
             }
         };
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         let before = self.find_submission_row(&assignment, student_id).await?;
         let mut params = SubmissionParams::new().status(status);
         if let Some(seconds) = seconds {
@@ -1516,7 +1586,7 @@ impl Service {
         &self,
         key: AssignmentKey,
     ) -> Result<Option<CanvasRubricInfo>> {
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         let canvas = self.attached_on_canvas(&assignment).await?.0;
         let local = self.workspace().settings(&assignment)?.grading.rubric;
         Ok(canvas.map(|c| self.canvas_rubric_info(&assignment, local.as_deref(), &c)))
@@ -1550,7 +1620,7 @@ impl Service {
         key: AssignmentKey,
         options: &ImportRubricOptions,
     ) -> Result<RubricImport> {
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         // Importing what is already linked updates it, keeping the notes.
         if options.save_as.is_none()
             && let Some(link) =
@@ -1660,7 +1730,7 @@ impl Service {
 
     /// Compares the linked rubric with Canvas and with the last sync.
     pub async fn rubric_sync(&self, key: AssignmentKey) -> Result<RubricSync> {
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         let link: Option<tata_canvas::rubric::RubricLink> = read_json(&link_path(&assignment));
         let share = self
             .workspace()
@@ -1798,7 +1868,7 @@ impl Service {
         key: AssignmentKey,
         no_fill: bool,
     ) -> Result<RubricImport> {
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         let link: tata_canvas::rubric::RubricLink =
             read_json(&link_path(&assignment)).ok_or_else(|| {
                 ServiceError::Invalid(
@@ -1973,7 +2043,7 @@ impl Service {
     /// Descriptions are sent only with `publish.sync_descriptions`. Without
     /// `confirm`, returns what would change and sends nothing.
     pub async fn push_rubric(&self, key: AssignmentKey, confirm: bool) -> Result<RubricPush> {
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         let link: tata_canvas::rubric::RubricLink =
             read_json(&link_path(&assignment)).ok_or_else(|| {
                 ServiceError::Invalid(
@@ -2097,7 +2167,7 @@ impl Service {
             })
             .map(|c| c.name.clone())
             .collect();
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         let instructions =
             std::fs::read_to_string(assignment.dir.join(tata_canvas::fetch::DESCRIPTION_FILE))
                 .map(|html| tata_convert::html::to_markdown(&html))
@@ -2124,7 +2194,7 @@ impl Service {
     /// Links the assignment's rubric to the Canvas one when they already
     /// match (same criteria and points), so publishing reuses it by id.
     pub async fn link_canvas_rubric(&self, key: AssignmentKey) -> Result<CanvasRubricInfo> {
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         let canvas = self
             .attached_on_canvas(&assignment)
             .await?
@@ -2429,8 +2499,8 @@ impl Service {
                     course_id,
                     assignment_id: assignment.id,
                 },
+                source: WorkSource::of(&assignment),
                 name: assignment.name,
-                source: assignment.source.into(),
             });
         }
         let p = settings.unwrap_or_default();
@@ -2817,7 +2887,7 @@ impl Service {
         key: AssignmentKey,
         options: &PublishOptions,
     ) -> Result<Prepared> {
-        let assignment = self.assignment(key)?;
+        let assignment = self.canvas_assignment(key)?;
         let settings = self.workspace().settings(&assignment)?;
         let rubric_name = settings.grading.rubric.clone().ok_or_else(|| {
             ServiceError::Invalid("no rubric is chosen for this assignment".into())
@@ -3030,7 +3100,7 @@ impl Service {
     /// Whether new grades stay hidden from students until someone posts
     /// them in Canvas (read from Canvas now; false when Canvas does not say).
     pub async fn grades_hidden(&self, key: AssignmentKey) -> Result<bool> {
-        self.assignment(key)?;
+        self.canvas_assignment(key)?;
         let assignment = self
             .canvas()?
             .assignment(key.course_id, key.assignment_id)
