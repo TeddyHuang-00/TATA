@@ -425,9 +425,7 @@ impl Migrator {
                 reason: reason.to_owned(),
             },
         };
-        if config.contains_key("exam") {
-            return Ok(skip("an exam; exam mode is not in TATA 2 yet"));
-        }
+        let is_exam = config.contains_key("exam");
         let v2_dir = self
             .root
             .join("courses")
@@ -441,13 +439,41 @@ impl Migrator {
         if raw.is_empty() && grades.is_empty() {
             return Ok(skip("no submissions"));
         }
+        // An exam's answers become a quiz's; its key, the quiz's key.
+        let exam = is_exam.then(|| exam::read(&name, &raw));
+        if exam.as_ref().is_some_and(|e| e.students.is_empty()) {
+            return Ok(skip("an exam whose answers could not be read"));
+        }
+        let key = match str_at(&config, "exam", "keys") {
+            Some(rel) if is_exam => [self.v1.join(rel), dir.join(rel)]
+                .into_iter()
+                .find(|p| p.is_file())
+                .map(|path| exam::key(&path))
+                .transpose()
+                .unwrap_or_else(|e| {
+                    self.report
+                        .notes
+                        .push(format!("{name}: the exam key was not read: {e}"));
+                    None
+                }),
+            _ => None,
+        };
         let settings = self.settings(&config, dir)?;
         let files = raw.values().map(Vec::len).sum();
         let students = raw.len();
         let outcome = match (course, &self.workspace, self.dry_run) {
             (Some(course), Some(ws), false) => {
-                let assignment = ws.add_assignment(course, id, &name)?;
-                Self::write_assignment(&assignment, &settings, dir, &raw)?;
+                let mut assignment = ws.add_assignment(course, id, &name)?;
+                if let Some(exam) = &exam {
+                    assignment = ws.set_source(
+                        &assignment,
+                        tata_core::workspace::Source::Quiz { quiz_id: None },
+                    )?;
+                    Self::write_assignment(&assignment, &settings, dir, &BTreeMap::new())?;
+                    exam::save(&assignment, exam, key.as_ref())?;
+                } else {
+                    Self::write_assignment(&assignment, &settings, dir, &raw)?;
+                }
                 self.submissions(&assignment, &raw)?;
                 let (kept, regrade) = self.adopt(&assignment, grades).await?;
                 AssignmentOutcome::Migrated {
@@ -679,8 +705,8 @@ impl Migrator {
         let notes = &mut self.report.notes;
         if self.v1.join("exams").is_dir() {
             notes.push(
-                "exams/ was not migrated: exam mode is not in TATA 2 yet. Keep your v1 folder \
-                 for exams."
+                "exams/ was not copied: each exam became a quiz, with its answer key in the \
+                 quiz's quiz/key.toml. Anything else there stays in the v1 folder."
                     .to_owned(),
             );
         }
@@ -968,5 +994,6 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
     std::fs::copy(from, to).map(|_| ()).map_err(io_err(to))
 }
 
+mod exam;
 #[cfg(test)]
 mod tests;

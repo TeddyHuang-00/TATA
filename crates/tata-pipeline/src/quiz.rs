@@ -119,17 +119,15 @@ pub(crate) enum Outcome {
     },
 }
 
-/// Grades one student question by question.
-#[expect(clippy::too_many_lines, reason = "one pass over a student's questions")]
-pub(crate) async fn grade_student(
-    pipeline: &Pipeline,
+/// Each question's input and hash for one student, and the student's own
+/// hash over all of them.
+fn plan<'a>(
     assignment: &Assignment,
     shared: &Shared<'_>,
-    quiz_job: &QuizJob,
+    quiz_job: &'a QuizJob,
     student_id: u64,
     markdown: &str,
-    force: bool,
-) -> Result<Outcome, PipelineError> {
+) -> (Vec<Part<'a>>, String) {
     let sections: HashMap<String, String> = quiz::sections(markdown).into_iter().collect();
     let raw = assignment
         .raw_dir()
@@ -186,6 +184,37 @@ pub(crate) async fn grade_student(
         student_hash = student_hash.text(part.label).text(&part.hash);
     }
     let student_hash = student_hash.finish();
+    (parts, student_hash)
+}
+
+/// The hashes a grade of this student would be stored under: the student's,
+/// and each question's (for a grade made elsewhere, such as a migrated one).
+pub(crate) fn hashes(
+    assignment: &Assignment,
+    shared: &Shared<'_>,
+    quiz_job: &QuizJob,
+    student_id: u64,
+    markdown: &str,
+) -> (String, BTreeMap<String, String>) {
+    let (parts, student_hash) = plan(assignment, shared, quiz_job, student_id, markdown);
+    let parts = parts
+        .into_iter()
+        .map(|p| (p.label.to_owned(), p.hash))
+        .collect();
+    (student_hash, parts)
+}
+
+/// Grades one student question by question.
+pub(crate) async fn grade_student(
+    pipeline: &Pipeline,
+    assignment: &Assignment,
+    shared: &Shared<'_>,
+    quiz_job: &QuizJob,
+    student_id: u64,
+    markdown: &str,
+    force: bool,
+) -> Result<Outcome, PipelineError> {
+    let (parts, student_hash) = plan(assignment, shared, quiz_job, student_id, markdown);
 
     let store = &pipeline.store;
     if !force

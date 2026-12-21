@@ -345,13 +345,23 @@ pub(crate) fn adopt(
             out.rejected.push((student_id, reason));
             continue;
         }
-        let (hash, _) = student_hash(pipeline, assignment, &job, student_id, &path)?;
+        let (hash, parts) = if let Some(quiz) = &job.quiz {
+            let markdown = std::fs::read_to_string(&path).map_err(io_err(&path))?;
+            let shared = crate::quiz::Shared {
+                system_prompt: &job.system_prompt,
+                base_hash: &job.base_hash,
+            };
+            crate::quiz::hashes(assignment, &shared, quiz, student_id, &markdown)
+        } else {
+            let (hash, _) = student_hash(pipeline, assignment, &job, student_id, &path)?;
+            (hash, std::collections::BTreeMap::new())
+        };
         let record = GradeRecord {
             response,
             prompt_tokens: 0,
             completion_tokens: 0,
             images_dropped: 0,
-            parts: std::collections::BTreeMap::new(),
+            parts,
         };
         pipeline
             .store
