@@ -536,9 +536,11 @@ impl Render for ReviewView {
             || "not graded".to_owned(),
             |g| format!("{:.1} / {:.1}", g.total, g.max),
         );
+        // Sized from its own text (not `flex_1`, which starts it at zero) and
+        // never below a readable floor: the buttons wrap before the name is
+        // squeezed into a column of single letters.
         let name = div()
-            .flex_1()
-            .min_w_0()
+            .min_w(px(160.))
             .whitespace_normal()
             .text_size(theme.text_size(TextSize::Lg))
             .font_weight(FontWeight::SEMIBOLD)
@@ -657,6 +659,7 @@ impl Render for ReviewView {
                         .flex()
                         .flex_1()
                         .min_w_0()
+                        .flex_wrap()
                         .items_center()
                         .gap_3()
                         .child(back)
