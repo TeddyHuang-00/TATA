@@ -1585,7 +1585,19 @@ impl AppState {
         rating: String,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.edit_grade(
+        // What it was, so the change can be taken back.
+        let before = self.service.as_ref().and_then(|service| {
+            let grade = service.grade(key, student_id).ok()?;
+            let c = grade
+                .criteria
+                .into_iter()
+                .find(|c| c.criterion == criterion)?;
+            (c.rating != rating).then(|| {
+                let title = format!("{}: {} → {rating}", c.name, c.rating);
+                (title, c.rating, grade.name)
+            })
+        });
+        let saved = self.edit_grade(
             key,
             student_id,
             &OverrideRequest {
@@ -1594,7 +1606,33 @@ impl AppState {
                 ..OverrideRequest::default()
             },
             cx,
-        )
+        );
+        if let Some((title, previous, student)) = before
+            && saved
+        {
+            let state = cx.entity();
+            let criterion = criterion.to_owned();
+            self.toast(
+                Toast::new(title).body(student).undo(move |_, cx| {
+                    let criterion = criterion.clone();
+                    let previous = previous.clone();
+                    state.update(cx, |s, cx| {
+                        s.edit_grade(
+                            key,
+                            student_id,
+                            &OverrideRequest {
+                                criterion,
+                                rating: Some(previous),
+                                ..OverrideRequest::default()
+                            },
+                            cx,
+                        );
+                    });
+                }),
+                cx,
+            );
+        }
+        saved
     }
 
     /// Sets the TA's feedback for one criterion (the model's own text
@@ -1694,6 +1732,7 @@ impl AppState {
         if self.is_running(assignment.id) {
             return;
         }
+        let stages_run = stages.clone();
         let job = Job::new();
         let cancel = job.cancel.clone();
         self.jobs.insert(assignment.id, job);
@@ -1716,6 +1755,7 @@ impl AppState {
 
         let id = assignment.id;
         let name = assignment.name.clone();
+        let next = next_step(&stages_run);
         cx.spawn(async move |this, cx| {
             while let Some(update) = rx.next().await {
                 let alive = this.update(cx, |state, cx| {
@@ -1749,9 +1789,9 @@ impl AppState {
                             ))
                             .body("Each row says why. Run all again retries only those.")
                             .severity(Severity::Warning),
-                            (None, false) => {
-                                Toast::new(format!("{name} is done")).severity(Severity::Success)
-                            }
+                            (None, false) => Toast::new(format!("{name} is done"))
+                                .body(next)
+                                .severity(Severity::Success),
                         };
                         state.toast(toast, cx);
                     }
@@ -1869,6 +1909,18 @@ pub fn run_io<V, T, F>(
         }
     })
     .detach();
+}
+
+/// What to do after a run of `stages`, for the toast that says it is done.
+fn next_step(stages: &[Stage]) -> &'static str {
+    if stages.contains(&Stage::Grade) || stages.contains(&Stage::Score) {
+        "Next: click a student to review their grade (M marks it reviewed, → goes on), then \
+         send from the Publish tab (3)."
+    } else if stages.contains(&Stage::Convert) {
+        "Next: grade (G), or Run all."
+    } else {
+        "Next: convert and grade (Run all)."
+    }
 }
 
 #[cfg(test)]
