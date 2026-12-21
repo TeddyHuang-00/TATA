@@ -16,6 +16,7 @@ axoupdater = { version = "0.10.3", default-features = false, features = ["github
 base64 = "0.23.1"
 blake3 = { version = "1.8.9", features = ["mmap"] }
 clap = "4.6.10"
+csv = "1.4.0"
 directories = "6"
 dotenvy = "0.15.7"
 # gpui comes from GPUI Kit; Ely is pinned by git rev (no stable API yet). Both pin

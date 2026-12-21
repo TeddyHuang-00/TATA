@@ -15,4 +15,5 @@ pub use params::SubmissionParams;
 pub mod discussion;
 pub mod fetch;
 pub mod publish;
+pub mod quiz_report;
 pub mod rubric;

@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+csv.workspace = true
 futures.workspace = true
 jiff = { workspace = true, features = ["std"] }
 reqwest.workspace = true

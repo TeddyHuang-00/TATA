@@ -4,12 +4,14 @@
 //! rubrics and rating scales ([`rubric`]), score arithmetic and reports
 //! ([`score`]), LLM endpoints ([`provider`]), and layered settings
 //! ([`settings`]), the on-disk workspace ([`workspace`]), a student's part of a
-//! discussion ([`discussion`]), and machine state ([`store`], [`hash`]).
+//! discussion ([`discussion`]), quiz answers ([`quiz`]), and machine state
+//! ([`store`], [`hash`]).
 
 pub mod discussion;
 pub mod edit;
 pub mod hash;
 pub mod provider;
+pub mod quiz;
 pub mod rubric;
 pub mod score;
 pub mod settings;
