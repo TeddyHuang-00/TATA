@@ -285,6 +285,10 @@ enum Command {
         /// Do not mark students who never submitted as missing.
         #[arg(long)]
         no_mark_missing: bool,
+        /// Post totals to a quiz's assignment, accepting that grading a
+        /// question on Canvas later replaces them.
+        #[arg(long)]
+        quiz_total: bool,
         /// Attach this rubric in place of a mismatched one on Canvas.
         #[arg(long, conflicts_with = "no_rubric")]
         replace_rubric: bool,
@@ -1708,6 +1712,7 @@ fn publish_flags(options: &PublishOptions) -> String {
         (options.overwrite, "--overwrite"),
         (options.no_mark_missing, "--no-mark-missing"),
         (options.replace_rubric, "--replace-rubric"),
+        (options.quiz_total, "--quiz-total"),
     ] {
         if on {
             flags.push(flag.to_owned());
@@ -2484,6 +2489,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             no_mark_missing,
             replace_rubric,
             allow_unmuted,
+            quiz_total,
         } => {
             let service = open(&root, Source::Cli)?;
             for issue in service.settings_issues(target)? {
@@ -2499,6 +2505,7 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                 no_mark_missing,
                 replace_rubric,
                 allow_unmuted,
+                quiz_total,
                 plan_id: None,
             };
             // A send goes out only as the dry run reviewed with these same

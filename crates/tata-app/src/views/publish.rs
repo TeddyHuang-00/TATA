@@ -973,6 +973,20 @@ fn options_view(
                 }
             },
         ));
+    if report.quiz || options.quiz_total {
+        card = card
+            .child(switch(
+                "publish-opt-quiz-total",
+                "Post totals to this quiz anyway",
+                options.quiz_total,
+                |o, on| o.quiz_total = on,
+            ))
+            .child(help(
+                "Canvas scores a quiz from its questions: grading a question there later replaces \
+                 the total sent from here. Export writes quiz-questions.csv with each question's \
+                 points and comment to enter instead.",
+            ));
+    }
     if report.rubric_mismatch.is_some() || options.replace_rubric {
         card = card
             .child(switch(

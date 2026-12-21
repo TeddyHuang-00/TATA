@@ -3231,6 +3231,9 @@ impl Service {
         {
             blockers.push(why);
         }
+        if let Some(why) = quiz_refusal(&assignment, options) {
+            blockers.push(why);
+        }
         Ok(Prepared {
             assignment,
             client,
@@ -3286,6 +3289,9 @@ impl Service {
         } = &prepared;
         if options.confirm {
             self.check_sendable(&prepared)?;
+            if let Some(why) = quiz_refusal(assignment, &options) {
+                return Err(ServiceError::Invalid(why));
+            }
         }
         let id = plan_id(plan, &options);
         let report = |dry_run, outcome| {
@@ -3293,6 +3299,7 @@ impl Service {
             report.plan_id.clone_from(&id);
             report.blockers.clone_from(&prepared.blockers);
             report.notes.clone_from(&prepared.notes);
+            report.quiz = matches!(assignment.source, tata_core::workspace::Source::Quiz { .. });
             report
         };
         let saved = assignment.dir.join("canvas").join(PLAN_FILE);
@@ -3419,6 +3426,7 @@ impl Service {
         PublishReport {
             key,
             dry_run,
+            quiz: false,
             plan_id: String::new(),
             points_possible: plan.points_possible,
             existing_rubric: plan.existing_rubric,
@@ -4925,6 +4933,18 @@ fn ungraded_refusal(
             who.len(),
             who.join(", ")
         )
+    })
+}
+
+/// Why a confirmed send to a quiz is refused: a total posted from here is
+/// replaced when a question is graded on Canvas, unless that is accepted.
+fn quiz_refusal(assignment: &Assignment, options: &PublishOptions) -> Option<String> {
+    let quiz = matches!(assignment.source, tata_core::workspace::Source::Quiz { .. });
+    (quiz && !options.quiz_total && !options.verify_only).then(|| {
+        "This is a quiz: Canvas scores it from its questions, and grading a question there \
+         later replaces a total sent from here. Enter each question's points and comment from \
+         export/quiz-questions.csv (Export), or send the total anyway with --quiz-total."
+            .to_owned()
     })
 }
 

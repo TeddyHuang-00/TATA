@@ -1123,6 +1123,11 @@ pub struct PublishOptions {
     /// send is refused.
     #[serde(default)]
     pub allow_unmuted: bool,
+    /// Post a total to a quiz's assignment. Canvas scores a quiz from its
+    /// questions, so grading a question there later replaces what is sent;
+    /// without this a quiz's send is refused.
+    #[serde(default)]
+    pub quiz_total: bool,
     /// With `confirm`: the `plan_id` of the dry run that was reviewed. The
     /// send is refused if the plan has changed since.
     #[serde(default)]
@@ -1163,6 +1168,7 @@ pub struct UngradedSubmitterRow {
 
 /// A publish plan, and its outcome when it was confirmed.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 pub struct PublishReport {
     pub key: AssignmentKey,
     /// True when nothing was sent to Canvas.
@@ -1223,6 +1229,9 @@ pub struct PublishReport {
     /// Things worth knowing that do not stop a send.
     #[serde(default)]
     pub notes: Vec<String>,
+    /// The assignment is a quiz: sending a total needs `quiz_total`.
+    #[serde(default)]
+    pub quiz: bool,
     pub outcome: Option<PublishOutcome>,
 }
 

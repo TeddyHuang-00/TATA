@@ -862,6 +862,41 @@ async fn publishing_is_a_dry_run_until_confirmed_then_verifiable() {
     assert_eq!(outcome.failed, Vec::<u64>::new());
     assert!(outcome.mismatches.is_empty(), "{:?}", outcome.mismatches);
     assert!(!manifest_path.exists(), "verify-only writes no manifest");
+
+    // A quiz takes its score from its questions: a total is sent only when
+    // asked for.
+    let toml_path = dir.path().join("courses/1/2/assignment.toml");
+    let before = std::fs::read_to_string(&toml_path).unwrap();
+    std::fs::write(
+        &toml_path,
+        before.replacen("[assignment]\n", "[assignment]\nkind = \"quiz\"\n", 1),
+    )
+    .unwrap();
+    let quiz = publisher
+        .publish_grades(KEY, PublishOptions::default())
+        .await
+        .unwrap();
+    assert!(quiz.quiz);
+    assert!(
+        quiz.blockers
+            .iter()
+            .any(|b| b.contains("quiz-questions.csv")),
+        "{:?}",
+        quiz.blockers
+    );
+    let refused = publisher
+        .publish_grades(
+            KEY,
+            PublishOptions {
+                confirm: true,
+                plan_id: Some(quiz.plan_id.clone()),
+                ..PublishOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("--quiz-total"), "{refused}");
+    std::fs::write(&toml_path, before).unwrap();
 }
 
 /// Canvas whose attached 4-point rubric has nothing in common with the local

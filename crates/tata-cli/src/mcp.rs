@@ -304,6 +304,12 @@ struct PublishParams {
     /// Leave students who never submitted as they are.
     #[serde(default)]
     no_mark_missing: bool,
+    /// Post totals to a quiz's assignment. Canvas scores a quiz from its
+    /// questions and replaces a total sent here when a question is graded
+    /// there, so a quiz's send is refused without this; prefer
+    /// `export_grades`' quiz-questions.csv. Only when the instructor asks.
+    #[serde(default)]
+    quiz_total: bool,
     /// Send even though students would see the grades immediately: the
     /// assignment posts grades automatically (`grades_hidden` false in the
     /// plan), or a changing grade is already posted. Only when the
@@ -1298,6 +1304,7 @@ impl TataMcp {
                     no_mark_missing: p.no_mark_missing,
                     replace_rubric: p.replace_rubric,
                     allow_unmuted: p.allow_unmuted,
+                    quiz_total: p.quiz_total,
                     plan_id: p.plan_id,
                 },
             )

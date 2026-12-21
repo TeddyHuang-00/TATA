@@ -82,7 +82,9 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 
 Publish options (the MCP fields have the same names in snake_case): `--student UID`,
 `--ungraded-only`, `--no-rubric`, `--no-mark-missing`, `--replace-rubric`, `--overwrite`,
-`--allow-unmuted`. The last three are the TA's call (SKILL.md, rules 2 and 3).
+`--allow-unmuted`, `--quiz-total`. The last four are the TA's call (SKILL.md, rules 2 and 3).
+A quiz's send is refused without `--quiz-total`: Canvas scores a quiz from its questions, so
+offer `tata export` and its `quiz-questions.csv` first.
 
 ## Not available to agents
 
