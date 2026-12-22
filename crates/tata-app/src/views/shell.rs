@@ -6,7 +6,7 @@ use ely_core::{
     feedback::{EmptyState, ToastViewport},
     forms::TextInput,
     layout::{Sidebar, resize_handle},
-    overlays::{Dialog, PromptDialog},
+    overlays::{ConfirmDialog, Dialog, PromptDialog},
     primitives::{FocusScope, Icon, IconName},
     theme::{ActiveTheme, ControlSize, IconSize, Mode, Radius, TextSize, Theme},
     typography::Caption,
@@ -270,6 +270,23 @@ impl Shell {
     }
 
     /// The `?` overlay listing [`keys::SHORTCUTS`].
+    /// The question before a costly or outward action ([`AppState::ask`]).
+    fn confirm_dialog(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let confirm = self.state.read(cx).confirming.as_ref()?;
+        let (yes, no) = (self.state.clone(), self.state.clone());
+        Some(
+            ConfirmDialog::new(
+                "confirm",
+                confirm.title.clone(),
+                confirm.message.clone(),
+                move |_, cx| no.update(cx, |s, cx| s.answer(false, cx)),
+            )
+            .confirm(confirm.label.clone())
+            .on_confirm(move |_, cx| yes.update(cx, |s, cx| s.answer(true, cx)))
+            .into_any_element(),
+        )
+    }
+
     /// Every command by name (Ctrl+K), for what has no button in sight or a
     /// shortcut not yet learned.
     fn palette(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -456,6 +473,7 @@ impl Render for Shell {
         let rename = self.rename_dialog(window, cx);
         let shortcuts = self.shortcuts_dialog(cx);
         let palette = self.palette(cx);
+        let confirm = self.confirm_dialog(cx);
         let colors = &cx.theme().colors;
         let state = self.state.read(cx);
         let sidebar_width = state.sidebar_width;
@@ -522,6 +540,7 @@ impl Render for Shell {
             .children(rename)
             .children(shortcuts)
             .children(palette)
+            .children(confirm)
             .child(ToastViewport::new("toasts", &state.toaster));
         let resize = self.state.clone();
         let save = self.state.clone();

@@ -135,6 +135,11 @@ stops.
 Running again only redoes what changed: a new submission, a different rubric, prompt, or model.
 Students that failed are retried.
 
+Before grading 10 or more students at once, or grading everyone again (the circular-arrow icon),
+TATA asks first: it says how many model requests that is and with which model, so you can back
+out before a paid provider bills them or a local model ties up the machine. Sending question
+scores to a classic quiz asks first too.
+
 The **Students** tab shows each student's submission (on time, late, missing), conversion and
 grading state, and score. Hover a warning to see what conversion noticed; hover an error for the
 full message. **Statuses from a CSV…** sets late, missing, extended, or excused for many students

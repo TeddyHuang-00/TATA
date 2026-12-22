@@ -75,6 +75,40 @@ impl QuestionsView {
             .map(|a| a.source)
     }
 
+    /// Asks before writing scores to students' quiz attempts on Canvas.
+    fn confirm_send(&self, key: AssignmentKey, plan: String, cx: &mut Context<Self>) {
+        let Some(Ok(report)) = &self.publish else {
+            return;
+        };
+        let view = cx.entity().downgrade();
+        let message = format!(
+            "This writes {} question score(s) and comment(s) to {} student(s)' quiz attempts on \
+             Canvas, and Canvas recomputes their quiz grades from them. Students see them as \
+             the quiz's grade posting allows.",
+            report.rows.len(),
+            report.students
+        );
+        let label = format!("Send to {} student(s)", report.students);
+        self.state.update(cx, |s, cx| {
+            s.ask(
+                crate::state::Confirm {
+                    title: "Send question scores to Canvas?".into(),
+                    message: message.into(),
+                    label: label.into(),
+                    run: std::rc::Rc::new(move |_, cx| {
+                        let plan = plan.clone();
+                        let view = view.clone();
+                        // After the state's update: the view updates itself.
+                        cx.defer(move |cx| {
+                            let _ = view.update(cx, |view, cx| view.publish(key, Some(plan), cx));
+                        });
+                    }),
+                },
+                cx,
+            );
+        });
+    }
+
     /// A dry run, or (with the dry run's plan id) the send itself.
     fn publish(&mut self, key: AssignmentKey, plan_id: Option<String>, cx: &mut Context<Self>) {
         let Some(service) = self.state.read(cx).service.clone() else {
@@ -321,7 +355,7 @@ fn canvas_card(
                         .variant(ButtonVariant::Primary)
                         .loading(view.publishing)
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.publish(key, Some(plan.clone()), cx);
+                            view.confirm_send(key, plan.clone(), cx);
                         })),
                     ),
                 );

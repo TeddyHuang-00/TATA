@@ -392,6 +392,8 @@ pub struct AppState {
     data_version: i64,
     /// Short messages in the window's corner (failed actions, finished runs).
     pub toaster: Entity<Toaster>,
+    /// An action waiting for the TA's yes (see [`Self::ask`]).
+    pub confirming: Option<Confirm>,
     /// Assignments whose rubric a model is drafting.
     pub drafting: std::collections::BTreeSet<u64>,
     /// Assignments whose similarity is being checked.
@@ -482,6 +484,7 @@ impl AppState {
             renaming: None,
             data_version: 0,
             toaster: cx.new(|_| Toaster::default()),
+            confirming: None,
             drafting: std::collections::BTreeSet::new(),
             similarity_checking: std::collections::BTreeSet::new(),
             course_checks: BTreeMap::new(),
@@ -1700,7 +1703,100 @@ impl AppState {
 
     /// Starts `stages` for an assignment in the background.
     pub fn run(&mut self, assignment: &Assignment, stages: Vec<Stage>, cx: &mut Context<Self>) {
-        self.run_scoped(assignment, stages, tata_pipeline::GradeScope::default(), cx);
+        self.run_checked(assignment, stages, tata_pipeline::GradeScope::default(), cx);
+    }
+
+    /// Asks before `run`: the dialog shows `confirm`'s question, and its yes
+    /// runs it. A newer question replaces an unanswered one.
+    pub fn ask(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
+        self.confirming = Some(confirm);
+        cx.notify();
+    }
+
+    /// The TA's answer to the open question.
+    pub fn answer(&mut self, yes: bool, cx: &mut Context<Self>) {
+        if let Some(confirm) = self.confirming.take()
+            && yes
+        {
+            (confirm.run)(self, cx);
+        }
+        cx.notify();
+    }
+
+    /// Runs, but first asks when grading would send many students (or, when
+    /// forced, everyone) to the model.
+    fn run_checked(
+        &mut self,
+        assignment: &Assignment,
+        stages: Vec<Stage>,
+        scope: tata_pipeline::GradeScope,
+        cx: &mut Context<Self>,
+    ) {
+        let grades = stages.contains(&Stage::Grade);
+        let single = !scope.students.is_empty();
+        let cost = (grades && !single)
+            .then(|| self.grading_cost(assignment, scope.force))
+            .flatten()
+            .filter(|cost| cost.students >= if scope.force { 2 } else { ASK_FROM });
+        let Some(cost) = cost else {
+            self.run_scoped(assignment, stages, scope, cx);
+            return;
+        };
+        let target = assignment.clone();
+        let label = format!("Grade {} students", cost.students);
+        self.ask(
+            Confirm {
+                title: if scope.force {
+                    format!("Grade all {} students again?", cost.students).into()
+                } else {
+                    format!("Grade {} students?", cost.students).into()
+                },
+                message: cost.message(scope.force).into(),
+                label: label.into(),
+                run: std::rc::Rc::new(move |s, cx| {
+                    s.run_scoped(&target, stages.clone(), scope.clone(), cx);
+                }),
+            },
+            cx,
+        );
+    }
+
+    /// How many students grading would send to the model, and with what.
+    fn grading_cost(&self, assignment: &Assignment, force: bool) -> Option<GradingCost> {
+        use tata_service::StageState;
+        let service = self.service.as_ref()?;
+        let status = service
+            .assignment_status(AssignmentKey {
+                course_id: assignment.course_id,
+                assignment_id: assignment.id,
+            })
+            .ok()?;
+        let students = status
+            .students
+            .iter()
+            .filter(|s| s.submitted || matches!(s.converted, StageState::Done { .. }))
+            .filter(|s| force || !matches!(s.graded, StageState::Done { .. }))
+            .count();
+        let provider = status.grading.provider.as_deref().and_then(|name| {
+            let ws = &self.pipeline.as_ref()?.workspace;
+            ws.provider(name).ok().map(|p| (name.to_owned(), p))
+        });
+        let (model, local) = provider.map_or_else(
+            || ("the chosen model".to_owned(), false),
+            |(name, p)| {
+                let local = ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]
+                    .iter()
+                    .any(|host| p.base_url.contains(host));
+                (format!("{} ({name})", p.model), local)
+            },
+        );
+        let per_question = matches!(assignment.source, tata_core::workspace::Source::Quiz { .. });
+        Some(GradingCost {
+            students,
+            model,
+            local,
+            per_question,
+        })
     }
 
     /// Grades again even what has not changed: one student, or everyone.
@@ -1715,7 +1811,7 @@ impl AppState {
             students: student.into_iter().collect(),
             unscored: false,
         };
-        self.run_scoped(assignment, vec![Stage::Grade, Stage::Score], scope, cx);
+        self.run_checked(assignment, vec![Stage::Grade, Stage::Score], scope, cx);
     }
 
     /// [`Self::run`] with grades forced or narrowed to one student.
@@ -1911,6 +2007,56 @@ pub fn run_io<V, T, F>(
     .detach();
 }
 
+/// Grading this many students or more at once asks first.
+const ASK_FROM: usize = 10;
+
+/// An action that waits for a yes in the app's confirmation dialog.
+pub struct Confirm {
+    pub title: gpui_kit::SharedString,
+    pub message: gpui_kit::SharedString,
+    /// The confirming button's label, naming what it does.
+    pub label: gpui_kit::SharedString,
+    pub run: ConfirmedRun,
+}
+
+/// What a confirmation runs on yes.
+pub type ConfirmedRun = std::rc::Rc<dyn Fn(&mut AppState, &mut Context<AppState>)>;
+
+/// What a grading run would ask of the model.
+struct GradingCost {
+    students: usize,
+    model: String,
+    local: bool,
+    /// A quiz may be graded one question at a time: a request per answer.
+    per_question: bool,
+}
+
+impl GradingCost {
+    fn message(&self, force: bool) -> String {
+        let requests = if self.per_question {
+            format!(
+                "at least {} model requests (one per answered question, for a quiz graded by \
+                 question)",
+                self.students
+            )
+        } else {
+            format!("about {} model requests", self.students)
+        };
+        let cost = if self.local {
+            "On a local model this can take a long time."
+        } else {
+            "On a paid provider this is billed per request."
+        };
+        let kept = if force {
+            " Everyone is graded again, even unchanged work; ratings and feedback you edited are \
+             kept."
+        } else {
+            ""
+        };
+        format!("This sends {requests} to {}. {cost}{kept}", self.model)
+    }
+}
+
 /// What to do after a run of `stages`, for the toast that says it is done.
 fn next_step(stages: &[Stage]) -> &'static str {
     if stages.contains(&Stage::Grade) || stages.contains(&Stage::Score) {
@@ -1958,5 +2104,26 @@ mod tests {
             names,
             ["1.06 Intro", "1.10 Intro", "2.08 Lab", "10.07 Lab", "Final"]
         );
+    }
+
+    #[test]
+    fn the_cost_question_names_the_model_and_what_it_costs() {
+        let cost = super::GradingCost {
+            students: 57,
+            model: "m (paid)".into(),
+            local: false,
+            per_question: false,
+        };
+        let text = cost.message(true);
+        assert!(text.contains("about 57 model requests to m (paid)"), "{text}");
+        assert!(text.contains("billed") && text.contains("kept"), "{text}");
+        let local = super::GradingCost {
+            local: true,
+            per_question: true,
+            ..cost
+        };
+        let text = local.message(false);
+        assert!(text.contains("at least 57") && text.contains("long time"), "{text}");
+        assert!(!text.contains("kept"), "{text}");
     }
 }
