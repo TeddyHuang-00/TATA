@@ -466,6 +466,34 @@ impl CanvasClient {
         Ok(())
     }
 
+    /// A classic quiz's questions (those listed with it; bank questions are
+    /// not).
+    pub async fn quiz_questions(
+        &self,
+        course_id: u64,
+        quiz_id: u64,
+    ) -> Result<Vec<crate::quiz_api::QuizQuestion>, CanvasError> {
+        self.get_all(
+            &format!("courses/{course_id}/quizzes/{quiz_id}/questions"),
+            &[],
+        )
+        .await
+    }
+
+    /// Every submission with all its attempts (a classic quiz's answers are
+    /// in each attempt's `submission_data`).
+    pub async fn submission_histories(
+        &self,
+        course_id: u64,
+        assignment_id: u64,
+    ) -> Result<Vec<crate::quiz_api::HistoryOf>, CanvasError> {
+        self.get_all(
+            &format!("courses/{course_id}/assignments/{assignment_id}/submissions"),
+            &[("include[]", "submission_history"), ("include[]", "user")],
+        )
+        .await
+    }
+
     /// A classic quiz's submissions: each student's latest attempt.
     pub async fn quiz_submissions(
         &self,

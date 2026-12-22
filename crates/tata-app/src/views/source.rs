@@ -148,7 +148,9 @@ impl Render for SourceView {
                 "Each student's posts and replies in {}, with what they answered as context.",
                 title_of(topic_id)
             ),
-            Source::Quiz { quiz_id: Some(_) } => "Students' answers to this quiz.".to_owned(),
+            Source::Quiz { quiz_id: Some(_) } => {
+                "Students' answers to this quiz, read from Canvas on each fetch.".to_owned()
+            }
             Source::Quiz { quiz_id: None } => {
                 "Students' answers to this New Quizzes quiz, from its exported report.".to_owned()
             }

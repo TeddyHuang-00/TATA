@@ -122,8 +122,9 @@ Notes:
 
 ## Known limits
 
-- **Quizzes** are read from the Student Analysis CSV the TA downloads; Canvas has no API for a
-  New Quiz's answers or per-question scores. Per-question sending to classic quizzes uses the quiz
+- **Quizzes**: a classic quiz's answers are read from each submission's latest attempt; a New
+  Quiz's come only from the Student Analysis CSV the TA downloads (Canvas has no API for its
+  answers or per-question scores), and that export leaves out the Test Student. Per-question sending to classic quizzes uses the quiz
   submissions API and does not detect scores entered on Canvas by hand.
 - **Discussion entries** are read as of the last fetch; replies posted later need another fetch,
   and a reply's quoted context is clipped at 4000 bytes.

@@ -38,20 +38,20 @@ pub enum ReportError {
     Layout(String),
 }
 
-/// One item column group, whatever the layout.
-struct Item {
-    id: String,
-    kind: String,
-    prompt: String,
-    points: Option<f64>,
+/// One question as given to students, whatever the source.
+pub(crate) struct Item {
+    pub id: String,
+    pub kind: String,
+    pub prompt: String,
+    pub points: Option<f64>,
 }
 
-/// One student's cell values for an item: whether they were given it, what
-/// they wrote, and the points it earned.
-struct Cell {
-    given: bool,
-    answer: Option<String>,
-    points: Option<f64>,
+/// One student's values for an item: whether they were given it, what they
+/// wrote, and the points it earned.
+pub(crate) struct Cell {
+    pub given: bool,
+    pub answer: Option<String>,
+    pub points: Option<f64>,
 }
 
 /// Parses an export; `title` names the quiz.
@@ -77,6 +77,17 @@ pub fn parse(title: &str, text: &str) -> Result<Report, ReportError> {
             "no questions found: export the quiz's Student Analysis report from Canvas".into(),
         ));
     }
+    Ok(assemble(title, &items, cells, people))
+}
+
+/// Questions (bank items grouped into slots) and every student's answers,
+/// from items in quiz order and each student's cells for them.
+pub(crate) fn assemble(
+    title: &str,
+    items: &[Item],
+    cells: Vec<Vec<Cell>>,
+    people: Vec<(u64, String, Option<String>)>,
+) -> Report {
     let given: Vec<HashSet<usize>> = cells
         .iter()
         .map(|row| (0..items.len()).filter(|&i| row[i].given).collect())
@@ -134,10 +145,10 @@ pub fn parse(title: &str, text: &str) -> Result<Report, ReportError> {
             name,
         })
         .collect();
-    Ok(Report {
+    Report {
         questions,
         students,
-    })
+    }
 }
 
 type Parsed = (

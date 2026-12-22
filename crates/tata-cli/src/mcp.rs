@@ -687,7 +687,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Save a quiz's questions and every student's answers from its Student Analysis CSV export (Canvas quiz → Reports; New Quizzes or classic), given as a path on this machine. Questions drawn from a bank become variants of one question (Q1, Q2, …). Students missing from the report lose their saved answers. Then run convert, grade, and score; grading takes one question at a time.",
+        description = "Save a quiz's questions and every student's answers from its Student Analysis CSV export (Canvas quiz → Reports), given as a path on this machine. Needed for New Quizzes; a classic quiz's answers are read by the fetch stage, so this is optional there. Questions drawn from a bank become variants of one question (Q1, Q2, …). Students missing from the report lose their saved answers. Then run convert, grade, and score; grading takes one question at a time.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,

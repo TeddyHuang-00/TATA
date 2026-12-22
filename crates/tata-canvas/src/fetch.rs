@@ -75,6 +75,8 @@ pub struct FetchSummary {
     pub kept_existing: bool,
     /// A quiz: who took it was read, and its answers come from its report.
     pub quiz: bool,
+    /// A classic quiz whose answers were read from Canvas: how many students'.
+    pub quiz_answers: Option<usize>,
     pub cancelled: bool,
 }
 
@@ -232,6 +234,7 @@ async fn quiz_roster(
     client: &CanvasClient,
     store: &Store,
     assignment: &Assignment,
+    quiz_id: Option<u64>,
     description: Option<&str>,
     on_event: &(impl Fn(FetchEvent) + Sync),
 ) -> Result<FetchSummary, FetchError> {
@@ -243,10 +246,95 @@ async fn quiz_roster(
         total: submissions.len(),
     });
     record_metadata(store, assignment, &submissions)?;
+    // A classic quiz's answers are on Canvas; a New Quiz's only in its export.
+    let quiz_answers = match quiz_id {
+        Some(quiz_id) => {
+            let report = crate::quiz_api::read(
+                client,
+                assignment.course_id,
+                assignment.id,
+                quiz_id,
+                &assignment.name,
+            )
+            .await?;
+            save_quiz(assignment, &report).await?;
+            for student in &report.students {
+                on_event(FetchEvent::Student {
+                    student_id: student.student_id,
+                    name: student.name.clone(),
+                    outcome: StudentOutcome::Downloaded {
+                        files: student.answers.answers.len(),
+                    },
+                });
+            }
+            Some(report.students.len())
+        }
+        None => None,
+    };
     Ok(FetchSummary {
+        downloaded: quiz_answers.unwrap_or(0),
         quiz: true,
+        quiz_answers,
         ..FetchSummary::default()
     })
+}
+
+/// Saves a quiz's questions and each student's answers, replacing every
+/// student's earlier ones. Nothing is written when no one took it.
+pub async fn save_quiz(
+    assignment: &Assignment,
+    report: &crate::quiz_report::Report,
+) -> Result<(), FetchError> {
+    use tata_core::quiz;
+    if report.students.is_empty() {
+        return Ok(());
+    }
+    write_text(
+        &assignment.dir.join(quiz::QUESTIONS_FILE),
+        &pretty(&report.questions),
+    )
+    .await?;
+    let raw = assignment.raw_dir();
+    let keep: std::collections::HashSet<String> = report
+        .students
+        .iter()
+        .map(|s| s.student_id.to_string())
+        .collect();
+    if let Ok(mut dirs) = tokio::fs::read_dir(&raw).await {
+        while let Ok(Some(entry)) = dirs.next_entry().await {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.parse::<u64>().is_ok() && !keep.contains(&name) {
+                let _ = tokio::fs::remove_dir_all(entry.path()).await;
+            }
+        }
+    }
+    for student in &report.students {
+        let path = raw.join(student.student_id.to_string()).join(quiz::FILE);
+        write_text(&path, &pretty(&student.answers)).await?;
+    }
+    Ok(())
+}
+
+/// Pretty JSON with a final newline.
+fn pretty(value: &impl serde::Serialize) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default() + "\n"
+}
+
+async fn write_text(path: &Path, text: &str) -> Result<(), FetchError> {
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir)
+            .await
+            .map_err(|source| FetchError::Io {
+                path: dir.to_owned(),
+                source,
+            })?;
+    }
+    tokio::fs::write(path, text)
+        .await
+        .map_err(|source| FetchError::Io {
+            path: path.to_owned(),
+            source,
+        })
 }
 
 /// Fetches every submission of `assignment` into its `raw/` folder.
@@ -283,8 +371,8 @@ pub async fn fetch_assignment(
         WorkSource::Discussion { topic_id } => {
             discussion_plans(client, assignment, topic_id, description).await?
         }
-        WorkSource::Quiz { .. } => {
-            return quiz_roster(client, store, assignment, description, &on_event).await;
+        WorkSource::Quiz { quiz_id } => {
+            return quiz_roster(client, store, assignment, quiz_id, description, &on_event).await;
         }
         WorkSource::Submission => {
             save_description(&assignment.dir, description).await?;
@@ -626,7 +714,7 @@ mod tests {
 
     struct Fixture {
         server: MockServer,
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         store: Store,
         assignment: Assignment,
         client: CanvasClient,
@@ -641,7 +729,7 @@ mod tests {
         let client = CanvasClient::new(&server.uri(), "t").unwrap();
         Fixture {
             server,
-            _dir: dir,
+            dir,
             store: Store::in_memory().unwrap(),
             assignment,
             client,
@@ -951,5 +1039,73 @@ mod tests {
         assert!(summary.cancelled);
         assert_eq!(summary.downloaded, 0);
         assert!(!f.assignment.raw_dir().join("10").exists());
+    }
+
+    #[tokio::test]
+    async fn a_classic_quiz_fetch_reads_every_answer_from_canvas() {
+        let mut f = fixture().await;
+        let ws = Workspace::open(f.dir.path()).unwrap();
+        f.assignment = ws
+            .set_source(&f.assignment, WorkSource::Quiz { quiz_id: Some(5) })
+            .unwrap();
+        // A student whose answers a report no longer holds loses them.
+        let gone = f.assignment.raw_dir().join("12");
+        std::fs::create_dir_all(&gone).unwrap();
+        mount(
+            &f.server,
+            &json!([
+                {"user_id": 10, "user": {"id": 10, "name": "Test Student", "sortable_name": ""},
+                 "workflow_state": "pending_review", "submitted_at": "2026-11-01T00:00:00Z",
+                 "submission_history": [{"attempt": 1, "submitted_at": "2026-11-01T00:00:00Z",
+                    "submission_data": [{"question_id": 71, "text": "<p>It senses.</p>", "points": 0}]}]},
+                {"user_id": 11, "user": {"id": 11, "name": "Alan Turing"}, "workflow_state": "unsubmitted",
+                 "submission_history": [{"attempt": null, "submission_data": null}]}
+            ]),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/courses/1/quizzes/5/questions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 71, "position": 1, "question_type": "essay_question",
+                 "question_text": "<p>Define an agent.</p>", "points_possible": 4}
+            ])))
+            .mount(&f.server)
+            .await;
+
+        let (summary, events) = run(&f).await;
+        assert_eq!(
+            (summary.quiz, summary.quiz_answers, summary.downloaded),
+            (true, Some(1), 1)
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, FetchEvent::Student { student_id: 10, .. }))
+        );
+        let questions: tata_core::quiz::Questions = serde_json::from_str(
+            &std::fs::read_to_string(f.assignment.dir.join(tata_core::quiz::QUESTIONS_FILE))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(questions.slots[0].label, "Q1");
+        let answers: tata_core::quiz::Answers = serde_json::from_str(
+            &std::fs::read_to_string(
+                f.assignment
+                    .raw_dir()
+                    .join("10")
+                    .join(tata_core::quiz::FILE),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            answers.answers[0].answer.as_deref(),
+            Some("<p>It senses.</p>")
+        );
+        assert!(!gone.exists());
+        assert!(
+            !f.assignment.raw_dir().join("11").exists(),
+            "no attempt, no answers"
+        );
     }
 }

@@ -126,7 +126,7 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `publish_quiz_questions` | write | Classic quiz: per-question scores and comments, dry run then confirmed with its plan id |
 | `quiz_question` | read | One question across the class, with each student's answer and ratings |
 | `quiz_key` | write | Write the reference-answer file to fill in, and list what is missing |
-| `import_quiz_report` | write | A quiz's questions and answers from its Student Analysis CSV |
+| `import_quiz_report` | write | A New Quiz's questions and answers from its Student Analysis CSV (a classic quiz's come with fetch) |
 | `import_topic` | write | Import an ungraded discussion topic (no assignment grades it); never published |
 | `discussion_thread` | read | The whole topic as Markdown, replies under what they answer |
 | `discussion_participation` | read | Each student's posts, replies, words, lateness, and whether they meet the requirements |

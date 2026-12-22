@@ -86,8 +86,9 @@ status → import → setup → run → review (grade/override) → [similarity]
    ungraded topic imports on its own with `tata discussion import <course> <topic>`; nothing is
    ever published for it. For discussions, `tata discussion participation <target>` counts each
    student's posts and replies against the `discussion.*` settings, and a rubric criterion with
-   `[criterion.each]` rates every reply on its own. A quiz's answers come from its Student
-   Analysis CSV, which the TA downloads: `tata quiz import <target> <file>`. Criteria with
+   `[criterion.each]` rates every reply on its own. A classic quiz's answers come with
+   fetch; a New Quiz's from its Student Analysis CSV, which the TA downloads:
+   `tata quiz import <target> <file>`. Criteria with
    `question = "Q1"` grade each answer on its own; `tata quiz key <target>` writes the reference
    answers file for the TA to fill in, and `tata quiz question <target> Q1` shows one question
    across the class. Never post a quiz total unless the TA asks (`--quiz-total`): for a classic

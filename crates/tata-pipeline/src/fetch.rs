@@ -84,11 +84,16 @@ pub(crate) async fn run(
         });
     }
     if result.quiz {
+        let message = match result.quiz_answers {
+            Some(0) => "No one has handed in this classic quiz yet.".to_owned(),
+            Some(n) => format!("Read {n} student(s)' answers from Canvas."),
+            None => "Read who took the quiz. A New Quiz's answers come from its Student \
+                     Analysis report: import it with `tata quiz import` or Import quiz report."
+                .to_owned(),
+        };
         sink(Event::Notice {
             stage: Stage::Fetch,
-            message: "Read who took the quiz. Its answers come from the quiz's Student Analysis \
-                      report: import it with `tata quiz import` or Import quiz report."
-                .to_owned(),
+            message,
         });
     }
     if result.removed > 0 {

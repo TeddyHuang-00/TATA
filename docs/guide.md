@@ -203,12 +203,13 @@ conversation with the student's entries marked.
 
 ## Grading quizzes
 
-A **quiz** (classic or New Quizzes) is detected when you import its assignment. Canvas does not hand
-out answers to fetch, so download the quiz's **Student Analysis** report (the quiz's Reports, or
-New Quizzes' *Build → Reports*) and press **Import quiz report…** on the Students tab
-(`tata quiz import`). Questions drawn from a bank become *versions* of one question (Q1, Q2, …),
-and each student's submission lists their answer under each question. Importing again replaces
-every answer.
+A **quiz** (classic or New Quizzes) is detected when you import its assignment. A **classic quiz**'s
+questions and each student's latest attempt are read from Canvas by fetch, like any submission,
+the course's Test Student included. Canvas has no such API for **New Quizzes**: download the quiz's
+**Student Analysis** report (*Build → Reports*) and press **Import quiz report…** on the Students
+tab (`tata quiz import`); a classic quiz's report imports the same way. Questions drawn from a bank
+become *versions* of one question (Q1, Q2, …), and each student's submission lists their answer
+under each question. Fetching or importing again replaces every answer.
 
 - **Grade one question at a time.** Give each rubric criterion the question it grades
   (`question = "Q3"`, or a name like `Q3.1 …`). Each answer is then graded on its own, against
