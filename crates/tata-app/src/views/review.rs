@@ -466,7 +466,10 @@ fn load(
         &assignment.raw_dir().join(student_id.to_string()),
         &images_dir,
     );
-    let pieces = tata_convert::notebook::split_figures(&markdown)
+    // The page already names the assignment and the student: the document's
+    // own "# Assignment: Student" title would only repeat them, in large type.
+    let markdown = without_title(&markdown);
+    let pieces = tata_convert::notebook::split_figures(markdown)
         .into_iter()
         .map(|p| match p {
             tata_convert::notebook::Piece::Text(t) => Piece::Text(t.to_owned().into()),
@@ -757,8 +760,8 @@ impl Render for ReviewView {
                             "review-thread",
                             if whole { "thread" } else { "entries" },
                         )
-                        .segment("entries", "Their entries", None)
-                        .segment("thread", "Whole thread", None)
+                        .segment("entries", "Their posts", None)
+                        .segment("thread", "Thread", None)
                         .on_change(cx.listener(
                             |view, v: &SharedString, _, cx| {
                                 view.whole_thread = v.as_ref() == "thread";
@@ -1464,6 +1467,16 @@ fn field_clone_for_reset(
         .map(|(f, _)| (f.clone(), c.feedback.clone().unwrap_or_default()))
 }
 
+/// The text after a leading `# ` title line, if there is one.
+fn without_title(markdown: &str) -> &str {
+    let trimmed = markdown.trim_start();
+    if trimmed.starts_with("# ") {
+        trimmed.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        markdown
+    }
+}
+
 /// The student's Canvas status, and the change being prepared for it.
 fn status_card(
     view: &ReviewView,
@@ -1599,10 +1612,12 @@ fn status_card(
             .into_any_element()
     };
 
+    // Said only when it adds something: the picker already shows the status.
     let plan = before.map_or_else(
         || "This student has no row on Canvas.".to_owned(),
         |before| preview(before, &draft.status, draft.days),
     );
+    let plan = (!plan.ends_with("(no change)")).then_some(plan);
     let outcome = match &draft.outcome {
         None => None,
         Some(Ok(after)) => Some(
@@ -1654,12 +1669,14 @@ fn status_card(
                 )
             }),
     )
-    .child(
-        div()
-            .text_size(theme.text_size(TextSize::Sm))
-            .text_color(theme.colors.fg_muted)
-            .child(plan),
-    )
+    .when_some(plan, |card, plan| {
+        card.child(
+            div()
+                .text_size(theme.text_size(TextSize::Sm))
+                .text_color(theme.colors.fg_muted)
+                .child(plan),
+        )
+    })
     .child(buttons)
     .children(outcome)
     .into_any_element()

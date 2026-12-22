@@ -198,7 +198,7 @@ by one* above).
 The Settings tab's **Discussions** section says what is asked of each student: **Posts asked for**,
 **Replies asked for**, and **Words to count** (shorter entries do not count). The students' table
 then shows **Took part**: posts + replies, in red when short of what is asked; its tooltip adds
-words, late entries, and replies from classmates. In review, **Whole thread** shows the
+words, late entries, and replies from classmates. In review, **Thread** shows the
 conversation with the student's entries marked.
 
 ## Grading quizzes
