@@ -292,7 +292,12 @@ fn took_part_cell(row: &StudentRow, cx: &Context<AssignmentView>) -> gpui_kit::A
 /// One column's box: the name grows, the rest keep their width.
 fn column_box(column: Column) -> Div {
     match column {
-        Column::Student => div().flex_grow(1.0).min_w(px(column.width())),
+        // Names give way first, so every number stays in view.
+        Column::Student => div()
+            .flex_grow(1.0)
+            .flex_shrink(1.0)
+            .min_w(px(120.))
+            .overflow_hidden(),
         _ => div().flex_none().w(px(column.width())),
     }
 }

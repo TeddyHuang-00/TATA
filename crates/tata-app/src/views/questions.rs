@@ -403,10 +403,13 @@ fn distribution(review: &QuestionReview, cx: &Context<QuestionsView>) -> impl In
                         .map(|(l, n)| Badge::new(format!("{l} {n}")).tone(Tone::Neutral)),
                 )
         }))
-        .child(Caption::new(format!(
-            "{} answers · {blank} left blank",
-            review.students.len()
-        )))
+        .child(Caption::new({
+            let n = review.students.len();
+            format!(
+                "{n} {} · {blank} left blank",
+                if n == 1 { "answer" } else { "answers" }
+            )
+        }))
 }
 
 fn filter_bar(
@@ -526,28 +529,37 @@ fn answer_card(
                 None,
             );
         }
+        let feedback = c.feedback.clone();
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(theme.text_size(TextSize::Sm))
+                    .child(format!("{} · {:.1}/{:.1}", c.name, c.points, c.max_points)),
+            )
+            .child(control.on_change(move |v: &SharedString, _, cx| {
+                let rating = v.to_string();
+                let criterion = criterion.clone();
+                state.update(cx, |s, cx| {
+                    s.set_rating(key, id, &criterion, rating, cx);
+                });
+            }))
+            .when(c.edit.is_some(), |d| {
+                d.child(Badge::new("edited").tone(Tone::Info))
+            });
+        // Below the row, so a long comment wraps instead of running off.
         ratings = ratings.child(
             div()
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(theme.text_size(TextSize::Sm))
-                        .child(format!("{} · {:.1}/{:.1}", c.name, c.points, c.max_points)),
-                )
-                .child(control.on_change(move |v: &SharedString, _, cx| {
-                    let rating = v.to_string();
-                    let criterion = criterion.clone();
-                    state.update(cx, |s, cx| {
-                        s.set_rating(key, id, &criterion, rating, cx);
-                    });
-                }))
-                .when(c.edit.is_some(), |d| {
-                    d.child(Badge::new("edited").tone(Tone::Info))
-                })
-                .when_some(c.feedback.clone(), |d, f| d.child(Caption::new(f))),
+                .flex_col()
+                .gap_1()
+                .child(row)
+                .when_some(feedback, |d, f| {
+                    d.child(div().w_full().child(Caption::new(f)))
+                }),
         );
     }
     div()
