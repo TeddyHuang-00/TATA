@@ -221,6 +221,25 @@ fn remove_row(state: &Entity<AppState>, target: RenameTarget, cx: &App) -> impl 
 }
 
 impl SettingsForm {
+    /// Options about handed-in files (page images, web pages, code types)
+    /// make sense course-wide, and for an assignment only when students hand
+    /// files in: not for a discussion or a quiz.
+    fn shows_files(&self, cx: &App) -> bool {
+        let Level::Assignment(course_id, assignment_id) = self.level else {
+            return true;
+        };
+        self.state
+            .read(cx)
+            .courses
+            .iter()
+            .filter(|n| n.course.id == course_id)
+            .flat_map(|n| &n.assignments)
+            .any(|a| {
+                a.id == assignment_id
+                    && matches!(a.source, tata_core::workspace::Source::Submission)
+            })
+    }
+
     /// Discussion requirements make sense course-wide, and for an
     /// assignment only when it grades a discussion.
     fn shows_discussions(&self, cx: &App) -> bool {
@@ -269,7 +288,7 @@ impl Render for SettingsForm {
                      key: &'static str,
                      shown: String,
                      cx: &mut Context<Self>| {
-            Button::new(id, format!("Reset to {shown}"))
+            Button::new(id, format!("Use default ({shown})"))
                 .icon(ely_core::primitives::IconName::RotateCcw)
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Sm)
@@ -407,60 +426,62 @@ impl Render for SettingsForm {
                 }),
                 cx,
             ));
-            // Page images.
-            let visual = Switch::new("set-visual", e.processing.visual_evaluation)
-                .label("Send page images")
-                .on_change(by_value(
-                    cx,
-                    move |form: &mut Self, on: bool, cx: &mut Context<Self>| {
-                        form.write("processing", "visual_evaluation", Some(on.into()), cx);
-                    },
-                ));
-            column = column.child(row(
-                "Page images",
-                "Also send images of PDF and slide pages, for models that can see.",
-                visual.into_any_element(),
-                here("processing", "visual_evaluation").then(|| {
-                    let shown = if p.processing.visual_evaluation {
-                        "on"
-                    } else {
-                        "off"
-                    };
-                    reset(
-                        "reset-visual",
-                        "processing",
-                        "visual_evaluation",
-                        shown.to_owned(),
+            if self.shows_files(cx) {
+                // Page images.
+                let visual = Switch::new("set-visual", e.processing.visual_evaluation)
+                    .label("Send page images")
+                    .on_change(by_value(
                         cx,
-                    )
-                }),
-                cx,
-            ));
-            // Clean HTML.
-            let clean = Switch::new("set-clean", e.processing.clean_html)
-                .label("Clean up web pages")
-                .on_change(by_value(
+                        move |form: &mut Self, on: bool, cx: &mut Context<Self>| {
+                            form.write("processing", "visual_evaluation", Some(on.into()), cx);
+                        },
+                    ));
+                column = column.child(row(
+                    "Page images",
+                    "Also send images of PDF and slide pages, for models that can see.",
+                    visual.into_any_element(),
+                    here("processing", "visual_evaluation").then(|| {
+                        let shown = if p.processing.visual_evaluation {
+                            "on"
+                        } else {
+                            "off"
+                        };
+                        reset(
+                            "reset-visual",
+                            "processing",
+                            "visual_evaluation",
+                            shown.to_owned(),
+                            cx,
+                        )
+                    }),
                     cx,
-                    move |form: &mut Self, on: bool, cx: &mut Context<Self>| {
-                        form.write("processing", "clean_html", Some(on.into()), cx);
-                    },
                 ));
-            column = column.child(row(
-                "Clean up web pages",
-                "Drop scripts, styles, and page furniture from HTML submissions.",
-                clean.into_any_element(),
-                here("processing", "clean_html").then(|| {
-                    let shown = if p.processing.clean_html { "on" } else { "off" };
-                    reset(
-                        "reset-clean",
-                        "processing",
-                        "clean_html",
-                        shown.to_owned(),
+                // Clean HTML.
+                let clean = Switch::new("set-clean", e.processing.clean_html)
+                    .label("Clean up web pages")
+                    .on_change(by_value(
                         cx,
-                    )
-                }),
-                cx,
-            ));
+                        move |form: &mut Self, on: bool, cx: &mut Context<Self>| {
+                            form.write("processing", "clean_html", Some(on.into()), cx);
+                        },
+                    ));
+                column = column.child(row(
+                    "Clean up web pages",
+                    "Drop scripts, styles, and page furniture from HTML submissions.",
+                    clean.into_any_element(),
+                    here("processing", "clean_html").then(|| {
+                        let shown = if p.processing.clean_html { "on" } else { "off" };
+                        reset(
+                            "reset-clean",
+                            "processing",
+                            "clean_html",
+                            shown.to_owned(),
+                            cx,
+                        )
+                    }),
+                    cx,
+                ));
+            }
             // Reports.
             let detail = Select::new(
                 "set-detail",
@@ -693,51 +714,54 @@ impl Render for SettingsForm {
                 }),
                 cx,
             ));
-            let extensions = self.extensions.get_or_insert_with(|| {
-                let text = e.plagiarism.code_extensions.join(", ");
-                let input = cx.new(|cx| {
-                    let mut input = TextInput::new(window, cx).placeholder(".py, .ipynb, .java");
-                    input.set_text(text, cx);
+            if self.shows_files(cx) {
+                let extensions = self.extensions.get_or_insert_with(|| {
+                    let text = e.plagiarism.code_extensions.join(", ");
+                    let input = cx.new(|cx| {
+                        let mut input =
+                            TextInput::new(window, cx).placeholder(".py, .ipynb, .java");
+                        input.set_text(text, cx);
+                        input
+                    });
+                    cx.subscribe(&input, |form: &mut Self, input, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Submit | InputEvent::Blur) {
+                            let mut array = Array::new();
+                            for ext in input
+                                .read(cx)
+                                .text()
+                                .split([',', ' '])
+                                .filter(|x| !x.trim().is_empty())
+                            {
+                                let ext = ext.trim();
+                                let ext = if ext.starts_with('.') {
+                                    ext.to_owned()
+                                } else {
+                                    format!(".{ext}")
+                                };
+                                array.push(ext);
+                            }
+                            form.write("plagiarism", "code_extensions", Some(array.into()), cx);
+                        }
+                    })
+                    .detach();
                     input
                 });
-                cx.subscribe(&input, |form: &mut Self, input, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Submit | InputEvent::Blur) {
-                        let mut array = Array::new();
-                        for ext in input
-                            .read(cx)
-                            .text()
-                            .split([',', ' '])
-                            .filter(|x| !x.trim().is_empty())
-                        {
-                            let ext = ext.trim();
-                            let ext = if ext.starts_with('.') {
-                                ext.to_owned()
-                            } else {
-                                format!(".{ext}")
-                            };
-                            array.push(ext);
-                        }
-                        form.write("plagiarism", "code_extensions", Some(array.into()), cx);
-                    }
-                })
-                .detach();
-                input
-            });
-            column = column.child(row(
-                "Code file types",
-                "Files compared as code (the rest as prose), separated by commas.",
-                Input::new(extensions).into_any_element(),
-                here("plagiarism", "code_extensions").then(|| {
-                    reset(
-                        "reset-extensions",
-                        "plagiarism",
-                        "code_extensions",
-                        p.plagiarism.code_extensions.join(", "),
-                        cx,
-                    )
-                }),
-                cx,
-            ));
+                column = column.child(row(
+                    "Code file types",
+                    "Files compared as code (the rest as prose), separated by commas.",
+                    Input::new(extensions).into_any_element(),
+                    here("plagiarism", "code_extensions").then(|| {
+                        reset(
+                            "reset-extensions",
+                            "plagiarism",
+                            "code_extensions",
+                            p.plagiarism.code_extensions.join(", "),
+                            cx,
+                        )
+                    }),
+                    cx,
+                ));
+            }
         }
 
         let theme = cx.theme();

@@ -234,6 +234,12 @@ impl Render for SourceView {
                 div().max_w(px(420.)).child(select).into_any_element()
             }
         };
+        if matches!(assignment.source, Source::Submission) {
+            card = card.child(Caption::new(
+                "If students answer in a discussion instead, pick its topic to grade their posts \
+                 and replies:",
+            ));
+        }
         card = card.child(picker);
         card.when(
             matches!(assignment.source, Source::Discussion { .. }),
