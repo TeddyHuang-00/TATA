@@ -2132,7 +2132,12 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
                     if !t.published {
                         notes.push("unpublished".to_owned());
                     }
-                    for key in &t.used_by {
+                    // The assignment that grades it is named once, above.
+                    for key in t
+                        .used_by
+                        .iter()
+                        .filter(|k| Some(k.assignment_id) != t.assignment_id)
+                    {
                         notes.push(format!("used by {key}"));
                     }
                     let notes = if notes.is_empty() {

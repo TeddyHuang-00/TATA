@@ -2115,7 +2115,10 @@ mod tests {
             per_question: false,
         };
         let text = cost.message(true);
-        assert!(text.contains("about 57 model requests to m (paid)"), "{text}");
+        assert!(
+            text.contains("about 57 model requests to m (paid)"),
+            "{text}"
+        );
         assert!(text.contains("billed") && text.contains("kept"), "{text}");
         let local = super::GradingCost {
             local: true,
@@ -2123,7 +2126,10 @@ mod tests {
             ..cost
         };
         let text = local.message(false);
-        assert!(text.contains("at least 57") && text.contains("long time"), "{text}");
+        assert!(
+            text.contains("at least 57") && text.contains("long time"),
+            "{text}"
+        );
         assert!(!text.contains("kept"), "{text}");
     }
 }
