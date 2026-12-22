@@ -285,6 +285,60 @@ impl Key {
     }
 }
 
+/// A rubric to start from: one criterion per question, worth the question's
+/// points on Canvas, graded against the question's reference answer.
+pub fn starter_rubric(questions: &Questions) -> crate::rubric::Rubric {
+    use crate::rubric::{Criterion, Grading, RatingScale, Rubric};
+    let criteria = questions
+        .slots
+        .iter()
+        .map(|slot| {
+            let prompt: String = slot
+                .variants
+                .first()
+                .map_or_else(String::new, |v| strip_tags(&v.prompt))
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                // A tag closed before punctuation leaves a space there.
+                .replace(" .", ".")
+                .replace(" ,", ",")
+                .replace(" ?", "?")
+                .replace(" :", ":");
+            let short: String = prompt.chars().take(60).collect();
+            let name = if short.is_empty() {
+                slot.label.clone()
+            } else if short.len() < prompt.len() {
+                format!("{}: {}…", slot.label, short.trim_end())
+            } else {
+                format!("{}: {short}", slot.label)
+            };
+            let desc = if slot.variants.len() > 1 {
+                "Answers the question correctly and completely, as the reference answer for the \
+                 version given describes. A partial answer is right but misses part of it."
+                    .to_owned()
+            } else {
+                format!(
+                    "Answers \"{prompt}\" correctly and completely, as the reference answer \
+                     describes. A partial answer is right but misses part of it."
+                )
+            };
+            Criterion {
+                name,
+                desc,
+                pts: slot.points.filter(|p| *p > 0.0).unwrap_or(1.0),
+                rating: RatingScale::Ternary,
+                grading: Grading::Standard,
+                custom_scale: None,
+                levels: Vec::new(),
+                question: Some(slot.label.clone()),
+                each: None,
+            }
+        })
+        .collect();
+    Rubric { criteria }
+}
+
 /// A key to fill in: every question, and for a question with several
 /// versions, each version with the start of its text as a reminder.
 pub fn key_skeleton(questions: &Questions) -> String {
@@ -367,6 +421,45 @@ mod tests {
                 ("Q2".to_owned(), "## Q2\nTwo\n".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn a_starter_rubric_has_one_criterion_per_question() {
+        let variant = |id: &str, prompt: &str| Variant {
+            item_id: id.into(),
+            kind: "essay".into(),
+            prompt: prompt.into(),
+        };
+        let questions = Questions {
+            title: "Quiz".into(),
+            slots: vec![
+                Slot {
+                    label: "Q1".into(),
+                    points: Some(4.0),
+                    variants: vec![variant("1", "<p>Define an <b>agent</b>.</p>")],
+                },
+                Slot {
+                    label: "Q2".into(),
+                    points: None,
+                    variants: vec![variant("2", "<p>A</p>"), variant("3", "<p>B</p>")],
+                },
+            ],
+        };
+        let rubric = starter_rubric(&questions);
+        let got: Vec<(&str, f64, Option<&str>)> = rubric
+            .criteria
+            .iter()
+            .map(|c| (c.name.as_str(), c.pts, c.question.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Q1: Define an agent.", 4.0, Some("Q1")),
+                ("Q2: A", 1.0, Some("Q2")),
+            ]
+        );
+        assert!(rubric.criteria[0].desc.contains("\"Define an agent.\""));
+        assert!(rubric.criteria[1].desc.contains("version given"));
     }
 
     #[test]

@@ -447,7 +447,8 @@ enum RubricAction {
     },
     /// Have the assignment's model write notes for criteria that have none.
     Fill { target: AssignmentKey },
-    /// Draft a rubric from an assignment's instructions with its model.
+    /// Draft a rubric from an assignment's instructions with its model (a
+    /// quiz's: one criterion per question, without a model).
     Draft {
         target: AssignmentKey,
         /// Save the draft to the library under this new name.

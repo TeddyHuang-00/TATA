@@ -1462,11 +1462,14 @@ impl AppState {
             assignment_id: assignment.id,
         };
         let id = assignment.id;
-        self.toast(
-            Toast::new("Drafting a rubric")
-                .body("The model reads the instructions; this can take a few minutes."),
-            cx,
-        );
+        let quiz = matches!(assignment.source, tata_core::workspace::Source::Quiz { .. });
+        if !quiz {
+            self.toast(
+                Toast::new("Drafting a rubric")
+                    .body("The model reads the instructions; this can take a few minutes."),
+                cx,
+            );
+        }
         cx.notify();
         run_io(
             cx,
@@ -1490,19 +1493,31 @@ impl AppState {
                 state.drafting.remove(&id);
                 match result {
                     Ok((name, unstated)) => {
-                        let mut body = format!(
-                            "Saved as '{name}' and chosen for this assignment. Review it in the \
-                             Library before grading."
-                        );
+                        let mut body = if quiz {
+                            format!(
+                                "Saved as '{name}' and chosen: one criterion per question, worth \
+                                 its points on Canvas. Write reference answers on the Questions \
+                                 tab, and adjust criteria in the Library."
+                            )
+                        } else {
+                            format!(
+                                "Saved as '{name}' and chosen for this assignment. Review it in \
+                                 the Library before grading."
+                            )
+                        };
                         if !unstated.is_empty() {
                             body.push_str(" Left to students' choice: ");
                             body.push_str(&unstated.join("; "));
                             body.push('.');
                         }
                         state.toast(
-                            Toast::new("Rubric drafted")
-                                .body(body)
-                                .severity(Severity::Success),
+                            Toast::new(if quiz {
+                                "Rubric made"
+                            } else {
+                                "Rubric drafted"
+                            })
+                            .body(body)
+                            .severity(Severity::Success),
                             cx,
                         );
                     }

@@ -62,8 +62,8 @@ struct Card {
     scale: Entity<TextInput>,
     /// The criterion's own levels, lowest first (`rating = "levels"`).
     levels: Vec<LevelRow>,
-    /// The question it belongs to, kept as loaded.
-    question: Option<String>,
+    /// The quiz question it grades (`Q1`); blank grades the whole work.
+    question: Entity<TextInput>,
     /// What is rated one by one; blank rates the work as a whole.
     each_item: Entity<TextInput>,
     each_combine: Combine,
@@ -207,7 +207,15 @@ impl RubricEditor {
         });
         Card {
             key: self.next_key,
-            question: c.question.clone(),
+            question: Self::input(
+                c.question.as_deref().unwrap_or(""),
+                |i| {
+                    i.placeholder("—")
+                        .filter(|ch| ch.is_ascii_alphanumeric() || ch == '.')
+                },
+                window,
+                cx,
+            ),
             each_item: Self::input(
                 c.each.as_ref().map_or("", |e| e.item.as_str()),
                 |i| i.placeholder("e.g. reply to a classmate"),
@@ -329,7 +337,10 @@ impl RubricEditor {
                         } else {
                             Vec::new()
                         },
-                        question: c.question.clone(),
+                        question: {
+                            let q = c.question.read(cx).text().trim().to_uppercase();
+                            (!q.is_empty()).then_some(q)
+                        },
                         each: {
                             let item = c.each_item.read(cx).text().trim().to_owned();
                             (!item.is_empty()).then(|| Each {
@@ -514,6 +525,15 @@ impl Render for RubricEditor {
                                     .gap_1()
                                     .child(field("Points"))
                                     .child(Input::new(&card.pts)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(120.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(field("Quiz question"))
+                                    .child(Input::new(&card.question)),
                             )
                             .child(
                                 div()

@@ -211,7 +211,9 @@ tab (`tata quiz import`); a classic quiz's report imports the same way. Question
 become *versions* of one question (Q1, Q2, …), and each student's submission lists their answer
 under each question. Fetching or importing again replaces every answer.
 
-- **Grade one question at a time.** Give each rubric criterion the question it grades
+- **Grade one question at a time.** **One criterion per question** (next to the rubric on the
+  Students tab; `tata rubric draft`) makes a rubric with a criterion for each question, worth its
+  points on Canvas. Otherwise set a criterion's **Quiz question** in the Library's rubric editor
   (`question = "Q3"`, or a name like `Q3.1 …`). Each answer is then graded on its own, against
   that question's criteria only. A blank answer gets the lowest level without asking the model, and
   a changed answer regrades only its question. Criteria without a question grade the whole quiz.

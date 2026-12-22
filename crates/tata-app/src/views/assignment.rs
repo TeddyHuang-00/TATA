@@ -1639,24 +1639,32 @@ fn grading_setup(state: &Entity<AppState>, assignment: &Assignment, cx: &App) ->
                 ))
                 .child(div().pl_2().child({
                     let drafting = s.drafting.contains(&assignment.id);
+                    // A quiz's rubric comes from its questions, without a
+                    // model.
+                    let quiz =
+                        matches!(assignment.source, tata_core::workspace::Source::Quiz { .. });
                     let state = state.clone();
                     let target = assignment.clone();
                     Button::new(
                         "draft-rubric",
-                        if drafting {
-                            "Drafting…"
-                        } else {
-                            "Draft with AI"
+                        match (drafting, quiz) {
+                            (true, _) => "Drafting…",
+                            (false, true) => "One criterion per question",
+                            (false, false) => "Draft with AI",
                         },
                     )
-                    .icon(IconName::WandSparkles)
+                    .icon(if quiz {
+                        IconName::ListChecks
+                    } else {
+                        IconName::WandSparkles
+                    })
                     .variant(if current_rubric.is_none() {
                         ButtonVariant::Secondary
                     } else {
                         ButtonVariant::Ghost
                     })
                     .loading(drafting)
-                    .disabled(drafting || current_provider.is_none())
+                    .disabled(drafting || (!quiz && current_provider.is_none()))
                     .on_click(move |_, _, cx| {
                         let target = target.clone();
                         state.update(cx, |s, cx| s.draft_rubric(&target, cx));

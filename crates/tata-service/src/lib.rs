@@ -3772,6 +3772,25 @@ impl Service {
                 "a rubric named '{name}' already exists; choose another name"
             )));
         }
+        // A quiz's rubric follows its questions: no model is needed.
+        if matches!(assignment.source, tata_core::workspace::Source::Quiz { .. })
+            && let Some(questions) =
+                std::fs::read_to_string(assignment.dir.join(tata_core::quiz::QUESTIONS_FILE))
+                    .ok()
+                    .and_then(|t| serde_json::from_str::<tata_core::quiz::Questions>(&t).ok())
+        {
+            let starter = tata_core::quiz::starter_rubric(&questions);
+            let toml = starter.to_toml();
+            let rubric = match save_as {
+                Some(name) => self.save_rubric(name, &toml)?,
+                None => rubric_view("draft", toml, &starter),
+            };
+            return Ok(RubricDraft {
+                saved_as: save_as.map(str::to_owned),
+                unstated: Vec::new(),
+                rubric,
+            });
+        }
         let description =
             std::fs::read_to_string(assignment.dir.join(tata_canvas::fetch::DESCRIPTION_FILE))
                 .map_err(|_| {

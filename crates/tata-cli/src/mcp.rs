@@ -1528,7 +1528,7 @@ impl TataMcp {
     }
 
     #[tool(
-        description = "Draft a rubric from an assignment's instructions with its grading model (ternary criteria with descriptions and points), noting values the assignment leaves to students. Optionally save it under a new library name.",
+        description = "Draft a rubric from an assignment's instructions with its grading model (ternary criteria with descriptions and points), noting values the assignment leaves to students. For a quiz it is instead one criterion per question (question set, worth the question's points on Canvas), made without a model. Optionally save it under a new library name.",
         annotations(destructive_hint = false)
     )]
     async fn draft_rubric(
