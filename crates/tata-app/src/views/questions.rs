@@ -4,15 +4,16 @@
 use ely_core::{
     buttons::{Button, ButtonVariant, SegmentedControl},
     data_display::{Badge, Tone},
-    feedback::EmptyState,
-    primitives::IconName,
+    feedback::{EmptyState, Toast},
+    forms::{Input, TextInput},
+    primitives::{IconName, Severity},
     theme::{ActiveTheme, ControlSize, Radius, TextSize},
     typography::Caption,
 };
 use ely_documents::MarkdownRenderer;
 use gpui_kit::{
-    Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 use tata_service::{AssignmentKey, QuestionAnswer, QuestionReview};
 
@@ -38,6 +39,16 @@ pub struct QuestionsView {
     show: Show,
     /// A version picked to compare answers within it; `None` is every one.
     version: Option<String>,
+    /// The reference answer being edited: for which question and version,
+    /// the field, and the text saved.
+    reference: Option<Reference>,
+}
+
+struct Reference {
+    label: String,
+    item: Option<String>,
+    field: Entity<TextInput>,
+    saved: String,
 }
 
 impl QuestionsView {
@@ -50,6 +61,7 @@ impl QuestionsView {
             loading: false,
             show: Show::default(),
             version: None,
+            reference: None,
         }
     }
 
@@ -96,6 +108,93 @@ impl QuestionsView {
         );
     }
 
+    /// Keeps one field for the reference answer of the question (or the
+    /// version) on screen, filled with what is saved.
+    fn sync_reference(
+        &mut self,
+        review: &QuestionReview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = self.version.clone();
+        let saved = item.as_ref().map_or_else(
+            || review.reference.clone(),
+            |v| {
+                review
+                    .versions
+                    .iter()
+                    .find(|x| x.item_id == *v)
+                    .map_or_else(String::new, |x| x.reference.clone())
+            },
+        );
+        if let Some(r) = &mut self.reference
+            && r.label == review.label
+            && r.item == item
+        {
+            // Saved elsewhere (or just now): show it unless the TA is typing.
+            if r.saved != saved && r.field.read(cx).text() == r.saved {
+                r.field.update(cx, |f, cx| f.set_text(saved.clone(), cx));
+            }
+            r.saved = saved;
+            return;
+        }
+        let text = saved.clone();
+        let field = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx)
+                .multi_line(2, 8)
+                .placeholder("What a full answer covers");
+            input.set_text(text, cx);
+            input
+        });
+        cx.observe(&field, |_, _, cx| cx.notify()).detach();
+        self.reference = Some(Reference {
+            label: review.label.clone(),
+            item,
+            field,
+            saved,
+        });
+    }
+
+    fn save_reference(&self, key: AssignmentKey, cx: &Context<Self>) {
+        let (Some(r), Some(service)) = (&self.reference, self.state.read(cx).service.clone())
+        else {
+            return;
+        };
+        let (label, item) = (r.label.clone(), r.item.clone());
+        let text = r.field.read(cx).text().trim().to_owned();
+        run_io(
+            cx,
+            {
+                let label = label.clone();
+                async move {
+                    service
+                        .set_quiz_answer(key, &label, item.as_deref(), &text)
+                        .map_err(|e| e.to_string())
+                }
+            },
+            move |view: &mut Self, result, cx| {
+                let toast = match result {
+                    Ok(k) => Toast::new(format!("Saved the reference answer for {label}"))
+                        .body(if k.missing.is_empty() {
+                            "Its answers are graded again on the next run.".to_owned()
+                        } else {
+                            format!(
+                                "Its answers are graded again on the next run. Still without \
+                                 one: {}.",
+                                k.missing.join(", ")
+                            )
+                        })
+                        .severity(Severity::Success),
+                    Err(e) => Toast::new("Not saved").body(e).severity(Severity::Danger),
+                };
+                view.state.update(cx, |s, cx| {
+                    s.revision += 1;
+                    s.toast(toast, cx);
+                });
+            },
+        );
+    }
+
     fn pick(&mut self, label: &str, cx: &mut Context<Self>) {
         self.label = Some(label.to_owned());
         self.version = None;
@@ -117,7 +216,7 @@ impl QuestionsView {
 }
 
 impl Render for QuestionsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(key) = self.key(cx) else {
             return div();
         };
@@ -132,6 +231,7 @@ impl Render for QuestionsView {
             }
             Some(Ok(review)) => review.clone(),
         };
+        self.sync_reference(&review, window, cx);
         let shown = self.shown(&review);
         let order: Vec<u64> = shown.iter().map(|s| s.student_id).collect();
         div()
@@ -140,10 +240,11 @@ impl Render for QuestionsView {
             .gap_4()
             .child(question_bar(&review, cx))
             .child(prompt_card(&review, self.version.as_deref(), cx))
+            .children(self.reference.as_ref().map(|r| reference_card(r, key, cx)))
             .when(review.graded_by.is_empty(), |d| {
                 d.child(Caption::new(format!(
-                    "No rubric criterion is for {0}, so it is graded with the whole quiz. Give \
-                     criteria question = \"{0}\" to grade each answer on its own.",
+                    "No rubric criterion is for {0}, so it is graded with the whole quiz. In the \
+                     Library, set a criterion's question to {0} to grade each answer on its own.",
                     review.label
                 )))
             })
@@ -209,6 +310,51 @@ fn prompt_card(
                 review.versions.len()
             ))),
         })
+}
+
+/// The reference answer for the question (or the version picked), saved
+/// on request.
+fn reference_card(
+    r: &Reference,
+    key: AssignmentKey,
+    cx: &Context<QuestionsView>,
+) -> impl IntoElement {
+    let changed = r.field.read(cx).text().trim() != r.saved.trim();
+    let help = if r.item.is_some() {
+        "Added to the question's answer for students who got this version."
+    } else {
+        "What a full answer covers. The model treats it as one acceptable answer, not the only \
+         one; it applies to every version."
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(if r.item.is_some() {
+                            "Reference answer for this version"
+                        } else {
+                            "Reference answer"
+                        }),
+                )
+                .child(
+                    Button::new("save-reference", "Save")
+                        .icon(IconName::Check)
+                        .size(ControlSize::Sm)
+                        .variant(ButtonVariant::Secondary)
+                        .disabled(!changed)
+                        .on_click(cx.listener(move |view, _, _, cx| view.save_reference(key, cx))),
+                ),
+        )
+        .child(Caption::new(help))
+        .child(Input::new(&r.field).size(ControlSize::Sm))
 }
 
 /// How each criterion of this question was rated across the class.

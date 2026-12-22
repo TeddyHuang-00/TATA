@@ -358,6 +358,50 @@ impl Service {
         })
     }
 
+    /// Writes a question's reference answer (`item: None`), or one
+    /// version's; an empty answer removes it. Answers it changes are graded
+    /// again on the next run.
+    pub fn set_quiz_answer(
+        &self,
+        key: AssignmentKey,
+        label: &str,
+        item: Option<&str>,
+        answer: &str,
+    ) -> Result<QuizKey> {
+        use tata_core::quiz::{self, Key, Questions};
+        let assignment = self.assignment(key)?;
+        let questions: Questions =
+            std::fs::read_to_string(assignment.dir.join(quiz::QUESTIONS_FILE))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .ok_or_else(|| {
+                    ServiceError::Invalid(format!("{key} has no quiz questions yet; fetch first"))
+                })?;
+        let Some(slot) = questions.slots.iter().find(|s| s.label == label) else {
+            return Err(ServiceError::Invalid(format!(
+                "{key} has no question {label}"
+            )));
+        };
+        if let Some(item) = item
+            && !slot.variants.iter().any(|v| v.item_id == item)
+        {
+            return Err(ServiceError::Invalid(format!(
+                "{label} has no version {item}"
+            )));
+        }
+        let mut written = Key::read(&assignment.dir).map_err(ServiceError::Invalid)?;
+        written.set(label, item, answer);
+        written
+            .write(&assignment.dir)
+            .map_err(ServiceError::Invalid)?;
+        Ok(QuizKey {
+            key,
+            path: assignment.dir.join(quiz::KEY_FILE).display().to_string(),
+            created: false,
+            missing: written.gaps(&questions),
+        })
+    }
+
     /// How each student took part in a discussion assignment, from the last
     /// fetch: posts, replies, words, lateness, and whether they meet the
     /// `discussion.*` requirements.
@@ -1260,18 +1304,21 @@ impl Service {
             });
         }
         students.sort_by(|a, b| a.name.cmp(&b.name));
+        let written = tata_core::quiz::Key::read(&assignment.dir).unwrap_or_default();
         Ok(QuestionReview {
             key,
-            label: slot.label,
-            labels,
+            reference: written.written(&slot.label, None),
             versions: slot
                 .variants
                 .into_iter()
                 .map(|v| QuestionVersion {
                     prompt: tata_convert::html::to_markdown(&v.prompt),
+                    reference: written.written(&slot.label, Some(&v.item_id)),
                     item_id: v.item_id,
                 })
                 .collect(),
+            label: slot.label,
+            labels,
             graded_by: slugs,
             students,
         })

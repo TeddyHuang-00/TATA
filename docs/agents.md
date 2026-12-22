@@ -123,7 +123,8 @@ Tools carry read-only, destructive, and open-world hints. Tool results never con
 | `import_assignment` | write | Add a Canvas assignment to the workspace (graded discussions and quizzes are detected) |
 | `list_canvas_discussions` | read (Canvas) | A course's discussion topics and which assignments use them |
 | `link_discussion` | write | Grade an assignment from a discussion topic's posts, or unlink it |
-| `set_grade_access` | write | Hold new grades until released, hide grades already shown, or release them to students |
+| `set_quiz_answer` | write | One quiz question's reference answer (or one version's) |
+| `set_grade_access` | write (Canvas) | Hold new grades until released, hide grades already shown, or release them to students |
 | `publish_quiz_questions` | write | Classic quiz: per-question scores and comments, dry run then confirmed with its plan id |
 | `quiz_question` | read | One question across the class, with each student's answer and ratings |
 | `quiz_key` | write | Write the reference-answer file to fill in, and list what is missing |

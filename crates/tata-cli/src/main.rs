@@ -736,6 +736,18 @@ enum QuizAction {
     /// The reference answers (quiz/key.toml): written with every question
     /// and version left blank when missing, then checked for gaps.
     Key { target: AssignmentKey },
+    /// Write one question's reference answer ("" removes it). Answers it
+    /// changes are graded again on the next run.
+    Answer {
+        target: AssignmentKey,
+        /// The question, as `Q1`.
+        label: String,
+        /// What a full answer covers.
+        text: String,
+        /// Only for this version (bank item id); otherwise every version.
+        #[arg(long)]
+        version: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2201,6 +2213,25 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             let service = open(&root, Source::Cli)?;
             let review = service.question_review(target, &label)?;
             emit(json, &review, print_question)?;
+        }
+        Command::Quiz {
+            action:
+                QuizAction::Answer {
+                    target,
+                    label,
+                    text,
+                    version,
+                },
+        } => {
+            let service = open(&root, Source::Cli)?;
+            let key = service.set_quiz_answer(target, &label, version.as_deref(), &text)?;
+            emit(json, &key, |k| {
+                if k.missing.is_empty() {
+                    println!("Saved. Every question has a reference answer.");
+                } else {
+                    println!("Saved. Still without one: {}", k.missing.join(", "));
+                }
+            })?;
         }
         Command::Quiz {
             action: QuizAction::Key { target },

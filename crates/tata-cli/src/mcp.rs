@@ -210,6 +210,19 @@ struct QuestionParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct QuizAnswerParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// The question, as `Q1`.
+    label: String,
+    /// What a full answer covers; empty removes it.
+    answer: String,
+    /// Only for this version (bank item id); omit for every version.
+    #[serde(default)]
+    item_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct QuizReportParams {
     course_id: u64,
     assignment_id: u64,
@@ -718,6 +731,29 @@ impl TataMcp {
         Parameters(t): Parameters<Target>,
     ) -> ToolResult<tata_service::QuizKey> {
         ok(self.service.quiz_key(t.key()))
+    }
+
+    #[tool(
+        description = "Write one quiz question's reference answer (what a full answer covers; the model treats it as one acceptable answer), or with item_id one version's. An empty answer removes it. Answers it changes are graded again on the next run. Returns which questions still have none.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn set_quiz_answer(
+        &self,
+        Parameters(p): Parameters<QuizAnswerParams>,
+    ) -> ToolResult<tata_service::QuizKey> {
+        ok(self.service.set_quiz_answer(
+            AssignmentKey {
+                course_id: p.course_id,
+                assignment_id: p.assignment_id,
+            },
+            &p.label,
+            p.item_id.as_deref(),
+            &p.answer,
+        ))
     }
 
     #[tool(

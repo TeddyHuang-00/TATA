@@ -210,6 +210,9 @@ pub struct QuestionReview {
     pub labels: Vec<String>,
     /// The versions students were given (bank items); one for a fixed question.
     pub versions: Vec<QuestionVersion>,
+    /// The reference answer written for the question (every version).
+    #[serde(default)]
+    pub reference: String,
     /// The rubric's criteria for this question; empty when none name it.
     pub graded_by: Vec<String>,
     pub students: Vec<QuestionAnswer>,
@@ -220,6 +223,9 @@ pub struct QuestionVersion {
     pub item_id: String,
     /// As Markdown.
     pub prompt: String,
+    /// The reference answer added for this version only.
+    #[serde(default)]
+    pub reference: String,
 }
 
 /// One student's answer to the question, with their grade on it.

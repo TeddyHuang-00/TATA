@@ -145,6 +145,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "import_topic",
     "import_quiz_report",
     "quiz_key",
+    "set_quiz_answer",
     "quiz_question",
     "publish_quiz_questions",
     "set_grade_access",

@@ -4651,6 +4651,28 @@ fn a_quiz_key_is_written_to_fill_in_and_checked() {
     let again = service.quiz_key(KEY).unwrap();
     assert!(!again.created, "an existing key is never overwritten");
     assert_eq!(again.missing, Vec::<String>::new());
+
+    // Written from the Questions tab: shown with the question, removed
+    // when emptied, and refused for a version the question does not have.
+    let saved = service
+        .set_quiz_answer(KEY, "Q1", None, "  Perceives and acts.  ")
+        .unwrap();
+    assert_eq!(saved.missing, Vec::<String>::new());
+    let review = service.question_review(KEY, "Q1").unwrap();
+    assert_eq!(review.reference, "Perceives and acts.");
+    service
+        .set_quiz_answer(KEY, "Q1", Some("1"), "A thermostat")
+        .unwrap();
+    let review = service.question_review(KEY, "Q1").unwrap();
+    assert_eq!(review.versions[0].reference, "A thermostat");
+    let emptied = service.set_quiz_answer(KEY, "Q1", None, "").unwrap();
+    assert_eq!(
+        emptied.missing,
+        Vec::<String>::new(),
+        "the version still has one"
+    );
+    assert!(service.set_quiz_answer(KEY, "Q1", Some("99"), "x").is_err());
+    assert!(service.set_quiz_answer(KEY, "Q9", None, "x").is_err());
 }
 
 #[tokio::test]

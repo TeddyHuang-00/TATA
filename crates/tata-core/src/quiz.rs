@@ -168,7 +168,70 @@ pub struct KeyVersion {
     pub answer: String,
 }
 
+/// What the key file says first, for whoever opens it.
+const KEY_HEADER: &str = "# Reference answers for grading. Write what a full answer covers; the \
+model treats\n# it as one acceptable answer, not the only one. A question's answer applies to \
+all\n# of its versions; a version's answer is added for that version only.\n";
+
 impl Key {
+    /// Sets a question's reference answer, or with `item` one version's;
+    /// an empty answer removes it.
+    pub fn set(&mut self, label: &str, item: Option<&str>, answer: &str) {
+        let answer = answer.trim().to_owned();
+        let index = self
+            .question
+            .iter()
+            .position(|q| q.label == label)
+            .unwrap_or_else(|| {
+                self.question.push(KeyQuestion {
+                    label: label.to_owned(),
+                    ..KeyQuestion::default()
+                });
+                self.question.len() - 1
+            });
+        let question = &mut self.question[index];
+        match item {
+            None => question.answer = answer,
+            Some(item) => {
+                question.version.retain(|v| v.item != item);
+                if !answer.is_empty() {
+                    question.version.push(KeyVersion {
+                        item: item.to_owned(),
+                        answer,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The answer written for a question (`item: None`) or one version.
+    pub fn written(&self, label: &str, item: Option<&str>) -> String {
+        let Some(question) = self.question.iter().find(|q| q.label == label) else {
+            return String::new();
+        };
+        item.map_or_else(
+            || question.answer.clone(),
+            |item| {
+                question
+                    .version
+                    .iter()
+                    .find(|v| v.item == item)
+                    .map_or_else(String::new, |v| v.answer.clone())
+            },
+        )
+    }
+
+    /// Saves the key to `quiz/key.toml` in `dir`.
+    pub fn write(&self, dir: &std::path::Path) -> Result<(), String> {
+        let path = dir.join(KEY_FILE);
+        let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, format!("{KEY_HEADER}\n{body}"))
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     /// The assignment's key (`quiz/key.toml` in `dir`): empty when there is
     /// none, an error when it does not parse.
     pub fn read(dir: &std::path::Path) -> Result<Self, String> {
@@ -226,11 +289,7 @@ impl Key {
 /// versions, each version with the start of its text as a reminder.
 pub fn key_skeleton(questions: &Questions) -> String {
     use std::fmt::Write as _;
-    let mut out = String::from(
-        "# Reference answers for grading. Write what a full answer covers; the model treats\n\
-         # it as one acceptable answer, not the only one. A question's answer applies to all\n\
-         # of its versions; a version's answer is added for that version only.\n",
-    );
+    let mut out = String::from(KEY_HEADER);
     for slot in &questions.slots {
         let _ = write!(
             out,
