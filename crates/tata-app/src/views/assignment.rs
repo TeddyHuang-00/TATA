@@ -7,6 +7,7 @@ use ely_core::{
     buttons::{Button, ButtonVariant, IconButton, SegmentedControl},
     data_display::{Badge, Tone},
     forms::{CheckboxGroup, Choice, Input, InputEvent, Select, TextInput},
+    menus::{Menu, MenuItem, SplitButton},
     motion::ProgressBar,
     overlays::Popover,
     primitives::{Icon, IconName, Tooltip},
@@ -29,7 +30,6 @@ use tata_service::{AssignmentKey, SubmissionChangeLine, SubmissionRow};
 use crate::{
     state::{AppState, AssignmentTab, Preferences, RenameTarget, run_io},
     views::{
-        layout::Width,
         publish::PublishView,
         settings_form::{Level, Part, SettingsForm},
         shell::short_course_name,
@@ -1053,7 +1053,6 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
 
 impl Render for AssignmentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = Width::of(window) == Width::Compact;
         let students_tab = self.state.read(cx).tab == AssignmentTab::Students;
         if students_tab {
             self.ensure_canvas(cx);
@@ -1089,7 +1088,6 @@ impl Render for AssignmentView {
             running,
             stopping,
             elsewhere,
-            compact,
         );
 
         let submitted = self.rows.iter().filter(|r| r.submitted).count();
@@ -1254,10 +1252,9 @@ fn header(
     running: bool,
     stopping: bool,
     elsewhere: Option<tata_core::store::Source>,
-    compact: bool,
 ) -> Page {
-    let app_state = state.clone();
     let target = assignment.clone();
+    // A disabled control says why, and what frees it.
     let primary = if let Some(source) = elsewhere {
         // Another front end (the CLI or an MCP agent) holds the run lock.
         Button::new(
@@ -1267,22 +1264,59 @@ fn header(
         .icon(IconName::Hourglass)
         .variant(ButtonVariant::Outline)
         .disabled(true)
+        .into_any_element()
     } else if running {
-        let state = app_state;
+        let state = state.clone();
         let id = assignment.id;
         Button::new("stop", if stopping { "Stopping…" } else { "Stop" })
             .icon(IconName::Pause)
             .variant(ButtonVariant::Outline)
             .disabled(stopping)
             .on_click(move |_, _, cx| state.update(cx, |s, cx| s.cancel(id, cx)))
+            .into_any_element()
     } else {
-        Button::new("run-all", "Run all")
-            .icon(IconName::Play)
+        // Run all, with each step on its own and grading again in its menu.
+        let step = |stage: Stage, key: &str| {
+            let state = state.clone();
+            let target = assignment.clone();
+            MenuItem::new(format!("{} only", stage.label()))
+                .icon(stage_icon(stage))
+                .keys(key.to_owned())
+                .on_click(move |_, cx| {
+                    let target = target.clone();
+                    state.update(cx, |s, cx| s.run(&target, vec![stage], cx));
+                })
+        };
+        let again = {
+            let state = state.clone();
+            let target = assignment.clone();
+            MenuItem::new("Grade everyone again")
+                .icon(IconName::RotateCcw)
+                .on_click(move |_, cx| {
+                    let target = target.clone();
+                    state.update(cx, |s, cx| s.grade_again(&target, None, cx));
+                })
+        };
+        let menu = Menu::new()
+            .group(
+                "One step",
+                [
+                    step(Stage::Fetch, "f"),
+                    step(Stage::Convert, "p"),
+                    step(Stage::Grade, "g"),
+                    step(Stage::Score, "s"),
+                ],
+            )
+            .separator()
+            .item(again);
+        let state = state.clone();
+        SplitButton::new("run-all", "Run all", menu)
             .variant(ButtonVariant::Primary)
             .on_click(move |_, _, cx| {
                 let target = target.clone();
-                app_state.update(cx, |s, cx| s.run(&target, Stage::ALL.to_vec(), cx));
+                state.update(cx, |s, cx| s.run(&target, Stage::ALL.to_vec(), cx));
             })
+            .into_any_element()
     };
 
     let rename_state = state.clone();
@@ -1296,118 +1330,28 @@ fn header(
         tata_core::workspace::Source::Discussion { .. } => format!("{course} · Discussion"),
         tata_core::workspace::Source::Quiz { .. } => format!("{course} · Quiz"),
     };
-    let page = Page::new(assignment.name.clone())
+    let export = {
+        let state = state.clone();
+        let target = assignment.clone();
+        Button::new("export-grades", "Export")
+            .icon(IconName::FileJson)
+            .variant(ButtonVariant::Ghost)
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.export(&target, cx)))
+    };
+    Page::new(assignment.name.clone())
         .subtitle(subtitle)
         .action(
             IconButton::new("rename-assignment", IconName::Pencil)
                 .tooltip("Rename (F2)")
+                .variant(ButtonVariant::Ghost)
                 .on_click(move |_, _, cx| {
                     rename_state.update(cx, |s, cx| {
                         s.start_rename(Some(RenameTarget::Assignment(key.0, key.1)), cx);
                     });
                 }),
         )
-        .action(primary);
-    // The single stages: icons with tooltips in the header, or labelled
-    // buttons on a row of their own on narrow windows.
-    let disabled = running || elsewhere.is_some();
-    // A disabled control says why, and what frees it.
-    let busy = elsewhere.map_or_else(
-        || "A run is going; wait for it or press Stop".to_owned(),
-        |source| {
-            format!(
-                "{} is running this assignment; wait for it to finish",
-                source.label()
-            )
-        },
-    );
-    let tip = |text: String| if disabled { busy.clone() } else { text };
-    let run_one = |stage: Stage| {
-        let state = state.clone();
-        let target = assignment.clone();
-        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-            let target = target.clone();
-            state.update(cx, |s, cx| s.run(&target, vec![stage], cx));
-        }
-    };
-    let export = {
-        let state = state.clone();
-        let target = assignment.clone();
-        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-            state.update(cx, |s, cx| s.export(&target, cx));
-        }
-    };
-    let again = {
-        let state = state.clone();
-        let target = assignment.clone();
-        move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-            let target = target.clone();
-            state.update(cx, |s, cx| s.grade_again(&target, None, cx));
-        }
-    };
-    if compact {
-        let mut row = div().flex().flex_wrap().gap_1();
-        row = row.child(
-            Button::new("export-grades", "Export")
-                .icon(IconName::FileJson)
-                .variant(ButtonVariant::Ghost)
-                .on_click(export),
-        );
-        row = row.child(
-            Button::new("grade-all-again", "Grade all again")
-                .icon(IconName::RotateCcw)
-                .variant(ButtonVariant::Ghost)
-                .disabled(disabled)
-                .on_click(again),
-        );
-        for stage in Stage::ALL {
-            row = row.child(
-                Button::new(
-                    SharedString::from(format!("stage-{}", stage.label())),
-                    stage.label(),
-                )
-                .icon(stage_icon(stage))
-                .variant(ButtonVariant::Ghost)
-                .disabled(disabled)
-                .on_click(run_one(stage)),
-            );
-        }
-        page.child(row)
-    } else {
-        let page = page.action(
-            IconButton::new("export-grades", IconName::FileJson)
-                .tooltip("Export grades and the class report")
-                .variant(ButtonVariant::Ghost)
-                .on_click(export),
-        );
-        let page = page.action(
-            IconButton::new("grade-all-again", IconName::RotateCcw)
-                .tooltip(tip(
-                    "Grade everyone again, even unchanged (edits are kept)".to_owned()
-                ))
-                .variant(ButtonVariant::Ghost)
-                .disabled(disabled)
-                .on_click(again),
-        );
-        Stage::ALL.into_iter().fold(page, |page, stage| {
-            let key = match stage {
-                Stage::Fetch => "F",
-                Stage::Convert => "P",
-                Stage::Grade => "G",
-                Stage::Score => "S",
-            };
-            page.action(
-                IconButton::new(
-                    SharedString::from(format!("stage-{}", stage.label())),
-                    stage_icon(stage),
-                )
-                .tooltip(tip(format!("{} only ({key})", stage.label())))
-                .variant(ButtonVariant::Ghost)
-                .disabled(disabled)
-                .on_click(run_one(stage)),
-            )
-        })
-    }
+        .action(export)
+        .action(primary)
 }
 
 /// Class results at a glance: spread and how each criterion went.

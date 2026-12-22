@@ -128,14 +128,14 @@ Settings → **Models** lists the language models TATA can use.
 ## Grading an assignment
 
 Click an assignment in the sidebar. At the top, choose the **rubric** and **model** (the card is
-amber until both are set). Then press **Run all** (**Ctrl+Enter**). The icons next to it run a
-single stage (**F**, **P**, **G**, **S**); **Stop** (**X**) finishes the students in progress and
-stops.
+amber until both are set). Then press **Run all** (**Ctrl+Enter**). Its arrow opens a menu to run
+one step on its own (**F**, **P**, **G**, **S**) or to grade everyone again; **Stop**
+(**X**) finishes the students in progress and stops.
 
 Running again only redoes what changed: a new submission, a different rubric, prompt, or model.
 Students that failed are retried.
 
-Before grading 10 or more students at once, or grading everyone again (the circular-arrow icon),
+Before grading 10 or more students at once, or grading everyone again (in the **Run all** menu),
 TATA asks first: it says how many model requests that is and with which model, so you can back
 out before a paid provider bills them or a local model ties up the machine. Sending question
 scores to a classic quiz asks first too.
@@ -173,7 +173,7 @@ counts it, and **To review** lists the rest. Grading the student again, or an ed
 agent, undoes the mark. Nothing is sent to Canvas.
 
 Saved edits survive later runs. **Grade again** asks the model again for this student even if
-nothing changed (your edits are kept); the assignment header's ↺ does the same for everyone. Move
+nothing changed (your edits are kept); **Grade everyone again** in the **Run all** menu does the same for everyone. Move
 between students with **←/→** (or **[ / ]**), in the order the Students tab lists them; drag the edge
 between the two panes to resize them.
 
