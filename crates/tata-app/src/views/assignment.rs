@@ -1392,7 +1392,11 @@ fn insights(
     for (band, n) in a.bands.iter().filter(|(_, n)| *n > 0) {
         bands = bands.child(tag(
             IconName::ChartBar,
-            format!("{band}: {n}"),
+            format!(
+                "{n} {} at {} %",
+                if *n == 1 { "student" } else { "students" },
+                band.replace('-', "–")
+            ),
             Tone::Neutral,
             cx,
         ));
@@ -1430,8 +1434,8 @@ fn insights(
                 ))
                 .child(stat("Median", format!("{:.1}", a.median), cx))
                 .child(stat(
-                    "Range",
-                    format!("{:.0}–{:.0}", a.lowest, a.highest),
+                    "Lowest – highest",
+                    format!("{:.1} – {:.1}", a.lowest, a.highest),
                     cx,
                 ))
                 .child(bands),
