@@ -135,15 +135,15 @@ pub fn bind(cx: &mut App) {
     ]);
 }
 
-/// Every command the palette offers: (value, label, keys, group). The value
-/// names the action [`palette_action`] dispatches.
+/// Every command the palette offers: (value, label, keys in gpui syntax,
+/// group). The value names the action [`palette_action`] dispatches.
 pub const COMMANDS: &[(&str, &str, &str, &str)] = &[
-    ("run-all", "Run all stages", "Ctrl+Enter", "Assignment"),
-    ("fetch", "Fetch from Canvas", "F", "Assignment"),
-    ("convert", "Convert submissions", "P", "Assignment"),
-    ("grade", "Grade", "G", "Assignment"),
-    ("score", "Score", "S", "Assignment"),
-    ("cancel", "Stop the run", "X", "Assignment"),
+    ("run-all", "Run all stages", sec!("enter"), "Assignment"),
+    ("fetch", "Fetch from Canvas", "f", "Assignment"),
+    ("convert", "Convert submissions", "p", "Assignment"),
+    ("grade", "Grade", "g", "Assignment"),
+    ("score", "Score", "s", "Assignment"),
+    ("cancel", "Stop the run", "x", "Assignment"),
     ("find", "Find a student", "/", "Assignment"),
     ("students", "Students tab", "1", "Assignment"),
     ("similarity", "Similarity tab", "2", "Assignment"),
@@ -154,23 +154,28 @@ pub const COMMANDS: &[(&str, &str, &str, &str)] = &[
         "4",
         "Assignment",
     ),
-    ("next-student", "Next student", "→", "Reviewing"),
-    ("previous-student", "Previous student", "←", "Reviewing"),
-    ("mark-reviewed", "Mark reviewed, or not", "M", "Reviewing"),
-    ("next-assignment", "Next assignment", "J", "Go to"),
-    ("previous-assignment", "Previous assignment", "K", "Go to"),
-    ("import", "Import assignments from Canvas", "C", "Go to"),
-    ("library", "Library: rubrics, prompts, models", "L", "Go to"),
+    ("next-student", "Next student", "right", "Reviewing"),
+    ("previous-student", "Previous student", "left", "Reviewing"),
+    ("mark-reviewed", "Mark reviewed, or not", "m", "Reviewing"),
+    ("next-assignment", "Next assignment", "j", "Go to"),
+    ("previous-assignment", "Previous assignment", "k", "Go to"),
+    ("import", "Import assignments from Canvas", "c", "Go to"),
+    ("library", "Library: rubrics, prompts, models", "l", "Go to"),
     ("settings", "Settings", ",", "Go to"),
-    ("back", "Back", "Esc", "Go to"),
-    ("reload", "Reload the workspace", "R", "Workspace"),
+    ("back", "Back", "escape", "Go to"),
+    ("reload", "Reload the workspace", "r", "Workspace"),
     (
         "rename",
         "Rename the open course or assignment",
-        "F2",
+        "f2",
         "Workspace",
     ),
-    ("sidebar", "Show or hide the sidebar", "Ctrl+B", "Workspace"),
+    (
+        "sidebar",
+        "Show or hide the sidebar",
+        sec!("b"),
+        "Workspace",
+    ),
     ("shortcuts", "Keyboard shortcuts", "?", "Workspace"),
 ];
 

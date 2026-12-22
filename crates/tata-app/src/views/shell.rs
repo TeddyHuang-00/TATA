@@ -302,8 +302,15 @@ impl Shell {
                 cx.notify();
             });
         });
+        // Only what can run here: assignment commands need one open, review
+        // commands a student under review.
+        let s = self.state.read(cx);
+        let (assignment, reviewing) = (s.selected.is_some(), s.reviewing.is_some());
         let mut groups: Vec<(&str, Vec<Command>)> = Vec::new();
         for &(value, label, keys, group) in keys::COMMANDS {
+            if (group == "Assignment" && !assignment) || (group == "Reviewing" && !reviewing) {
+                continue;
+            }
             let command = Command::new(value, label).keys(keys);
             match groups.iter_mut().find(|(g, _)| *g == group) {
                 Some((_, commands)) => commands.push(command),
