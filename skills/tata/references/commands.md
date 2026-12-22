@@ -19,6 +19,7 @@ confirmation, and that comes from the TA (see SKILL.md, rule 1).
 | `tata discussions COURSE` | `list_canvas_discussions` | Topics, whether graded (`assignment_id`), group, and `used_by` imported assignments |
 | `tata discussion link T TOPIC` / `tata discussion unlink T` | `link_discussion` (`topic_id`, omit to unlink) | Local only. Grades an assignment that collects nothing itself from a topic's posts; fetch again afterwards. |
 | `tata quiz import T FILE` | `import_quiz_report` (`path`) | A quiz's answers from its Student Analysis CSV (needed for New Quizzes; a classic quiz's come with fetch); bank questions become variants of Q1, Q2, … Then convert, grade, score |
+| `tata grades hold\|hide\|release T` **W** | `set_grade_access` (`access`) | hold: new grades wait until released (posting policy Manual); hide: hide grades already shown; release: show every graded student their grade |
 | `tata quiz publish T [--student UID]` | `publish_quiz_questions` (`confirm: false`) | Classic quiz only: dry run of per-question scores and comments, with `plan_id` |
 | `tata quiz publish T --yes --plan ID` **W** | `publish_quiz_questions` (`confirm: true`, `plan_id`) | Sends exactly that plan; Canvas totals each attempt |
 | `tata quiz question T Q1` | `quiz_question` | One question across the class: each student's answer, version, and ratings, to check consistency |

@@ -177,6 +177,16 @@ struct AssignmentsParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+struct GradeAccessParams {
+    course_id: u64,
+    assignment_id: u64,
+    /// hold: grades entered from now on wait until released (posting policy
+    /// Manual); hide: hide grades students can already see; release: show
+    /// every graded student their grade.
+    access: tata_service::GradeAccess,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 struct QuizPublishParams {
     course_id: u64,
     assignment_id: u64,
@@ -624,6 +634,30 @@ impl TataMcp {
             .canvas_discussions(p.course_id)
             .await
             .map(|discussions| Discussions { discussions }))
+    }
+
+    #[tool(
+        description = "Change who sees an assignment's grades on Canvas. hold: grades entered from now on stay hidden until released (run it before publishing when publish_grades says grades post automatically); hide: hide grades students can already see; release: show every graded student their grade. release and hide change what students see: only with the TA's go-ahead.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn set_grade_access(
+        &self,
+        Parameters(p): Parameters<GradeAccessParams>,
+    ) -> ToolResult<tata_service::GradeAccessReport> {
+        ok(self
+            .service
+            .set_grade_access(
+                AssignmentKey {
+                    course_id: p.course_id,
+                    assignment_id: p.assignment_id,
+                },
+                p.access,
+            )
+            .await)
     }
 
     #[tool(

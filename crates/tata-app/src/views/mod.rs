@@ -7,6 +7,7 @@ pub mod library;
 pub mod models;
 pub mod publish;
 pub mod questions;
+pub mod quiz_send;
 pub mod review;
 pub mod rubric_editor;
 pub mod settings;

@@ -147,6 +147,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "quiz_key",
     "quiz_question",
     "publish_quiz_questions",
+    "set_grade_access",
     "discussion_participation",
     "discussion_thread",
 ];

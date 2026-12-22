@@ -1184,6 +1184,28 @@ pub struct PublishOptions {
     pub plan_id: Option<String>,
 }
 
+/// Who can see an assignment's grades on Canvas: what to change.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GradeAccess {
+    /// Grades entered from now on wait until they are released (the grade
+    /// posting policy becomes Manual).
+    Hold,
+    /// Grades students can already see are hidden again.
+    Hide,
+    /// Every graded student's grade is shown to them.
+    Release,
+}
+
+/// What changing who can see the grades did.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+pub struct GradeAccessReport {
+    pub key: AssignmentKey,
+    pub access: GradeAccess,
+    /// What changed, in a sentence.
+    pub message: String,
+}
+
 /// A student whose Canvas grade was entered by hand, not by TATA.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 pub struct HandGradedRow {
@@ -1272,6 +1294,14 @@ pub struct PublishReport {
     /// not say.
     #[serde(default)]
     pub grades_hidden: bool,
+    /// Rows this plan changes whose grade students can already see, so a
+    /// change shows at once (hide the assignment's grades first).
+    #[serde(default)]
+    pub changes_visible: usize,
+    /// Students with a grade on Canvas they cannot see yet: what releasing
+    /// grades would show.
+    #[serde(default)]
+    pub held: usize,
     /// What stops this plan from being sent right now; a confirmed publish
     /// is refused while any remain.
     #[serde(default)]

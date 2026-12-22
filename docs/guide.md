@@ -270,11 +270,13 @@ what changed. Canvas is read back afterwards to verify.
 - **A rubric on Canvas that does not match** is listed under *Cannot send yet*, with **Replace the
   Canvas rubric** and **Publish scores only**.
 - **One student:** in the review, **Publish this student…** opens the tab for just them.
-- **Visibility:** set the assignment's grade posting policy to Manual in Canvas before sending,
-  and hide any grades already posted that will change. The tab says *hidden* or
-  *VISIBLE*; a visible assignment cannot be sent (unless you turn on *Send even though students
-  will see the grades immediately*). After a send, TATA checks Canvas released none of the grades
-  and tells you how many are hidden: release them in Canvas once they are reviewed. See
+- **Visibility:** the tab says whether students would see the grades. If Canvas posts them
+  automatically, press **Hold grades until I release them** (`tata grades hold`); if some
+  students can already see a grade that will change, **Hide grades from students**
+  (`tata grades hide`). A visible assignment cannot be sent (unless you turn on *Send even though
+  students will see the grades immediately*). After a send, TATA checks Canvas released none of
+  the grades; once you have reviewed them, **Release grades to students** (`tata grades
+  release`). No trip to the Canvas gradebook is needed. See
   [canvas.md](canvas.md#keep-grades-hidden-until-they-are-reviewed).
 
 Grades include your edits and feedback. Every rule and case is in [canvas.md](canvas.md#publishing-grades).

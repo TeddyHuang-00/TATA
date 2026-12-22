@@ -319,18 +319,19 @@ Things to know:
 
 Course rule: no grade TATA posts may be visible to students before the professor has reviewed it.
 
-1. **Set the assignment's grade posting policy to Manual in Canvas first** (Gradebook → the
-   assignment's menu → Grade Posting Policy → Manually). TATA does not change it.
+1. **Hold the assignment's grades first**: **Hold grades until I release them** on the Publish
+   tab, or `tata grades hold <target>` (MCP `set_grade_access`, `access: "hold"`). This sets its
+   grade posting policy to Manual through Canvas's GraphQL API (`setAssignmentPostPolicy`), the
+   same as Gradebook → the assignment's menu → Grade Posting Policy → Manually.
    - The policy, not the `muted` flag, decides what students see. Canvas reports `muted: true`
      for an assignment that posts automatically for as long as none of its grades is posted.
      The first grade sent there posts at once, and `muted` turns false (checked 2026-12-05).
      TATA reads `post_manually`, and falls back to `muted` only when Canvas gives no policy.
    - A grade the student can already see (`posted_at` set) shows a change at once, even under
-     Manual posting. Hide those first (the assignment's menu → Hide grades), or leave those
-     students out with `--student`.
+     Manual posting. Hide those first (**Hide grades from students**, or `tata grades hide`), or
+     leave those students out with `--student`.
 2. **Publish.** Every dry run, plan and `tata status <target>` prints one line:
-   `visibility: hidden (grades post manually: students see them once you post them)` or
-   `visibility: VISIBLE — grades post automatically: students will see them immediately`. A dry
+   `visibility: held (…)` or `visibility: VISIBLE — grades post automatically …`. A dry
    run lists an automatic assignment, or a change to an already posted grade, under *Cannot send
    yet*. `--yes` refuses either one (exit 1, naming the fix, or "pass --allow-unmuted").
    `--verify-only` only reports it.
@@ -339,8 +340,9 @@ Course rule: no grade TATA posts may be visible to students before the professor
    student: the send fails loudly with the affected students (the grades are still recorded in
    `canvas/publish.json`). `posted_at` is the only proof a grade reached a student; the assignment
    flag says what *will* happen, `posted_at` what *did*.
-4. **Review, then release** the hidden grades by posting them in the Canvas gradebook. The send's summary says how many rows were posted, how many are hidden, and that
-   those are yours to release.
+4. **Review, then release** the held grades: **Release grades to students** on the Publish tab
+   (it asks first), or `tata grades release <target>` (`postAssignmentGrades`, graded students
+   only). The send's summary says how many rows were posted and how many are held.
 
 `--allow-unmuted` (MCP `allow_unmuted`; app: *Send even though students will see the grades
 immediately*) sends into an automatic assignment, or changes posted grades, anyway. It is for a deliberate exception only;

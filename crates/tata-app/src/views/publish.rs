@@ -13,10 +13,10 @@ use ely_core::{
     typography::Caption,
 };
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
-use tata_service::{AssignmentKey, PublishOptions, PublishReport};
+use tata_service::{AssignmentKey, GradeAccess, PublishOptions, PublishReport};
 
 use crate::{
     state::{AppState, run_io},
@@ -38,6 +38,8 @@ enum Phase {
 
 pub struct PublishView {
     state: Entity<AppState>,
+    /// A quiz's per-question scores, shown first for quizzes.
+    quiz: Entity<crate::views::quiz_send::QuizSendView>,
     phase: Phase,
     /// Assignment and student the shown plan was made for.
     planned_for: Option<(u64, u64, Option<u64>)>,
@@ -50,13 +52,18 @@ pub struct PublishView {
     asked: u64,
     /// The state revision the shown plan was made at.
     planned_at: u64,
+    /// A quiz's total-per-student section is open (it starts closed: a
+    /// quiz is graded per question).
+    totals_open: bool,
 }
 
 impl PublishView {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let quiz = cx.new(|cx| crate::views::quiz_send::QuizSendView::new(state.clone(), cx));
         Self {
             state,
+            quiz,
             phase: Phase::Idle,
             planned_for: None,
             options: PublishOptions::default(),
@@ -64,6 +71,7 @@ impl PublishView {
             notice: None,
             asked: 0,
             planned_at: 0,
+            totals_open: false,
         }
     }
 
@@ -194,6 +202,80 @@ impl PublishView {
         );
     }
 
+    /// Changes who sees the grades on Canvas, then checks again. Releasing or
+    /// hiding changes what students see, so it asks first.
+    fn grade_access(&mut self, access: GradeAccess, cx: &mut Context<Self>) {
+        let Some(key) = self.key(cx) else {
+            return;
+        };
+        let (title, message, label) = match access {
+            GradeAccess::Hold => {
+                self.apply_access(key, access, cx);
+                return;
+            }
+            GradeAccess::Hide => (
+                "Hide grades from students?",
+                "Students who can see their grade for this assignment on Canvas stop seeing it \
+                 until you release grades again.",
+                "Hide grades",
+            ),
+            GradeAccess::Release => (
+                "Release grades to students?",
+                "Every student graded on Canvas sees their grade, rubric, and comments for this \
+                 assignment, and Canvas may notify them.",
+                "Release grades",
+            ),
+        };
+        let view = cx.entity().downgrade();
+        self.state.update(cx, |s, cx| {
+            s.ask(
+                crate::state::Confirm {
+                    title: title.into(),
+                    message: message.into(),
+                    label: label.into(),
+                    run: std::rc::Rc::new(move |_, cx| {
+                        let view = view.clone();
+                        cx.defer(move |cx| {
+                            let _ = view.update(cx, |v, cx| v.apply_access(key, access, cx));
+                        });
+                    }),
+                },
+                cx,
+            );
+        });
+    }
+
+    fn apply_access(&mut self, key: AssignmentKey, access: GradeAccess, cx: &mut Context<Self>) {
+        let Some(service) = self.state.read(cx).service.clone() else {
+            return;
+        };
+        self.phase = Phase::Planning;
+        cx.notify();
+        run_io(
+            cx,
+            async move {
+                service
+                    .set_grade_access(key, access)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |view: &mut Self, result, cx| {
+                let toast = match result {
+                    Ok(report) => Toast::new(report.message).severity(Severity::Success),
+                    Err(e) => Toast::new("Canvas did not change")
+                        .body(e)
+                        .severity(Severity::Danger),
+                };
+                view.state.update(cx, |s, cx| {
+                    s.canvas_revision += 1;
+                    s.toast(toast, cx);
+                });
+                view.notice = None;
+                view.plan(cx);
+            },
+        );
+    }
+
     fn arm(&mut self, armed: bool, cx: &mut Context<Self>) {
         self.phase = match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Planned(r) if armed => Phase::Armed(r),
@@ -310,6 +392,11 @@ impl Render for PublishView {
                 ))
         });
 
+        let quiz = self
+            .state
+            .read(cx)
+            .selected_assignment()
+            .is_some_and(|a| matches!(a.source, tata_core::workspace::Source::Quiz { .. }));
         let body = match &self.phase {
             Phase::Idle | Phase::Planning => {
                 Caption::new("Comparing with Canvas…").into_any_element()
@@ -345,15 +432,52 @@ impl Render for PublishView {
             Phase::Planned(report)
             | Phase::Armed(report)
             | Phase::Sending(report)
-            | Phase::Sent(report) => report_view(report, &self.phase, &self.options, cx),
+            | Phase::Sent(report) => report_view(report, &self.phase, &self.options, !quiz, cx),
         };
+        if !quiz {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(toolbar)
+                .children(notice)
+                .child(body);
+        }
+        // A quiz: who sees grades, then its per-question scores, and the
+        // total per student only on request.
+        let visibility = match &self.phase {
+            Phase::Planned(r) | Phase::Armed(r) | Phase::Sending(r) | Phase::Sent(r) => {
+                Some(visibility_view(r, cx))
+            }
+            _ => None,
+        };
+        let open = self.totals_open;
+        let disclosure = Button::new(
+            "quiz-totals",
+            if open {
+                "Hide the total per student"
+            } else {
+                "Post one total per student instead…"
+            },
+        )
+        .icon(if open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        })
+        .variant(ButtonVariant::Ghost)
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.totals_open = !view.totals_open;
+            cx.notify();
+        }));
         div()
             .flex()
             .flex_col()
             .gap_4()
-            .child(toolbar)
-            .children(notice)
-            .child(body)
+            .children(visibility)
+            .child(self.quiz.clone())
+            .child(div().flex().child(disclosure))
+            .when(open, |d| d.child(toolbar).children(notice).child(body))
     }
 }
 
@@ -458,6 +582,7 @@ fn report_view(
     report: &PublishReport,
     phase: &Phase,
     options: &PublishOptions,
+    show_visibility: bool,
     cx: &Context<PublishView>,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -516,9 +641,17 @@ fn report_view(
         });
     }
 
-    column = column.child(visibility_view(report, cx));
+    if show_visibility {
+        column = column.child(visibility_view(report, cx));
+    }
 
-    if report.outcome.is_none() && !report.blockers.is_empty() {
+    // Visibility blockers are shown above with the button that resolves them.
+    let blockers: Vec<&String> = report
+        .blockers
+        .iter()
+        .filter(|b| !b.ends_with("(--allow-unmuted)") && !b.ends_with("(--quiz-total)."))
+        .collect();
+    if report.outcome.is_none() && !blockers.is_empty() {
         let mut blocked = div()
             .flex()
             .flex_col()
@@ -528,7 +661,7 @@ fn report_view(
             .bg(theme.colors.danger_subtle)
             .text_size(theme.text_size(TextSize::Sm))
             .child(label(IconName::OctagonAlert, "Cannot send yet", cx));
-        for blocker in &report.blockers {
+        for blocker in blockers {
             blocked = blocked.child(message_block(
                 blocker,
                 IconName::Dot,
@@ -878,25 +1011,70 @@ fn report_view(
     column.into_any_element()
 }
 
-/// Whether students can see this assignment's grades, and after a send how
-/// many posted grades are still hidden.
+/// Whether students can see this assignment's grades, with the change that
+/// keeps them from seeing grades before review, or releases them after.
 fn visibility_view(report: &PublishReport, cx: &Context<PublishView>) -> impl IntoElement {
     let theme = cx.theme();
-    let (text, icon, color, bg) = if report.grades_hidden {
+    let access = |id: &'static str, text: &'static str, icon, access: GradeAccess| {
+        Button::new(id, text)
+            .icon(icon)
+            .variant(ButtonVariant::Outline)
+            .size(ControlSize::Sm)
+            .on_click(cx.listener(move |view, _, _, cx| view.grade_access(access, cx)))
+    };
+    let sent = report.outcome.as_ref().filter(|_| !report.dry_run);
+    let (text, icon, color, bg, button) = if !report.grades_hidden {
         (
-            "Visibility: hidden (grades post manually: students see them once you post them)",
-            IconName::EyeOff,
-            theme.colors.success,
-            theme.colors.success_subtle,
-        )
-    } else {
-        (
-            "Visibility: VISIBLE — grades post automatically, so students will see them \
-             immediately. Set the assignment's grade posting policy to Manual in Canvas before \
-             sending.",
+            "Grades post automatically: students would see them the moment they are sent."
+                .to_owned(),
             IconName::Eye,
             theme.colors.danger,
             theme.colors.danger_subtle,
+            Some(access(
+                "hold-grades",
+                "Hold grades until I release them",
+                IconName::EyeOff,
+                GradeAccess::Hold,
+            )),
+        )
+    } else if report.changes_visible > 0 {
+        (
+            format!(
+                "{} student(s) can already see their grade, so a change shows at once.",
+                report.changes_visible
+            ),
+            IconName::Eye,
+            theme.colors.warning,
+            theme.colors.warning_subtle,
+            Some(access(
+                "hide-grades",
+                "Hide grades from students",
+                IconName::EyeOff,
+                GradeAccess::Hide,
+            )),
+        )
+    } else {
+        let waiting = sent.map_or(report.held, |o| o.hidden.max(report.held));
+        (
+            if waiting > 0 {
+                format!(
+                    "Held: {waiting} grade(s) on Canvas wait for you. Release them once you \
+                     have reviewed them."
+                )
+            } else {
+                "Held: students see grades only after you release them.".to_owned()
+            },
+            IconName::EyeOff,
+            theme.colors.success,
+            theme.colors.success_subtle,
+            (waiting > 0).then(|| {
+                access(
+                    "release-grades",
+                    "Release grades to students",
+                    IconName::Eye,
+                    GradeAccess::Release,
+                )
+            }),
         )
     };
     let mut block = div()
@@ -907,22 +1085,16 @@ fn visibility_view(report: &PublishReport, cx: &Context<PublishView>) -> impl In
         .rounded(theme.radius(Radius::Lg))
         .bg(bg)
         .text_size(theme.text_size(TextSize::Sm))
-        .child(message_block(text, icon, color, cx));
-    if let Some(o) = report.outcome.as_ref().filter(|_| !report.dry_run) {
+        .child(message_block(&text, icon, color, cx));
+    if let Some(o) = sent {
         block = block.child(Caption::new(format!(
-            "{} posted · {} hidden from students · {} visible to students",
+            "{} sent · {} held · {} visible to students",
             o.posted,
             o.hidden,
             o.visible_ids.len()
         )));
-        if o.hidden > 0 {
-            block = block.child(Caption::new(format!(
-                "Release the {} hidden grade(s) in Canvas after review.",
-                o.hidden
-            )));
-        }
     }
-    block
+    block.children(button.map(|b| div().flex().child(b)))
 }
 
 /// The publishing choices, each re-planning when changed.
@@ -1013,8 +1185,7 @@ fn options_view(
                 |o, on| o.allow_unmuted = on,
             ))
             .child(help(
-                "Leave this off: set the grade posting policy to Manual in Canvas (or hide grades \
-                 already posted), then check again.",
+                "Leave this off: hold or hide grades above, then check again.",
             ));
     }
     if !report.hand_graded.is_empty() || !report.placeholders.is_empty() || options.overwrite {

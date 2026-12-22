@@ -3538,6 +3538,36 @@ impl Service {
         Ok(assignment.grades_hidden())
     }
 
+    /// Changes who can see an assignment's grades on Canvas: hold new ones
+    /// until released, hide those already shown, or release them all.
+    pub async fn set_grade_access(
+        &self,
+        key: AssignmentKey,
+        access: GradeAccess,
+    ) -> Result<GradeAccessReport> {
+        self.canvas_assignment(key)?;
+        let canvas = self.canvas()?;
+        let message = match access {
+            GradeAccess::Hold => {
+                canvas.set_post_manually(key.assignment_id, true).await?;
+                "Grades entered from now on stay hidden until you release them.".to_owned()
+            }
+            GradeAccess::Hide => {
+                canvas.hide_grades(key.assignment_id).await?;
+                "Grades students could see are hidden again; Canvas may take a moment.".to_owned()
+            }
+            GradeAccess::Release => {
+                canvas.post_grades(key.assignment_id).await?;
+                "Every graded student can now see their grade; Canvas may take a moment.".to_owned()
+            }
+        };
+        Ok(GradeAccessReport {
+            key,
+            access,
+            message,
+        })
+    }
+
     /// The last dry run of an assignment (any front end), with the options
     /// it was made with.
     pub fn last_publish_plan(
@@ -3655,6 +3685,16 @@ impl Service {
                 .collect(),
             late_deductions: plan.late_deductions.iter().map(|id| name(*id)).collect(),
             grades_hidden: plan.hidden,
+            changes_visible: plan
+                .grades
+                .iter()
+                .filter(|g| g.differs && g.current.posted)
+                .count(),
+            held: plan
+                .grades
+                .iter()
+                .filter(|g| g.current.entered_score.is_some() && !g.current.posted)
+                .count(),
             blockers: Vec::new(),
             notes: Vec::new(),
             outcome,
@@ -5180,11 +5220,23 @@ fn ungraded_refusal(
 /// replaced when a question is graded on Canvas, unless that is accepted.
 fn quiz_refusal(assignment: &Assignment, options: &PublishOptions) -> Option<String> {
     let quiz = matches!(assignment.source, tata_core::workspace::Source::Quiz { .. });
+    let classic = matches!(
+        assignment.source,
+        tata_core::workspace::Source::Quiz { quiz_id: Some(_) }
+    );
     (quiz && !options.quiz_total && !options.verify_only).then(|| {
-        "This is a quiz: Canvas scores it from its questions, and grading a question there \
-         later replaces a total sent from here. Enter each question's points and comment from \
-         export/quiz-questions.csv (Export), or send the total anyway with --quiz-total."
-            .to_owned()
+        let instead = if classic {
+            "Send each question's score and comment instead (Send question scores on the \
+             Publish tab, or `tata quiz publish`)"
+        } else {
+            "A New Quiz takes per-question scores only in its own grader: enter them from \
+             export/quiz-questions.csv (Export)"
+        };
+        format!(
+            "This is a quiz: Canvas scores it from its questions, and grading a question there \
+             later replaces a total sent from here. {instead}, or send the total anyway \
+             (--quiz-total)."
+        )
     })
 }
 
@@ -5204,9 +5256,8 @@ fn unmuted_refusal(
     if sends && !plan.hidden {
         return Some(
             "the Canvas assignment posts grades automatically, so students would see these \
-             grades immediately; set its grade posting policy to Manual in Canvas first \
-             (Gradebook → the assignment's menu → Grade Posting Policy → Manually), or pass \
-             --allow-unmuted"
+             grades immediately; hold its grades first (Hold grades on the Publish tab, or \
+             `tata grades hold`), or send anyway (--allow-unmuted)"
                 .to_owned(),
         );
     }
@@ -5219,9 +5270,9 @@ fn unmuted_refusal(
     (!posted.is_empty()).then(|| {
         format!(
             "{} can already see {} grade on Canvas, so a change shows at once; hide the \
-             assignment's grades in Canvas first (Gradebook → the assignment's menu → Hide \
-             grades), publish the other students one at a time with --student, or pass \
-             --allow-unmuted",
+             assignment's grades first (Hide grades on the Publish tab, or `tata grades \
+             hide`), publish the other students one at a time, or send anyway \
+             (--allow-unmuted)",
             posted.join(", "),
             if posted.len() == 1 {
                 "their"

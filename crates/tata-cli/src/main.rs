@@ -294,9 +294,15 @@ enum Command {
         replace_rubric: bool,
         /// Send even though students will see the grades immediately (the
         /// assignment posts grades automatically, or a grade is already
-        /// posted). Set its grade posting policy to Manual in Canvas instead.
+        /// posted). Run `tata grades hold` (or `hide`) first instead.
         #[arg(long, conflicts_with = "verify_only")]
         allow_unmuted: bool,
+    },
+    /// Who sees an assignment's grades on Canvas: hold new grades until
+    /// released, hide grades already shown, or release them to students.
+    Grades {
+        access: AccessArg,
+        target: AssignmentKey,
     },
     /// Pairs of students whose submissions overlap (--check to recompute).
     Similarity {
@@ -448,6 +454,16 @@ enum RubricAction {
         #[arg(long)]
         save_as: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AccessArg {
+    /// Grades entered from now on wait until released (posting policy Manual).
+    Hold,
+    /// Hide the grades students can already see.
+    Hide,
+    /// Show every graded student their grade.
+    Release,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -1733,9 +1749,10 @@ fn print_released(r: &tata_service::PublishReport, o: &tata_service::PublishOutc
 /// The one line that says whether students can see an assignment's grades.
 const fn visibility_line(hidden: bool) -> &'static str {
     if hidden {
-        "visibility: hidden (grades post manually: students see them once you post them)"
+        "visibility: held (students see grades once you run `tata grades release`)"
     } else {
-        "visibility: VISIBLE — grades post automatically: students will see them immediately"
+        "visibility: VISIBLE — grades post automatically: students will see them immediately \
+         (`tata grades hold` keeps them back)"
     }
 }
 
@@ -2166,6 +2183,17 @@ async fn dispatch(cli: Cli) -> Result<ExitCode> {
             };
             let report = service.publish_quiz_questions(target, &options).await?;
             emit(json, &report, |r| print_quiz_publish(target, r))?;
+        }
+        Command::Grades { access, target } => {
+            let access = match access {
+                AccessArg::Hold => tata_service::GradeAccess::Hold,
+                AccessArg::Hide => tata_service::GradeAccess::Hide,
+                AccessArg::Release => tata_service::GradeAccess::Release,
+            };
+            let report = open(&root, Source::Cli)?
+                .set_grade_access(target, access)
+                .await?;
+            emit(json, &report, |r| println!("{}", r.message))?;
         }
         Command::Quiz {
             action: QuizAction::Question { target, label },

@@ -30,10 +30,11 @@ These are the behaviours the TA expects. Do not trade them away for speed.
    new yes. Reading Canvas (courses, assignments, fetch, dry runs) is always fine.
 2. **Students must not see grades before the TA has reviewed them.** Before publishing, the
    assignment's **grade posting policy must be Manual** in Canvas: the dry run says
-   `visibility: hidden`. TATA does not change the policy. If the dry run says `VISIBLE`, ask the
-   TA to set it (Gradebook → the assignment's menu → Grade Posting Policy → Manually). A grade
-   the student can already see shows a change at once, even under Manual. The dry run then
-   names those students as a blocker, and the TA hides their grades in Canvas first. Pass
+   `visibility: held`. If the dry run says `VISIBLE`, offer `tata grades hold <target>` (MCP
+   `set_grade_access`, `access: "hold"`), which only keeps grades back. A grade the student can
+   already see shows a change at once, even when held. The dry run then names those students as
+   a blocker; hiding them (`tata grades hide`) changes what students see, so ask first. Release
+   grades (`tata grades release`) only when the TA says the review is done. Pass
    `--allow-unmuted` / `allow_unmuted` only when the TA asks for it in so many words.
 3. **Never overwrite a person's work by default.** Grades entered on Canvas by hand are kept
    (`hand_graded`). Use `--overwrite` only on request. Do the same with `--replace-rubric` and
@@ -152,7 +153,7 @@ status → import → setup → run → review (grade/override) → [similarity]
 | Run exits 3 | `tata status <target>` shows the per-student errors. Fix the cause (model down, file type), then run again. |
 | "no rubric is chosen" | Run `tata setup <target> --rubric NAME`, or `tata rubric import <target>`. |
 | Publish blocker: rubric mismatch | Show the TA the mismatch. Options: `rubric import`/`link` to use Canvas's rubric, `--replace-rubric`, or `--no-rubric` for scores only. The TA chooses. |
-| Publish: `VISIBLE` | Ask the TA to set the grade posting policy to Manual in Canvas, then run the dry run again. Canvas's own "muted" state is not enough. |
+| Publish: `VISIBLE` | Offer `tata grades hold <target>` (keeps grades back), then run the dry run again. Canvas's own "muted" state is not enough. |
 | Publish: "can already see their grade" | Those grades are posted, so a change would show at once. The TA hides the grades in Canvas, or you leave those students out with `--student`, as the TA chooses. |
 | `--yes`: "the plan changed" | Something moved since the dry run (an edit, SpeedGrader, other options). Run the dry run again, show the differences, and ask again. |
 | `--yes` exits 1 "nothing to post" | Every student was held back (not graded, rubric changed, hand-graded). Explain why; don't reach for `--overwrite`. |

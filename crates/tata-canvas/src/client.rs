@@ -334,17 +334,20 @@ impl CanvasClient {
             let builder = match &write {
                 Write::None => self.http.get(url),
                 Write::PostForm(form) => self.http.post(url).form(form),
+                Write::PostJson(body) => self.http.post(url).json(body),
                 Write::PutJson(body) => self.http.put(url).json(body),
                 Write::PutForm(form) => self.http.put(url).form(form),
             };
             let result = builder.bearer_auth(&self.token).query(query).send().await;
             // A rubric PUT on a shared rubric makes a copy, so neither it nor a
             // POST is ever repeated.
-            let retryable = !matches!(write, Write::PostForm(_) | Write::PutForm(_))
-                && match &result {
-                    Ok(r) => is_retryable(r),
-                    Err(e) => e.is_timeout() || e.is_connect(),
-                };
+            let retryable = !matches!(
+                write,
+                Write::PostForm(_) | Write::PostJson(_) | Write::PutForm(_)
+            ) && match &result {
+                Ok(r) => is_retryable(r),
+                Err(e) => e.is_timeout() || e.is_connect(),
+            };
             if retryable && attempt < MAX_RETRIES {
                 attempt += 1;
                 let delay = self.backoff * 2u32.pow(attempt - 1);
@@ -547,6 +550,90 @@ impl CanvasClient {
         Ok(())
     }
 
+    /// Runs a GraphQL mutation; Canvas reports its failures in the body.
+    async fn graphql(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+        field: &str,
+    ) -> Result<serde_json::Value, CanvasError> {
+        let mut url = self.api.clone();
+        url.set_path("/api/graphql");
+        let body = serde_json::json!({"query": query, "variables": variables});
+        let response = self
+            .request(Write::PostJson(&body), url.as_str(), &[])
+            .await?;
+        let value: serde_json::Value = response.json().await.map_err(|e| CanvasError::Decode {
+            path: "/api/graphql".to_owned(),
+            message: e.to_string(),
+        })?;
+        let messages = |errors: Option<&serde_json::Value>| {
+            errors
+                .and_then(serde_json::Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|e| e.get("message").and_then(serde_json::Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .filter(|m| !m.is_empty())
+        };
+        let result = value.pointer(&format!("/data/{field}"));
+        let failure = messages(value.get("errors"))
+            .or_else(|| messages(result.and_then(|r| r.get("errors"))));
+        match (failure, result) {
+            (None, Some(result)) if !result.is_null() => Ok(result.clone()),
+            (failure, _) => Err(CanvasError::Http {
+                status: StatusCode::UNPROCESSABLE_ENTITY,
+                path: format!("/api/graphql ({field})"),
+                message: failure.unwrap_or_else(|| "no result".to_owned()),
+            }),
+        }
+    }
+
+    /// Sets whether an assignment's grades wait for someone to post them
+    /// (`true`) or reach students as soon as they are entered.
+    pub async fn set_post_manually(
+        &self,
+        assignment_id: u64,
+        manual: bool,
+    ) -> Result<(), CanvasError> {
+        self.graphql(
+            "mutation($id: ID!, $manual: Boolean!) { setAssignmentPostPolicy(input: \
+             {assignmentId: $id, postManually: $manual}) { postPolicy { postManually } \
+             errors { message } } }",
+            serde_json::json!({"id": assignment_id.to_string(), "manual": manual}),
+            "setAssignmentPostPolicy",
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Releases an assignment's entered grades to its students (only those
+    /// graded). Canvas finishes the release in the background.
+    pub async fn post_grades(&self, assignment_id: u64) -> Result<(), CanvasError> {
+        self.graphql(
+            "mutation($id: ID!) { postAssignmentGrades(input: {assignmentId: $id, \
+             gradedOnly: true}) { progress { state } errors { message } } }",
+            serde_json::json!({"id": assignment_id.to_string()}),
+            "postAssignmentGrades",
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Hides an assignment's posted grades from its students again.
+    pub async fn hide_grades(&self, assignment_id: u64) -> Result<(), CanvasError> {
+        self.graphql(
+            "mutation($id: ID!) { hideAssignmentGrades(input: {assignmentId: $id}) \
+             { progress { state } errors { message } } }",
+            serde_json::json!({"id": assignment_id.to_string()}),
+            "hideAssignmentGrades",
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Updates one student's submission (grade, rubric assessment, or status).
     pub async fn update_submission_json(
         &self,
@@ -595,6 +682,7 @@ fn rubric_from(path: &str, value: serde_json::Value) -> Result<Rubric, CanvasErr
 enum Write<'a> {
     None,
     PostForm(&'a [(String, String)]),
+    PostJson(&'a serde_json::Value),
     PutForm(&'a [(String, String)]),
     PutJson(&'a serde_json::Value),
 }
@@ -687,6 +775,37 @@ mod tests {
         CanvasClient::new(&server.uri(), "tok")
             .unwrap()
             .with_backoff(Duration::from_millis(1))
+    }
+
+    #[tokio::test]
+    async fn grade_visibility_changes_go_through_graphql_and_report_failures() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({"variables": {"id": "7", "manual": true}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+                "setAssignmentPostPolicy": {"postPolicy": {"postManually": true}, "errors": null}
+            }})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/graphql"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({"variables": {"id": "8"}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {
+                "postAssignmentGrades": {"progress": null,
+                    "errors": [{"attribute": "assignmentId", "message": "not found"}]}
+            }})))
+            .mount(&server)
+            .await;
+        let c = client(&server);
+        c.set_post_manually(7, true).await.unwrap();
+        let err = c.post_grades(8).await.unwrap_err().to_string();
+        assert!(err.contains("not found"), "{err}");
     }
 
     #[test]

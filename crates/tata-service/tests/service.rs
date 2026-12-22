@@ -3944,7 +3944,7 @@ async fn a_dry_run_on_an_automatic_assignment_warns_and_sends_nothing() {
     assert!(
         plan.blockers
             .iter()
-            .any(|b| b.contains("Grade Posting Policy → Manually), or pass --allow-unmuted")),
+            .any(|b| b.contains("`tata grades hold`), or send anyway (--allow-unmuted)")),
         "{:?}",
         plan.blockers
     );
@@ -3960,7 +3960,7 @@ async fn sending_into_an_automatic_assignment_is_refused_and_sends_nothing() {
 
     assert!(
         err.to_string()
-            .contains("Grade Posting Policy → Manually), or pass --allow-unmuted"),
+            .contains("`tata grades hold`), or send anyway (--allow-unmuted)"),
         "{err}"
     );
     assert_eq!(writes(&canvas).await, 0);
