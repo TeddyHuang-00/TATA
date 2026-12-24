@@ -2,6 +2,62 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.9.0] - 2026-12-24
+
+### 🚀 Features
+
+- *(canvas)* Read discussion topics, threads, and quiz kinds
+- Say whether an assignment collects files, discussion posts, or a quiz
+- *(rubric)* Group criteria by question
+- *(canvas)* Fetch each student's part of a discussion
+- *(convert)* Render a student's discussion entries for grading
+- Grade an assignment from a discussion topic
+- A bundled prompt and rubric for grading discussions
+- See how each student took part in a discussion
+- *(rubric)* Rate items one by one and combine their ratings
+- Read the whole discussion while reviewing
+- Import a discussion topic that no assignment grades
+- *(quiz)* Read questions and answers from a quiz export
+- *(convert)* Render quiz answers one section per question
+- *(quiz)* Import a quiz's answers from its Student Analysis report
+- *(quiz)* Grade a quiz one question at a time
+- *(quiz)* Review one question across the class
+- *(quiz)* Export each question's points and comment
+- *(publish)* Post a quiz's total only when asked to
+- *(quiz)* Send per-question scores and comments to a classic quiz
+- *(migrate)* Bring v1 exams over as quizzes
+- *(app)* A disabled run control says why
+- *(app)* Undo a rating change, and say what comes next after a run
+- *(app)* Find any command with Ctrl+K
+- *(app)* Ask before costly grading and before writing quiz scores
+- *(quiz)* Read a classic quiz's answers from Canvas on fetch
+- *(publish)* Hold, hide, and release grades without leaving TATA
+- *(quiz)* Write reference answers on the Questions tab
+- *(quiz)* A rubric with one criterion per question, and a question field
+- *(app)* One Run all button with a menu, and a labelled Export
+
+### 🐛 Bug Fixes
+
+- *(app)* Keep the student name readable in the review header
+- *(similarity)* Leave quoted discussion posts out of comparisons
+- *(publish)* Count posts in a linked discussion as submissions
+- *(canvas)* Include the Test Student in a topic's roster
+- *(cli)* Name a topic's grading assignment once
+- *(app)* The command palette offers only what can run, with its real keys
+- *(app)* Assignment settings show only what applies to it
+- *(app)* The review page says each thing once, in labels that fit
+- *(app)* The students table and answer cards fit their width
+- *(app)* Class results say what their numbers are
+
+### 📚 Documentation
+
+- Grading discussions
+- Grading quizzes
+
+### ⚙️ Miscellaneous Tasks
+
+- Avoid splitting major release of GPUI from the group
+
 ## [2.8.0] - 2026-12-12
 
 ### 🚀 Features
