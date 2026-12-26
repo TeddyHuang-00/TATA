@@ -35,7 +35,7 @@ jiff = { version = "1.1.1", default-features = false }
 jsonschema = { version = "0.67.0", default-features = false }
 keyring = "4.2.0"
 lazy-regex = "3.6.2"
-pdf_oxide = "0.3.80"
+pdf_oxide = "0.3.82"
 pretty_assertions = "1.4.1"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rayon = "1.12"
