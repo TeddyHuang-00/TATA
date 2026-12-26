@@ -997,7 +997,7 @@ fn build_rows(state: &AppState, assignment: &Assignment) -> anyhow::Result<Vec<S
                         ) {
                             content = Some(scored.report.total);
                             share = (scored.report.max > 0.0)
-                                .then(|| scored.report.total / scored.report.max);
+                                .then_some(scored.report.total / scored.report.max);
                         }
                         Cell::Ok(Vec::new())
                     }
