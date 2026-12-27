@@ -26,7 +26,7 @@ ely-core = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev
     "runtime_shaders",
 ] }
 ely-documents = { git = "https://github.com/ELY-Open-Source/Ely-GPUI-Components", rev = "c7709f71f20cdfcd39f18f6001868252c98af6d9" }
-flate2 = "1.1.11"
+flate2 = "1.2.0"
 futures = "0.3.34"
 gpui-kit = "1.1.0"
 htmd = "0.8.1"
